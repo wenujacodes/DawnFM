@@ -2317,6 +2317,8 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let Some(a) = &app.artist else { return };
     let acts = &mut app.actions;
     let top = &a.top;
+    // Spotify follows artists; YouTube Music subscribes to them.
+    let spotify = a.id.starts_with("spotify:");
 
     // Full-width cinematic hero banner whose alpha melts smoothly into the live page
     // backdrop (blurred artwork / ambient halo), avoiding any hard bottom seam.
@@ -2416,15 +2418,23 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         }
     }
 
-    // Subscribe pill button with subscriber count inside
+    // Follow pill (Spotify) / subscribe pill (YouTube Music), with the count inside.
     let sub_count = a.subscribers.as_deref().map(|s| {
         s.trim_end_matches(" subscribers")
             .trim_end_matches(" subscriber")
             .trim()
     }).filter(|s| !s.is_empty());
     if let Some(sub) = &a.following {
-        let base_label = if sub.subscribed { "Subscribed" } else { "Subscribe" };
-        let label = match sub_count {
+        let base_label = if spotify {
+            if sub.subscribed { "Following" } else { "Follow" }
+        } else if sub.subscribed {
+            "Subscribed"
+        } else {
+            "Subscribe"
+        };
+        // Spotify's own button is just Follow/Following; the follower count sits in the
+        // stats line under the name, so it isn't repeated here.
+        let label = match sub_count.filter(|_| !spotify) {
             Some(c) => format!("{base_label}  {c}"),
             None => base_label.to_owned(),
         };
@@ -2461,8 +2471,10 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         }
     }
 
-    // Monthly audience positioned neatly at the bottom of the dissolved hero banner
-    let stats = if a.following.is_some() {
+    // Monthly audience (and, on Spotify, followers) along the bottom of the hero banner.
+    let stats = if spotify {
+        [a.audience.as_deref(), a.followers.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" • ")
+    } else if a.following.is_some() {
         a.audience.clone().unwrap_or_default()
     } else {
         [a.audience.as_deref(), a.subscribers.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" • ")

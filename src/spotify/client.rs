@@ -708,13 +708,22 @@ impl SpotifyClient {
         let name = artist_msg.text(2).unwrap_or_else(|| "Artist".to_string());
         let mut photo = artist_thumbs(&artist_msg);
         let mut banner = Vec::new();
-        let mut audience = meta
+        // The reputation payload carries both counts: field 1 is followers, field 4
+        // monthly listeners (they are different numbers; don't swap them).
+        let reputation = meta
             .get(&EXT_REPUTATION)
             .and_then(|m| m.get(&uri))
-            .and_then(|b| ProtoReader::parse(b).ok())
-            .and_then(|r| r.long(1))
+            .and_then(|b| ProtoReader::parse(b).ok());
+        let mut audience = reputation
+            .as_ref()
+            .and_then(|r| r.long(4))
             .filter(|&n| n > 0)
             .map(|n| format!("{} monthly listeners", format_count(n as u64)));
+        let mut followers = reputation
+            .as_ref()
+            .and_then(|r| r.long(1))
+            .filter(|&n| n > 0)
+            .map(|n| format!("{} followers", format_count(n as u64)));
         let mut description = artist_msg
             .messages(12)
             .into_iter()
@@ -845,6 +854,7 @@ impl SpotifyClient {
             banner,
             audience,
             subscribers: None,
+            followers,
             views: None,
             description,
             top: top_res.unwrap_or_default(),

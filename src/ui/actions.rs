@@ -271,16 +271,18 @@ impl App {
                     self.toast("We'll suggest less like this");
                 }
             }
-            // The account's YouTube subscription to the artist, flipped at once (the
-            // round trip is slow) and put back if YouTube Music refuses it.
+            // The account's YouTube subscription (or Spotify follow) to the artist,
+            // flipped at once (the round trip is slow) and put back if the service
+            // refuses it.
             Action::SetSubscribed(subscribe) => {
                 let channel = self.artist.as_ref().and_then(|a| a.following.as_ref()).map(|s| s.channel.clone());
                 if let Some(ch) = channel.as_deref()
                     && !self.signed_in_for(ch)
                 {
-                    self.toast(self.sign_in_prompt_for(ch, "subscribe", "subscribe"));
+                    let verb = if crate::spotify::is_spotify_id(ch) { "follow" } else { "subscribe" };
+                    self.toast(self.sign_in_prompt_for(ch, verb, verb));
                 } else if channel.is_none() && !self.active_logged_in() {
-                    self.toast("Sign in to subscribe");
+                    self.toast(if self.spotify_mode { "Sign in to follow" } else { "Sign in to subscribe" });
                 } else if let Some(sub) = self.artist.as_mut().and_then(|a| a.following.as_mut()) {
                     self.optimistic_sub = Some((sub.channel.clone(), sub.subscribed));
                     sub.subscribed = subscribe;

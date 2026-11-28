@@ -252,6 +252,9 @@ pub struct ArtistPage {
     pub audience: Option<String>,
     /// "304K subscribers", as YouTube Music writes it.
     pub subscribers: Option<String>,
+    /// "24,212,412 followers", as Spotify counts them (Spotify follows artists; it
+    /// doesn't have YouTube-style subscriptions).
+    pub followers: Option<String>,
     /// Total artist channel views shown under the About section (e.g. "11,248,625,355 views").
     pub views: Option<String>,
     pub description: Option<String>,

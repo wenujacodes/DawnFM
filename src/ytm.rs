@@ -710,6 +710,7 @@ fn parse_artist(v: &Value, id: &str) -> Option<ArtistPage> {
         banner: thumbs(&h["thumbnail"]["musicThumbnailRenderer"]),
         audience,
         subscribers,
+        followers: None,
         views: None,
         description: text(&h["description"]),
         top: Vec::new(),
