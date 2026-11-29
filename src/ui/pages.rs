@@ -1737,8 +1737,6 @@ fn top_results_grid(ui: &mut Ui, cards: &[Card], liked: &HashSet<String>, pick: 
                 let (rect, resp) = ui.allocate_exact_size(vec2(tile_w, 64.0), Sense::click());
                 let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let h = if resp.hovered() { 1.0 } else { 0.0 };
-                ui.painter().rect_filled(rect, 10.0, theme::glass(0.08 + 0.06 * h));
-                ui.painter().rect_stroke(rect, 10.0, egui::Stroke::new(0.8, theme::glass(0.06 + 0.05 * h)), egui::StrokeKind::Inside);
 
                 let art = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), Vec2::splat(48.0));
                 let radius = if c.round { 24.0 } else { 6.0 };
