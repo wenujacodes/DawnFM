@@ -143,6 +143,13 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         super::animate(ui.ctx());
     }
     let (panel_tab, was_vis, prev_app_tab) = panel_transition_state(ui.ctx(), app.np_tab, shown, no_lyrics);
+    if is_fullscreen && prev_app_tab != Some(app.np_tab) {
+        // Switching layouts can bring back a cover slot last drawn for a previous song.
+        // Start each slot with the current artwork, even while its texture loads.
+        for slot in ["np-art", "np-art-fade"] {
+            widgets::reset_cover_dissolve(ui.ctx(), egui::Id::unique(slot));
+        }
+    }
     let fullbleed_lyrics_view = !no_lyrics && cs.layout == Layout::LyricsOnly && look.background.mode == crate::preset::BgMode::CoverFullbleed;
     let split_queue = !narrow && !fullbleed_lyrics_view && (app.np_tab == NpTab::UpNext || panel_tab == NpTab::UpNext);
     let beside = !narrow && cs.layout == Layout::LyricsOnly && !split_queue && look.background.mode == crate::preset::BgMode::CoverFullbleed;

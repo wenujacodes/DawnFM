@@ -844,6 +844,10 @@ struct Shown {
     fade_from: Option<f64>,
 }
 
+pub(super) fn reset_cover_dissolve(ctx: &egui::Context, site: egui::Id) {
+    ctx.data_mut(|data| data.remove::<Shown>(site.with("cover-shown")));
+}
+
 /// Paint `url` into this slot, dissolving from the cover `site` showed last when it
 /// changes. The last cover stays up until the new one has downloaded, so a track
 /// change never blinks through the placeholder.
@@ -2089,6 +2093,21 @@ mod shelf_scroll_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resetting_a_cover_slot_drops_the_old_cover_even_if_the_new_one_is_loading() {
+        let ctx = egui::Context::default();
+        let site = egui::Id::unique("fullscreen-cover");
+        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            dissolve(ui, site, "previous-cover", uv, true, &mut |_, _, _| {});
+            reset_cover_dissolve(&ctx, site);
+            let mut covers = Vec::new();
+            dissolve(ui, site, "current-cover", uv, false, &mut |url, _, _| covers.push(url.to_owned()));
+            assert_eq!(covers, ["current-cover"]);
+        });
+        output.textures_delta.clear();
+    }
 
     #[test]
     fn clicking_the_hovered_favourite_star_does_not_play_the_row() {
