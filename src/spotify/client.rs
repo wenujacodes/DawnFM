@@ -179,6 +179,7 @@ impl SpotifyClient {
 
     pub async fn home_page(&self) -> Result<HomePage> {
         let (lib, artists) = self.library().await?;
+        let artists = artists.unwrap_or_default();
         let liked_uris: Vec<String> = self
             .liked_order
             .read()
@@ -368,6 +369,7 @@ impl SpotifyClient {
 
     pub async fn explore_page(&self) -> Result<Explore> {
         let (lib, artists) = self.library().await?;
+        let artists = artists.unwrap_or_default();
         let artist_ids: Vec<String> = artists
             .iter()
             .take(10)
@@ -1222,15 +1224,15 @@ impl SpotifyClient {
         Ok((col.tracks, col.set_ids, more))
     }
 
-    pub async fn library(&self) -> Result<(Library, Vec<Card>)> {
+    pub async fn library(&self) -> Result<(Library, Option<Vec<Card>>)> {
         let username = self
             .signed_in_username()
             .await
             .ok_or_else(|| anyhow!("Not signed in to Spotify"))?;
 
-        let (collection_res, artist_res, rootlist_res) = tokio::join!(
+        let (collection_res, artists_res, rootlist_res) = tokio::join!(
             self.collection_page_all("collection"),
-            self.collection_page_all("artist"),
+            self.followed_artist_cards(),
             self.rootlist(&username),
         );
 
@@ -1260,19 +1262,6 @@ impl SpotifyClient {
             Err(ref e) => log::warn!("spotify collection/v2 paging failed: {e:#}"),
         }
 
-        let artist_uris = match artist_res {
-            Ok(list) => {
-                let mut w = self.followed_artists.write().await;
-                w.clear();
-                w.extend(list.iter().cloned());
-                list
-            }
-            Err(ref e) => {
-                log::warn!("spotify followed artists failed: {e:#}");
-                Vec::new()
-            }
-        };
-
         let playlists_failed = rootlist_res.is_err();
         let mut playlists = match rootlist_res {
             Ok(list) => list,
@@ -1284,10 +1273,7 @@ impl SpotifyClient {
 
         self.fill_missing_playlist_covers(&mut playlists).await;
 
-        let (albums_res, artists_res) = tokio::join!(
-            self.hydrate_albums(&album_uris),
-            self.hydrate_artists(&artist_uris),
-        );
+        let albums_res = self.hydrate_albums(&album_uris).await;
 
         let mut all_playlists = Vec::with_capacity(playlists.len() + 1);
         all_playlists.push(Card {
@@ -1305,13 +1291,13 @@ impl SpotifyClient {
         all_playlists.append(&mut playlists);
 
         let albums = albums_res.unwrap_or_default();
-        let artists = artists_res.unwrap_or_default();
+        let artists = artists_res.inspect_err(|e| log::warn!("spotify followed artists failed: {e:#}")).ok();
         log::info!(
             "spotify library loaded: {} liked songs, {} playlists, {} albums, {} artists",
             track_uris.len(),
             all_playlists.len().saturating_sub(1),
             albums.len(),
-            artists.len()
+            artists.as_ref().map_or(0, Vec::len)
         );
 
         Ok((
@@ -1323,6 +1309,41 @@ impl SpotifyClient {
             },
             artists,
         ))
+    }
+
+    pub async fn followed_artist_cards(&self) -> Result<Vec<Card>> {
+        let uris = self.collection_page_all("artist").await?;
+        let uris: Vec<_> = uris.into_iter().filter(|uri| uri.starts_with("spotify:artist:")).collect();
+        *self.followed_artists.write().await = uris.iter().cloned().collect();
+
+        let mut cards = HashMap::new();
+        for chunk in uris.chunks(40) {
+            match self.hydrate_artists(chunk).await {
+                Ok(batch) => cards.extend(batch.into_iter().filter_map(|card| {
+                    let Target::Artist(id) = &card.target else { return None };
+                    Some((id.clone(), card))
+                })),
+                Err(e) => log::warn!("spotify followed artist metadata: {e:#}"),
+            }
+        }
+        let missing: Vec<_> = uris.iter().filter(|id| !cards.contains_key(*id)).cloned().collect();
+        // Smaller retries recover incomplete responses without repeating successful lookups.
+        for chunk in missing.chunks(8) {
+            if let Ok(recovered) = self.hydrate_artists(chunk).await {
+                cards.extend(recovered.into_iter().filter_map(|card| {
+                    let Target::Artist(id) = &card.target else { return None };
+                    Some((id.clone(), card))
+                }));
+            }
+        }
+        Ok(uris.into_iter().map(|id| cards.remove(&id).unwrap_or_else(|| Card {
+            title: "Artist details unavailable".into(),
+            subtitle: "Spotify artist".into(),
+            thumbs: Vec::new(),
+            target: Target::Artist(id),
+            round: true,
+            links: Vec::new(),
+        })).collect())
     }
 
     async fn fill_missing_playlist_covers(&self, playlists: &mut [Card]) {

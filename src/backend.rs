@@ -117,6 +117,7 @@ pub enum Req {
     SpotifyLogout,
     SpotifySearch(String),
     SpotifyLibrary,
+    SpotifyArtists,
     SpotifyHome,
     SpotifyCredits(String),
     SpotifyExplore,
@@ -171,6 +172,7 @@ impl Req {
             Req::SpotifyLogout => "Spotify sign out",
             Req::SpotifySearch(_) => "Spotify search",
             Req::SpotifyLibrary => "Loading Spotify library",
+            Req::SpotifyArtists => "Loading followed artists",
             Req::SpotifyHome => "Loading Spotify home",
             Req::SpotifyCredits(_) => "Loading Spotify credits",
             Req::SpotifyExplore => "Loading Spotify discover",
@@ -385,9 +387,10 @@ pub enum Resp {
         challenge: Option<crate::spotify::EmailCodeChallenge>,
         message: Option<String>,
     },
+    SpotifyArtists(Vec<Card>),
     SpotifyLibrary {
         library: Library,
-        artists: Vec<Card>,
+        artists: Option<Vec<Card>>,
         liked: Vec<String>,
     },
     /// A past search left the account's history; the list already shows it gone.
@@ -1094,6 +1097,7 @@ impl Backend {
                     Resp::SpotifyAuth { username: None, challenge: None, message: Some("Signed out of Spotify".into()) }
                 }
                 Req::SpotifySearch(query) => Resp::SpotifySearch(self.spotify.search(&query).await?),
+                Req::SpotifyArtists => Resp::SpotifyArtists(self.spotify.followed_artist_cards().await?),
                 Req::SpotifyLibrary => {
                     let (library, artists) = self.spotify.library().await?;
                     let liked = self.spotify.liked_uris().await;

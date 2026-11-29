@@ -531,6 +531,11 @@ impl App {
             Resp::PlaylistChanged { id, message } => self.on_playlist_changed(id, message),
             Resp::Subscribed { channel, subscribed } => {
                 self.optimistic_sub = None;
+                if crate::spotify::is_spotify_id(&channel) {
+                    self.backend.request(Req::SpotifyArtists);
+                } else if self.logged_in {
+                    self.backend.request(Req::Artists);
+                }
                 if let Some(sub) = self.artist.as_mut().and_then(|a| a.following.as_mut()).filter(|s| s.channel == channel) {
                     sub.subscribed = subscribed;
                 }
@@ -647,9 +652,19 @@ impl App {
                     *result = Some(credits);
                 }
             }
+            Resp::SpotifyArtists(artists) => {
+                if self.spotify_user.is_some() {
+                    self.spotify_artists = Some(artists);
+                    if self.spotify_mode && self.page == Page::Library(LibTab::Artists) {
+                        self.loading = false;
+                    }
+                }
+            }
             Resp::SpotifyLibrary { library, artists, liked } => {
                 self.spotify_library = Some(library);
-                self.spotify_artists = Some(artists);
+                if let Some(artists) = artists {
+                    self.spotify_artists = Some(artists);
+                }
                 self.liked.retain(|tid| !crate::spotify::is_spotify_id(tid));
                 self.liked.extend(liked);
                 self.loading = false;

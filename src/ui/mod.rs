@@ -1046,7 +1046,7 @@ impl App {
     /// Reload the current page's data in place: no page transition, the page stays as
     /// it is until the new data arrives.
     fn refresh(&mut self) {
-        if self.spotify_mode && matches!(self.page, Page::Library(LibTab::Playlists | LibTab::Albums | LibTab::Artists)) && self.spotify_user.is_some() {
+        if self.spotify_mode && matches!(self.page, Page::Library(LibTab::Playlists | LibTab::Albums)) && self.spotify_user.is_some() {
             self.backend.request(Req::SpotifyLibrary);
         }
         let changed = self.page_changed;
@@ -1134,7 +1134,7 @@ impl App {
                 Some(Req::Artist(id.clone()))
             }
             Page::Library(LibTab::History) if self.logged_in && !self.spotify_mode => Some(Req::History),
-            Page::Library(LibTab::Artists) if self.spotify_mode && self.spotify_user.is_some() => self.spotify_artists.is_none().then_some(Req::SpotifyLibrary),
+            Page::Library(LibTab::Artists) if self.spotify_mode && self.spotify_user.is_some() => Some(Req::SpotifyArtists),
             Page::Library(LibTab::Artists) if self.logged_in => {
                 // The "From your history" rows need History too.
                 if self.history.is_none() {
