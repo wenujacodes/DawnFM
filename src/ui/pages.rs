@@ -508,21 +508,20 @@ fn app_accent(ui: &Ui) -> Color32 {
 
 /// Collection type, year or track count, and duration under the artist.
 pub fn header_meta(c: &crate::backend::Collection) -> String {
-    let mut parts = vec![if c.is_album { "Album".to_owned() } else { "PLAYLIST".to_owned() }];
+    let mut parts = vec![if c.is_album { "Album".to_owned() } else { "Playlist".to_owned() }];
     if c.is_album {
         if let Some(y) = c.subtitle.split(" • ").map(str::trim).find(|p| p.len() == 4 && p.chars().all(|ch| ch.is_ascii_digit())) {
             parts.push(y.to_owned());
         }
     } else {
         let n = c.count.map_or(c.tracks.len() as u64, |n| n);
-        parts.push(format!("{n} SONGS"));
+        parts.push(format!("{n} {}", if n == 1 { "song" } else { "songs" }));
     }
     let total: u32 = c.tracks.iter().filter_map(|t| t.duration).sum();
-    let (hr, min) = if c.is_album { ("hr", "min") } else { ("HR", "MIN") };
     if total >= 3600 {
-        parts.push(format!("{} {hr} {} {min}", total / 3600, total % 3600 / 60));
+        parts.push(format!("{} hr {} min", total / 3600, total % 3600 / 60));
     } else if total > 0 {
-        parts.push(format!("{} {min}", total / 60));
+        parts.push(format!("{} min", total / 60));
     }
     parts.join(" · ")
 }
