@@ -159,13 +159,15 @@ fn check_failed(app: &mut App, ui: &mut Ui) -> bool {
     }
 }
 
-/// A page's data hasn't arrived: pulsing skeleton placeholders while it loads, a retry if the
-/// request failed.
-fn placeholder(app: &mut App, ui: &mut Ui, now: f64, rows: usize, card: f32) {
+/// Home's first feed is still loading. Reserve the greeting's space along with the shelves.
+fn placeholder_home(app: &mut App, ui: &mut Ui, now: f64) {
     if check_failed(app, ui) {
         return;
     }
-    widgets::skeleton(ui, now, rows, card);
+    ui.add_space(18.0);
+    let (title, _) = ui.allocate_exact_size(vec2(ui.available_width().min(240.0), 42.0), Sense::hover());
+    widgets::skeleton_rect(ui, title.shrink2(vec2(0.0, 6.0)), 6.0, now);
+    widgets::skeleton(ui, now, 3, feed_tile(ui, true));
 }
 
 /// Album or playlist loading skeleton: cover art on the left, collection metadata and action
@@ -1081,16 +1083,8 @@ fn home_greeting() -> &'static str {
 }
 
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
-    let active_mood = app.home.as_ref().and_then(|h| h.chips.iter().find(|c| c.selected).map(|c| c.title.clone()));
-    let greeting;
-    let title = if let Some(m) = &active_mood {
-        m.as_str()
-    } else {
-        greeting = home_greeting();
-        greeting
-    };
-    page_title(ui, title);
     if app.spotify_mode && app.spotify_user.is_none() {
+        page_title(ui, home_greeting());
         ui.add_space(10.0);
         ui.label(RichText::new("Sign in to Spotify in Settings to see your Spotify playlists, saved albums, liked songs and mixes.").color(theme::text_dim()));
         ui.add_space(12.0);
@@ -1099,6 +1093,13 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         }
         return;
     }
+    // Refreshes with a visible feed keep it on screen while the request is in flight.
+    if app.home.as_ref().is_none_or(|h| h.shelves.is_empty() && (app.home_loading || app.load_failed)) {
+        placeholder_home(app, ui, now);
+        return;
+    }
+    let active_mood = app.home.as_ref().and_then(|h| h.chips.iter().find(|c| c.selected).map(|c| c.title.clone()));
+    page_title(ui, active_mood.as_deref().unwrap_or_else(|| home_greeting()));
     if let Some(h) = &mut app.home
         && !h.chips.is_empty()
     {
@@ -1121,11 +1122,6 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
             app.actions.push(Action::HomeChip(param));
         }
         ui.add_space(8.0);
-    }
-    // A refresh keeps showing the current feed; the skeleton is only for an empty one.
-    if app.home.as_ref().is_none_or(|h| app.home_loading && h.shelves.is_empty()) {
-        placeholder(app, ui, now, 3, CARD);
-        return;
     }
     let rows = Rows::new(app, now);
     let Some(h) = &app.home else { return };
