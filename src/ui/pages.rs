@@ -2534,8 +2534,17 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         ui.add_space(24.0);
         let id_albums = format!("a-albums-{}", app.page_visit);
         card_row(ui, &id_albums, "Albums & singles", &a.albums, acts);
-        let id_pl = format!("a-pl-{}", app.page_visit);
-        card_row(ui, &id_pl, "Featured on", &a.playlists, acts);
+        if spotify {
+            let id_feat = format!("a-feat-{}", app.page_visit);
+            card_row(ui, &id_feat, &format!("Featuring {}", a.name), &a.featuring, acts);
+            let id_app = format!("a-app-{}", app.page_visit);
+            card_row(ui, &id_app, "Appears On", &a.appears_on, acts);
+            let id_own = format!("a-own-{}", app.page_visit);
+            card_row(ui, &id_own, "Artist playlists", &a.artist_playlists, acts);
+        } else {
+            let id_pl = format!("a-pl-{}", app.page_visit);
+            card_row(ui, &id_pl, "Featured on", &a.playlists, acts);
+        }
         let id_sim = format!("a-sim-{}", app.page_visit);
         card_row(ui, &id_sim, "Fans might also like", &a.similar, acts);
         let desc = a.description.as_deref().map(str::trim).filter(|d| !d.is_empty());

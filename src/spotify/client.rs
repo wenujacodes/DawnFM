@@ -34,6 +34,13 @@ const EXT_POPULAR_RELEASES: i32 = 152;
 const EXT_RELATED_CREATORS: i32 = 165;
 const EXT_TOP_PLAYABLES: i32 = 169;
 const EXT_REPUTATION: i32 = 185;
+/// Editorial playlists built around the artist ("This Is …", "… Radio"), one level
+/// deep in the payload: Spotify's "Featuring <artist>" shelf.
+const EXT_ARTIST_FEATURING: i32 = 151;
+/// Playlists the artist made themselves ("… - Essentials"): "Artist playlists".
+const EXT_ARTIST_PLAYLISTS: i32 = 200;
+/// Albums and compilations the artist features on: Spotify's "Appears On" shelf.
+const EXT_ARTIST_APPEARS_ON: i32 = 203;
 
 const COLL_MIME: &str = "application/vnd.collection-v2.spotify.proto";
 
@@ -688,6 +695,9 @@ impl SpotifyClient {
             (uri.as_str(), EXT_POPULAR_RELEASES),
             (uri.as_str(), EXT_RELATED_CREATORS),
             (uri.as_str(), EXT_REPUTATION),
+            (uri.as_str(), EXT_ARTIST_FEATURING),
+            (uri.as_str(), EXT_ARTIST_PLAYLISTS),
+            (uri.as_str(), EXT_ARTIST_APPEARS_ON),
         ];
         let meta_fut = self.extended_metadata(&meta_queries);
         let about_url = format!(
@@ -870,10 +880,65 @@ impl SpotifyClient {
         }
         sim_uris.truncate(20);
 
-        let (top_res, albums_res, similar_res) = tokio::join!(
+        // "Featuring <artist>": editorial playlists sit one level deep.
+        let mut featuring_uris = Vec::new();
+        if let Some(raw) = meta.get(&EXT_ARTIST_FEATURING).and_then(|m| m.get(&uri)) {
+            if let Ok(msg) = ProtoReader::parse(raw) {
+                for item in msg.messages(1) {
+                    if let Some(u) = item.text(1).and_then(|s| canonical_uri(&s)) {
+                        if u.starts_with("spotify:playlist:") && !featuring_uris.contains(&u) {
+                            featuring_uris.push(u);
+                        }
+                    }
+                }
+            }
+        }
+        featuring_uris.truncate(10);
+
+        // The artist's own playlists and the albums they appear on sit inside a
+        // section message, one level deeper than the Featuring list.
+        let mut artist_playlist_uris = Vec::new();
+        if let Some(raw) = meta.get(&EXT_ARTIST_PLAYLISTS).and_then(|m| m.get(&uri)) {
+            if let Ok(msg) = ProtoReader::parse(raw) {
+                for sec in msg.messages(1) {
+                    for item in sec.messages(1) {
+                        if let Some(u) = item.text(1).and_then(|s| canonical_uri(&s)) {
+                            if u.starts_with("spotify:playlist:") && !artist_playlist_uris.contains(&u) {
+                                artist_playlist_uris.push(u);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        artist_playlist_uris.truncate(10);
+
+        let mut appears_on_uris = Vec::new();
+        if let Some(raw) = meta.get(&EXT_ARTIST_APPEARS_ON).and_then(|m| m.get(&uri)) {
+            if let Ok(msg) = ProtoReader::parse(raw) {
+                for sec in msg.messages(1) {
+                    for item in sec.messages(1) {
+                        if let Some(u) = item.text(1).and_then(|s| canonical_uri(&s)) {
+                            if u.starts_with("spotify:album:")
+                                && !appears_on_uris.contains(&u)
+                                && !album_uris.contains(&u)
+                            {
+                                appears_on_uris.push(u);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        appears_on_uris.truncate(20);
+
+        let (top_res, albums_res, similar_res, appears_res, featuring_res, owned_res) = tokio::join!(
             self.hydrate_tracks(&top_uris),
             self.hydrate_albums_sorted(&album_uris),
             self.hydrate_artists(&sim_uris),
+            self.hydrate_albums(&appears_on_uris),
+            self.hydrate_playlist_cards(&featuring_uris),
+            self.hydrate_playlist_cards(&artist_playlist_uris),
         );
 
         let subscribed = self.followed_artists.read().await.contains(&uri);
@@ -891,6 +956,9 @@ impl SpotifyClient {
             top_playlist: None,
             albums: albums_res.unwrap_or_default(),
             playlists: Vec::new(),
+            appears_on: appears_res.unwrap_or_default(),
+            featuring: featuring_res,
+            artist_playlists: owned_res,
             similar: similar_res.unwrap_or_default(),
             photo,
             following: Some(ArtistSub {
@@ -1563,6 +1631,14 @@ impl SpotifyClient {
             }
         }
         Ok(uris.iter().filter_map(|u| by_uri.remove(u)).collect())
+    }
+
+    /// Fetch cards for playlists by URI, in order, one request each but all at once.
+    async fn hydrate_playlist_cards(&self, uris: &[String]) -> Vec<Card> {
+        let futs = uris.iter().filter_map(|u| {
+            uri_id(u).map(|id| self.fetch_playlist_card(id))
+        });
+        join_all(futs).await.into_iter().flatten().collect()
     }
 
     async fn hydrate_albums_sorted(&self, uris: &[String]) -> Result<Vec<Card>> {

@@ -86,6 +86,9 @@ impl MockCatalog {
                 Self::mock_card("The Weeknd Essentials", "Playlist • 50 songs"),
                 Self::mock_card("Next Wave", "Playlist • 30 songs"),
             ],
+            appears_on: Vec::new(),
+            featuring: Vec::new(),
+            artist_playlists: Vec::new(),
             similar: vec![
                 Self::mock_card("Post Malone", "Artist • 24M subscribers"),
                 Self::mock_card("Dua Lipa", "Artist • 22M subscribers"),

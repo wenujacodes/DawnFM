@@ -263,6 +263,12 @@ pub struct ArtistPage {
     pub top_playlist: Option<String>,
     pub albums: Vec<Card>,
     pub playlists: Vec<Card>,
+    /// Spotify's "Appears On": albums and compilations the artist features on.
+    pub appears_on: Vec<Card>,
+    /// Spotify's "Featuring <artist>": editorial playlists built around them.
+    pub featuring: Vec<Card>,
+    /// Spotify's "Artist playlists": playlists the artist made themselves.
+    pub artist_playlists: Vec<Card>,
     pub similar: Vec<Card>,
     /// The artist's square photo (the round avatar YouTube shows for them), for small
     /// pictures; `banner` is the wide one and crops badly at that size.
