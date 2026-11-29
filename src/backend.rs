@@ -329,6 +329,7 @@ pub enum Resp {
     QuickPicksMore { seed: String, tracks: Vec<Track> },
     Explore(Explore),
     Search(SearchResults),
+    SpotifySearch(SearchResults),
     Suggest { query: String, round: u64, terms: Vec<ytm::Suggestion> },
     /// An album or playlist; `more`: the rest of its songs follow in `CollectionMore`.
     Collection { load: u64, c: Collection, more: bool },
@@ -1092,7 +1093,7 @@ impl Backend {
                     crate::login::forget(&self.spotify_login_profile());
                     Resp::SpotifyAuth { username: None, challenge: None, message: Some("Signed out of Spotify".into()) }
                 }
-                Req::SpotifySearch(query) => Resp::Search(self.spotify.search(&query).await?),
+                Req::SpotifySearch(query) => Resp::SpotifySearch(self.spotify.search(&query).await?),
                 Req::SpotifyLibrary => {
                     let (library, artists) = self.spotify.library().await?;
                     let liked = self.spotify.liked_uris().await;

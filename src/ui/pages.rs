@@ -1358,7 +1358,7 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
 
     // Typeahead suggestion chips directly beneath the bar while focused and typing.
     let typed = app.search_text.trim().to_owned();
-    let show_chips = !typed.is_empty() && (app.search_focused || app.forget_held) && app.suggestions.0 == typed && !app.suggestions.1.is_empty();
+    let show_chips = !app.spotify_mode && !typed.is_empty() && (app.search_focused || app.forget_held) && app.suggestions.0 == typed && !app.suggestions.1.is_empty();
     if show_chips {
         ui.add_space(8.0);
         let terms: Vec<_> = app.suggestions.1.iter().take(6).cloned().collect();
@@ -1461,7 +1461,8 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
 
 /// Search landing: Recently Searched horizontal cards with Clear button.
 fn recent_searches(ui: &mut Ui, app: &mut App) {
-    if app.recent_searches.is_empty() {
+    let spotify = app.spotify_mode;
+    if !app.recent_searches.iter().any(|recent| recent.is_spotify() == spotify) {
         return;
     }
     ui.horizontal(|ui| {
@@ -1473,7 +1474,7 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
             let col = if cresp.hovered() { theme::lerp_color(app.accent_color(), theme::text(), 0.2) } else { app.accent_color() };
             ui.painter().galley(cr.min + vec2(4.0, 2.0), clear_g, col);
             if cresp.clicked() {
-                app.recent_searches.clear();
+                app.recent_searches.retain(|recent| recent.is_spotify() != spotify);
             }
         });
     });
@@ -1486,7 +1487,7 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
     egui::ScrollArea::horizontal().id_salt("recent-searches-hscroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
-            for (i, r) in recents.iter().enumerate() {
+            for (i, r) in recents.iter().enumerate().filter(|(_, recent)| recent.is_spotify() == spotify) {
                 let (rect, resp) = ui.allocate_exact_size(vec2(242.0, 64.0), Sense::click());
                 let resp = named(resp, &r.title).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let h = if resp.hovered() { 1.0 } else { 0.0 };

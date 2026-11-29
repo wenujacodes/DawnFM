@@ -125,7 +125,7 @@ impl App {
             self.suggest_due = None;
             let q = self.search_text.trim().to_owned();
             // An empty box signed in shows the account's recent searches.
-            if self.forgets_pending == 0 && (!q.is_empty() || self.logged_in) {
+            if !self.spotify_mode && self.forgets_pending == 0 && (!q.is_empty() || self.logged_in) {
                 self.backend.request(Req::Suggest { query: q, round: self.suggest_round });
             }
         }
@@ -192,12 +192,37 @@ impl App {
         }
         let Some(entry) = self.search_click_entry(a) else { return };
         self.search_pending = false;
-        // One entry per thing; a bare query left by an older version goes with it.
+        // One entry per thing; a legacy query on the same service goes with it.
+        let spotify = entry.is_spotify();
         self.recent_searches.retain(|s| {
-            s.target.as_ref() != entry.target.as_ref() && !(s.target.is_none() && s.query.eq_ignore_ascii_case(&entry.query))
+            s.is_spotify() != spotify
+                || (s.target.as_ref() != entry.target.as_ref() && !(s.target.is_none() && s.query.eq_ignore_ascii_case(&entry.query)))
         });
         self.recent_searches.insert(0, entry);
-        self.recent_searches.truncate(8);
+        let mut count = 0;
+        self.recent_searches.retain(|recent| {
+            if recent.is_spotify() != spotify {
+                return true;
+            }
+            count += 1;
+            count <= 8
+        });
+    }
+
+    fn on_search(&mut self, r: crate::backend::SearchResults, spotify: bool) {
+        if spotify != self.spotify_mode || !matches!(&self.page, Page::Search(query) if query == &r.query) {
+            return;
+        }
+        if self.smoke.as_ref() == Some(&r.query) {
+            self.smoke = None;
+            if !r.tracks.is_empty() {
+                log::info!("smoke: playing {}", r.tracks[0].title);
+                self.play_list(r.tracks.clone(), 0);
+            }
+        }
+        self.expect_search_click(&r.query);
+        self.search = Some(r);
+        self.loading = false;
     }
 
     fn on_resp(&mut self, r: Resp, now: f64) {
@@ -230,27 +255,18 @@ impl App {
                 self.explore = Some(e);
                 self.loading = false;
             }
-            Resp::Search(r) => {
-                if self.smoke.as_ref() == Some(&r.query) {
-                    self.smoke = None;
-                    if !r.tracks.is_empty() {
-                        log::info!("smoke: playing {}", r.tracks[0].title);
-                        self.play_list(r.tracks.clone(), 0);
-                    }
-                }
-                self.expect_search_click(&r.query);
-                self.search = Some(r);
-                self.loading = false;
-            }
-            Resp::SearchForgotten => {
+            Resp::Search(results) => self.on_search(results, false),
+            Resp::SpotifySearch(results) => self.on_search(results, true),
+            Resp::SearchForgotten if !self.spotify_mode => {
                 // Replies dropped meanwhile left the list behind what's typed: ask again.
                 self.forgets_pending = self.forgets_pending.saturating_sub(1);
                 if self.forgets_pending == 0 {
                     self.suggest_due = Some(now);
                 }
             }
+            Resp::SearchForgotten => {}
             Resp::Suggest { query, round, terms } => {
-                if round == self.suggest_round && self.forgets_pending == 0 {
+                if !self.spotify_mode && round == self.suggest_round && self.forgets_pending == 0 {
                     // Keep late answers for backspacing/revisiting, but never display
                     // an answer for a query other than the one currently in the box.
                     self.suggest_cache.retain(|(q, _)| q != &query);

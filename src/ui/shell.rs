@@ -623,7 +623,7 @@ pub fn search_field(app: &mut App, ui: &mut Ui, width: f32) {
     let clearable = !app.search_text.is_empty();
     let inner = Rect::from_min_max(pos2(rect.left() + 36.0, rect.top() + 4.0), pos2(rect.right() - if clearable { 36.0 } else { 14.0 }, rect.bottom() - 4.0));
 
-    let fresh = app.suggestions.0 == app.search_text.trim();
+    let fresh = !app.spotify_mode && app.suggestions.0 == app.search_text.trim();
     let n = if fresh { app.suggestions.1.len() } else { 0 };
     if app.search_focused && n > 0 && ui.input(|i| i.modifiers.is_none()) {
         ui.input_mut(|i| {
@@ -685,12 +685,14 @@ pub fn search_field(app: &mut App, ui: &mut Ui, width: f32) {
         let now = ui.input(|i| i.time);
         let first = app.suggestions.1.is_empty();
         let query = app.search_text.trim().to_owned();
-        app.suggestions = app.suggest_cache.iter()
-            .find(|(q, _)| q == &query)
-            .cloned()
-            .unwrap_or_default();
-        let delay = if first || cleared || edit.gained_focus() { 0.0 } else { 0.06 };
-        app.suggest_due = Some(now + delay);
+        if !app.spotify_mode {
+            app.suggestions = app.suggest_cache.iter()
+                .find(|(q, _)| q == &query)
+                .cloned()
+                .unwrap_or_default();
+            let delay = if first || cleared || edit.gained_focus() { 0.0 } else { 0.06 };
+            app.suggest_due = Some(now + delay);
+        }
         if edit.changed() {
             app.live_search_due = if query.is_empty() {
                 app.page = Page::Search(String::new());

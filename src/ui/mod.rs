@@ -241,6 +241,17 @@ pub struct RecentSearch {
     pub round: bool,
 }
 
+impl RecentSearch {
+    fn is_spotify(&self) -> bool {
+        let id = match self.target.as_ref() {
+            Some(Target::Artist(id) | Target::Album(id) | Target::Playlist(id)) => id,
+            Some(Target::Song(track)) => &track.id,
+            None => return false,
+        };
+        crate::spotify::is_spotify_id(id)
+    }
+}
+
 /// A decoded motion sleeve, uploaded to a texture as frames arrive.
 pub struct MotionView {
     motion: std::sync::Arc<crate::motion::Motion>,
@@ -1251,6 +1262,14 @@ impl App {
         }
         self.spotify_mode = on;
         self.search = None;
+        self.search_pending = false;
+        self.suggestions = Default::default();
+        self.suggest_sel = None;
+        self.suggest_due = None;
+        self.suggest_round += 1;
+        self.suggest_cache.clear();
+        self.forgets_pending = 0;
+        self.live_search_due = None;
         self.home = None;
         self.home_loading = false;
         self.explore = None;
