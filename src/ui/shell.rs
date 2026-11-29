@@ -1170,7 +1170,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         let size = 17.5 * star_s * (1.0 + 0.25 * (pop * std::f32::consts::PI).sin());
         glyphs::draw(ui, r_star.center(), size, glyphs::STAR, tint);
         if pop > 0.0 {
-            glyphs::draw(ui, r_star.center(), size, glyphs::STAR_FILLED, theme::with_alpha(tint, tint.a() as f32 / 255.0 * pop));
+            glyphs::draw(ui, r_star.center(), size, glyphs::STAR_FILLED, theme::with_alpha(widgets::FAVOURITE_STAR, r_alpha * pop * dim));
         }
         if let Some((star_resp, _, _)) = r_star_hit
             && star_resp.clicked()

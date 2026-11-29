@@ -651,10 +651,10 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
                 }
             }
             let size = 18.0 * (1.0 + 0.25 * (pop * std::f32::consts::PI).sin());
-            let tint = theme::lerp_color(theme::lerp_color(theme::text_dim(), theme::text(), lh), app.accent_color(), pop);
+            let tint = theme::lerp_color(theme::lerp_color(theme::text_dim(), theme::text(), lh), widgets::FAVOURITE_STAR, pop);
             glyphs::draw(ui, lpos, size, glyphs::STAR, tint);
             if pop > 0.0 {
-                glyphs::draw(ui, lpos, size, glyphs::STAR_FILLED, theme::with_alpha(app.accent_color(), pop));
+                glyphs::draw(ui, lpos, size, glyphs::STAR_FILLED, theme::with_alpha(widgets::FAVOURITE_STAR, pop));
             }
             if lresp.clicked() {
                 app.actions.push(Action::Like(t.clone(), !liked));

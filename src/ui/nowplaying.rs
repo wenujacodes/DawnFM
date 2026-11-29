@@ -747,7 +747,7 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
     let pop = theme::anim_bool(ui.ctx(), ("liked", &heard.id), liked, 0.3);
     let base_star = if bg_light { Color32::BLACK } else { Color32::WHITE };
     let dim = 0.92 + 0.08 * sh;
-    let tint = theme::lerp_color(theme::with_alpha(base_star, dim), app.accent_color(), pop);
+    let tint = theme::lerp_color(theme::with_alpha(base_star, dim), widgets::FAVOURITE_STAR, pop);
     // It swells a quarter on the way, as the mini player's does.
     let size = 19.0 * ss * (1.0 + 0.25 * (pop * std::f32::consts::PI).sin());
     if !bg_light {
@@ -755,7 +755,7 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
     }
     super::glyphs::draw(ui, star.center(), size, super::glyphs::STAR, tint);
     if pop > 0.0 {
-        super::glyphs::draw(ui, star.center(), size, super::glyphs::STAR_FILLED, theme::with_alpha(app.accent_color(), pop));
+        super::glyphs::draw(ui, star.center(), size, super::glyphs::STAR_FILLED, theme::with_alpha(widgets::FAVOURITE_STAR, pop));
     }
     if interactive && sr.clicked() {
         app.actions.push(Action::Like(heard.clone(), !liked));
