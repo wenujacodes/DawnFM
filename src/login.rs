@@ -216,7 +216,7 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     #[cfg(target_os = "macos")]
     let store = store_id(&profile_dir);
     let mut context = WebContext::new(Some(profile_dir));
-    let builder = WebViewBuilder::new_with_web_context(&mut context);
+    let builder = WebViewBuilder::new_with_web_context(&mut context).with_clipboard(true);
     #[cfg(target_os = "macos")]
     let builder = {
         use wry::WebViewBuilderExtDarwin;
@@ -299,11 +299,73 @@ fn configure_macos_accessory(event_loop: &mut tao::event_loop::EventLoop<()>) {
         let app: Option<Retained<AnyObject>> = msg_send![objc2::class!(NSApplication), sharedApplication];
         if let Some(app) = app {
             let _: bool = msg_send![&*app, setActivationPolicy: NS_APPLICATION_ACTIVATION_POLICY_ACCESSORY];
+            install_macos_edit_menu(&app);
         }
     }
     event_loop.set_activation_policy(ActivationPolicy::Accessory);
     event_loop.set_dock_visibility(false);
     event_loop.set_activate_ignoring_other_apps(true);
+}
+
+/// WKWebView on macOS dispatches `Cmd+C/V/X/A/Z` through AppKit's main menu key equivalents
+/// targeting First Responder (`nil`); `tao` creates no Edit menu by default.
+#[cfg(target_os = "macos")]
+unsafe fn install_macos_edit_menu(app: &objc2::runtime::AnyObject) {
+    use objc2::rc::Retained;
+    use objc2::runtime::{AnyObject, Sel};
+    use objc2::{msg_send, sel};
+    use objc2_foundation::NSString;
+
+    const CMD: usize = 1 << 20;
+    const SHIFT: usize = 1 << 17;
+
+    let main_menu: Option<Retained<AnyObject>> = unsafe { msg_send![objc2::class!(NSMenu), new] };
+    let app_item: Option<Retained<AnyObject>> = unsafe { msg_send![objc2::class!(NSMenuItem), new] };
+    let edit_item: Option<Retained<AnyObject>> = unsafe { msg_send![objc2::class!(NSMenuItem), new] };
+    let edit_alloc: *mut AnyObject = unsafe { msg_send![objc2::class!(NSMenu), alloc] };
+    let edit_ptr: *mut AnyObject = if edit_alloc.is_null() {
+        std::ptr::null_mut()
+    } else {
+        unsafe { msg_send![edit_alloc, initWithTitle: &*NSString::from_str("Edit")] }
+    };
+    let edit_menu = unsafe { Retained::from_raw(edit_ptr) };
+    let (Some(main_menu), Some(app_item), Some(edit_item), Some(edit_menu)) =
+        (main_menu, app_item, edit_item, edit_menu)
+    else {
+        return;
+    };
+
+    let items: &[(&str, Sel, &str, usize)] = &[
+        ("Undo", sel!(undo:), "z", CMD),
+        ("Redo", sel!(redo:), "z", CMD | SHIFT),
+        ("Cut", sel!(cut:), "x", CMD),
+        ("Copy", sel!(copy:), "c", CMD),
+        ("Paste", sel!(paste:), "v", CMD),
+        ("Select All", sel!(selectAll:), "a", CMD),
+        ("Close", sel!(performClose:), "w", CMD),
+    ];
+    for &(title, action, key, mask) in items {
+        let alloc: *mut AnyObject = unsafe { msg_send![objc2::class!(NSMenuItem), alloc] };
+        if alloc.is_null() {
+            continue;
+        }
+        let ptr: *mut AnyObject = unsafe {
+            msg_send![
+                alloc,
+                initWithTitle: &*NSString::from_str(title),
+                action: action,
+                keyEquivalent: &*NSString::from_str(key)
+            ]
+        };
+        if let Some(item) = unsafe { Retained::from_raw(ptr) } {
+            let () = unsafe { msg_send![&*item, setKeyEquivalentModifierMask: mask] };
+            let () = unsafe { msg_send![&*edit_menu, addItem: &*item] };
+        }
+    }
+    let () = unsafe { msg_send![&*edit_item, setSubmenu: &*edit_menu] };
+    let () = unsafe { msg_send![&*main_menu, addItem: &*app_item] };
+    let () = unsafe { msg_send![&*main_menu, addItem: &*edit_item] };
+    let () = unsafe { msg_send![app, setMainMenu: &*main_menu] };
 }
 
 #[cfg(test)]
