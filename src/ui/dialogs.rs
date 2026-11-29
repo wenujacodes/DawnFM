@@ -27,7 +27,7 @@ impl App {
         let accent = self.accent_color();
         let mut done = false;
         let heading = match &dialog {
-            Dialog::PickPlaylist(_) => t!("add_to_playlist"),
+            Dialog::PickPlaylist(_) => "Save to playlist".into(),
             Dialog::NewPlaylist { .. } => t!("new_playlist"),
             Dialog::EditPlaylist { .. } => t!("edit_playlist"),
             Dialog::ConfirmDelete { .. } => t!("delete_playlist"),
@@ -55,21 +55,24 @@ impl App {
                             ui.add_space(6.0);
                             pages::divider(ui);
                             ui.add_space(6.0);
-                            let cards = self.library.as_ref().map(|l| l.playlists.clone()).unwrap_or_default();
+                            let spotify = tracks.first().is_some_and(|track| crate::spotify::is_spotify_id(&track.id));
+                            let library = if spotify { &self.spotify_library } else { &self.library };
+                            let cards = library.as_ref().map(|l| &l.playlists);
                             egui::ScrollArea::vertical().max_height(340.0).auto_shrink([false, true]).show(ui, |ui| {
-                                for card in cards {
-                                    if let Target::Playlist(id) = card.target {
-                                        if !id.starts_with("PL") { continue; }
+                                for card in cards.into_iter().flatten() {
+                                    if let Target::Playlist(id) = &card.target {
+                                        let playlist = if spotify { id.starts_with("spotify:playlist:") } else { id.starts_with("PL") };
+                                        if !playlist { continue; }
                                         if dialog_row(ui, Some(&card.thumbs), None, &card.title) {
                                             let video_ids = tracks.iter().map(|t| t.id.clone()).collect();
-                                            self.backend.request(Req::AddToPlaylist { playlist_id: id, video_ids });
+                                            self.backend.request(Req::AddToPlaylist { playlist_id: id.clone(), video_ids });
                                             done = true;
                                         }
                                     }
                                 }
                             });
                         }
-                        Dialog::NewPlaylist { title, tracks } => {
+                        Dialog::NewPlaylist { title, tracks, spotify } => {
                             let name = text_field(ui, &t!("name"), title, false, &t!("my_playlist"));
                             if ui.memory(|m| m.focused().is_none()) { name.request_focus(); }
                             ui.add_space(8.0);
@@ -78,7 +81,7 @@ impl App {
                             let enter = name.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
                             let (ok, cancel) = dialog_buttons(ui, &t!("create"), !title.trim().is_empty(), accent);
                             if (ok || enter) && !title.trim().is_empty() {
-                                self.backend.request(Req::CreatePlaylist { title: title.trim().to_owned(), video_ids: tracks.iter().map(|t| t.id.clone()).collect() });
+                                self.backend.request(Req::CreatePlaylist { title: title.trim().to_owned(), video_ids: tracks.iter().map(|t| t.id.clone()).collect(), spotify: *spotify });
                                 done = true;
                             }
                             done |= cancel;

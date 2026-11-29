@@ -1859,6 +1859,41 @@ impl SpotifyClient {
             .await?)
     }
 
+    async fn web_post(&self, path: &str, body: Value) -> Result<reqwest::Response> {
+        let http = proxy::http();
+        let tok = self.auth.tokens(&http).await?;
+        Ok(http
+            .post(format!("https://api.spotify.com/v1/{path}"))
+            .bearer_auth(&tok.access_token)
+            .header("User-Agent", &tok.user_agent)
+            .timeout(std::time::Duration::from_secs(15))
+            .json(&body)
+            .send()
+            .await?
+            .error_for_status()?)
+    }
+
+    pub async fn create_playlist(&self, title: &str, tracks: &[String]) -> Result<String> {
+        let uris = playlist_track_uris(tracks)?;
+        let playlist: Value = self.web_post("me/playlists", serde_json::json!({"name": title, "public": false})).await?.json().await?;
+        let id = playlist["id"].as_str().context("Spotify returned a playlist without an ID")?;
+        self.append_playlist_items(id, &uris).await.context("Playlist created, but Spotify could not add all the selected songs")?;
+        Ok(format!("spotify:playlist:{id}"))
+    }
+
+    pub async fn add_to_playlist(&self, playlist: &str, tracks: &[String]) -> Result<()> {
+        let uri = canonical_uri(playlist).context("Invalid Spotify playlist")?;
+        let id = uri.strip_prefix("spotify:playlist:").context("Invalid Spotify playlist")?;
+        self.append_playlist_items(id, &playlist_track_uris(tracks)?).await
+    }
+
+    async fn append_playlist_items(&self, id: &str, uris: &[String]) -> Result<()> {
+        for batch in uris.chunks(100) {
+            self.web_post(&format!("playlists/{id}/items"), serde_json::json!({"uris": batch})).await?;
+        }
+        Ok(())
+    }
+
     async fn web_playlists(&self) -> Result<Vec<Card>> {
         let mut raw_cards: Vec<(String, String, String, String, u64, Vec<Thumb>)> = Vec::new();
         let mut url = Some("https://api.spotify.com/v1/me/playlists?limit=50".to_string());
@@ -2155,6 +2190,12 @@ fn parse_profile_display_name(val: &Value) -> Option<String> {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
+}
+
+fn playlist_track_uris(tracks: &[String]) -> Result<Vec<String>> {
+    tracks.iter().map(|track| {
+        canonical_uri(track).filter(|uri| uri.starts_with("spotify:track:")).context("Select Spotify tracks for this playlist")
+    }).collect()
 }
 
 fn looks_like_spotify_user_id(raw: &str) -> bool {
@@ -2541,6 +2582,14 @@ fn social_order(label: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn playlist_writes_accept_only_spotify_track_uris() {
+        let track = "spotify:track:4iV5W9uYEdYUVa79Axb7Rh".to_owned();
+        assert_eq!(playlist_track_uris(std::slice::from_ref(&track)).unwrap(), vec![track.clone()]);
+        assert!(playlist_track_uris(&[track, "youtube-id".to_owned()]).is_err());
+        assert!(playlist_track_uris(&["spotify:album:4iV5W9uYEdYUVa79Axb7Rh".to_owned()]).is_err());
+    }
 
     #[test]
     fn parses_profile_display_names_from_spclient_and_web_api() {

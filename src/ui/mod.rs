@@ -116,7 +116,6 @@ pub enum Action {
     Like(Track, bool),
     /// Like (or unlike) a selection of songs.
     LikeMany(Vec<Track>, bool),
-    Dislike(Track),
     Share(Target),
     ShareAt(Target, egui::Rect),
     AddToPlaylist(Vec<Track>),
@@ -151,7 +150,7 @@ pub enum Action {
 
 enum Dialog {
     PickPlaylist(Vec<Track>),
-    NewPlaylist { title: String, tracks: Vec<Track> },
+    NewPlaylist { title: String, tracks: Vec<Track>, spotify: bool },
     EditPlaylist { id: String, title: String, description: String, privacy: Option<String> },
     ConfirmDelete { id: String, title: String },
     /// `info` until it loads; `busy` while a change is on its way; `confirm_off` asks

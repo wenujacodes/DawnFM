@@ -1094,14 +1094,11 @@ pub fn song_menu(ui: &mut Ui, t: &Track, liked: bool, remove: Option<usize>, rem
 
 /// The song menu's items, for menus that add their own (now playing's options).
 pub fn song_actions(ui: &mut Ui, t: &Track, liked: bool, remove: Option<usize>, remove_queue: Option<usize>, acts: &mut Vec<Action>) {
-    if menu_action(ui, None, if liked { "Remove like" } else { "Like song" }) {
+    if menu_action(ui, None, &if liked { t!("remove_from_favourites") } else { t!("add_to_favourites") }) {
         acts.push(Action::Like(t.clone(), !liked));
     }
-    if menu_action(ui, None, "Dislike") {
-        acts.push(Action::Dislike(t.clone()));
-    }
     menu_separator(ui);
-    if menu_action(ui, None, "Add to playlist") {
+    if menu_action(ui, None, "Save to playlist") {
         acts.push(Action::AddToPlaylist(vec![t.clone()]));
     }
     if let Some(i) = remove

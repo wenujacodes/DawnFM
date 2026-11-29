@@ -497,12 +497,12 @@ impl App {
                     self.toast("Waiting for the transfer to finish adding to Liked Music…");
                 } else if total > 1 && done < total {
                     let note = if self.backend.api().limited() { " (YouTube Music is limiting requests; waiting)" } else { "" };
-                    self.toast(format!("{} {done} of {total} songs…{note}", if like { "Liking" } else { "Removing likes:" }));
+                    self.toast(format!("{} {done} of {total} songs…{note}", if like { "Saving" } else { "Removing" }));
                 }
             }
             Resp::LikedMany { video_ids, failed, like } => self.on_liked_many(video_ids, failed, like),
             Resp::PlaylistCreated { id, songs } => {
-                self.request_library();
+                self.refresh_playlist_library(&id);
                 self.toast(match songs {
                     0 => "Playlist created".to_owned(),
                     1 => "Song added to new playlist".to_owned(),
@@ -719,7 +719,7 @@ impl App {
             self.request_liked(true);
         }
         let count = video_ids.len();
-        let mut msg = format!("{} {count} {}", if like { "Liked" } else { "Removed like from" }, if count == 1 { "song" } else { "songs" });
+        let mut msg = format!("{} {count} {}", if like { "Saved" } else { "Removed" }, if count == 1 { "song" } else { "songs" });
         if count == 0 {
             msg = format!("YouTube Music refused all {} songs; try again in a while", failed.len());
         } else if !failed.is_empty() {
@@ -728,16 +728,15 @@ impl App {
         self.toast(msg);
     }
 
+    fn refresh_playlist_library(&mut self, id: &str) {
+        let req = if crate::spotify::is_spotify_id(id) { Req::SpotifyLibrary } else { Req::Library };
+        self.backend.request(req);
+    }
+
     /// A playlist was edited, added to, removed from, saved or deleted; `message` says which.
     fn on_playlist_changed(&mut self, id: String, message: &'static str) {
         self.optimistic_save = None;
-        if crate::spotify::is_spotify_id(&id) {
-            if self.spotify_user.is_some() {
-                self.backend.request(Req::SpotifyLibrary);
-            }
-        } else {
-            self.request_library();
-        }
+        self.refresh_playlist_library(&id);
         if message == "Playlist deleted" {
             // Its load is dropped too, and the queue stops waiting for it.
             self.lists.forget(&id);

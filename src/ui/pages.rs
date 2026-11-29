@@ -989,13 +989,13 @@ fn selection_bar(app: &mut App, ctx: &egui::Context, page: &Page, area: Rect) {
                         ui.label(RichText::new(count).font(theme::semibold(14.0)).color(theme::text()));
                         ui.add_space(10.0);
                         if !picked.is_empty() {
-                            if button(ui, "Add to playlist", icon::LIST_PLUS, true).clicked() {
+                            if button(ui, "Save to playlist", icon::LIST_PLUS, true).clicked() {
                                 acts.push(Action::AddToPlaylist(picked.clone()));
                             }
                             if own && button(ui, "Remove from playlist", icon::LIST_MINUS, false).clicked() {
                                 acts.push(Action::RemoveFromPlaylist(app.selection.rows.iter().copied().collect()));
                             }
-                            if button(ui, if all_liked { "Remove like" } else { "Like" }, icon::HEART, false).clicked() {
+                            if button(ui, &if all_liked { t!("remove_from_favourites") } else { t!("add_to_favourites") }, icon::HEART, false).clicked() {
                                 acts.push(Action::LikeMany(picked.clone(), !all_liked));
                             }
                             if button(ui, "Add to queue", icon::LIST_MUSIC, false).clicked() {
@@ -1906,7 +1906,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         } else if widgets::menu_action(ui, None, "Download") {
                             acts.push(Action::DownloadMany(missing_dl.clone()));
                         }
-                        if widgets::menu_action(ui, None, "Add to playlist") {
+                        if widgets::menu_action(ui, None, "Save to playlist") {
                             acts.push(Action::AddToPlaylist(tracks.to_vec()));
                         }
                         if widgets::menu_action(ui, Some(icon::LIST_PLUS), "Play next") {

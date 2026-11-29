@@ -94,8 +94,7 @@ pub enum Req {
     Like { video_id: String, like: bool },
     /// Several likes (or unlikes) one after another, for a selection.
     LikeMany { video_ids: Vec<String>, like: bool },
-    Dislike(String),
-    CreatePlaylist { title: String, video_ids: Vec<String> },
+    CreatePlaylist { title: String, video_ids: Vec<String>, spotify: bool },
     EditPlaylist { id: String, title: String, description: String, privacy: Option<String> },
     AddToPlaylist { playlist_id: String, video_ids: Vec<String> },
     /// `(videoId, setVideoId)` entries to take out of the playlist.
@@ -154,8 +153,7 @@ impl Req {
             Req::PlayCollection { .. } => "Playback",
             Req::Play { .. } => "Playback",
             Req::Prefetch { .. } => "Prefetch",
-            Req::Like { .. } | Req::LikeMany { .. } => "Like",
-            Req::Dislike(_) => "Dislike",
+            Req::Like { .. } | Req::LikeMany { .. } => "Update favourites",
             Req::CreatePlaylist { .. } => "Create playlist",
             Req::EditPlaylist { .. } => "Edit playlist",
             Req::AddToPlaylist { .. } => "Add to playlist",
@@ -962,11 +960,12 @@ impl Backend {
                     Resp::Liked { video_id, like }
                 }
                 Req::LikeMany { video_ids, like } => self.like_many(video_ids, like).await?,
-                Req::Dislike(video_id) => {
-                    ytm::dislike(api, &video_id).await?;
-                    Resp::Liked { video_id, like: false }
+                Req::CreatePlaylist { title, video_ids, spotify: true } => {
+                    let id = self.spotify.create_playlist(&title, &video_ids).await?;
+                    Resp::PlaylistCreated { id, songs: video_ids.len() }
                 }
-                Req::CreatePlaylist { title, video_ids } => {
+                Req::CreatePlaylist { title, video_ids, spotify: false } => {
+                    anyhow::ensure!(!video_ids.iter().any(|id| crate::spotify::is_spotify_id(id)), "Select YouTube Music tracks for this playlist");
                     let id = match video_ids.as_slice() {
                         [] => ytm::create_playlist(api, &title, None).await?,
                         [one] => ytm::create_playlist(api, &title, Some(one)).await?,
@@ -979,7 +978,12 @@ impl Backend {
                     Resp::PlaylistChanged { id, message: "Playlist updated" }
                 }
                 Req::AddToPlaylist { playlist_id, video_ids } => {
-                    ytm::add_videos(api, &playlist_id, &video_ids).await?;
+                    if crate::spotify::is_spotify_id(&playlist_id) {
+                        self.spotify.add_to_playlist(&playlist_id, &video_ids).await?;
+                    } else {
+                        anyhow::ensure!(!video_ids.iter().any(|id| crate::spotify::is_spotify_id(id)), "Select YouTube Music tracks for this playlist");
+                        ytm::add_videos(api, &playlist_id, &video_ids).await?;
+                    }
                     Resp::PlaylistChanged { id: playlist_id, message: "Added to playlist" }
                 }
                 Req::RemoveFromPlaylist { playlist_id, items } => {

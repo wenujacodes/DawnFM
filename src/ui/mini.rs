@@ -635,8 +635,8 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
             let liked = app.liked.contains(&t.id);
             let lpos = pos2(cx - 88.0, cy);
             let lresp = ui.interact(Rect::from_center_size(lpos, Vec2::splat(32.0)), ui.scope_id().with("mini-like"), Sense::click());
-            let name = if liked { "Remove like" } else { "Like" };
-            let lresp = named(lresp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let name = if liked { crate::t!("remove_from_favourites") } else { crate::t!("add_to_favourites") };
+            let lresp = named(lresp, &name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
             let lh = theme::anim_bool(&ctx, lresp.id.with("h"), lresp.hovered(), 0.15);
             let pop = theme::anim_bool(&ctx, ("liked", &t.id), liked, 0.3);
             // A liked song keeps a soft disc behind its star, as the player bar's does.

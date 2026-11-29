@@ -112,7 +112,7 @@ impl App {
             }
             Action::Like(t, like) => {
                 if !self.signed_in_for(&t.id) {
-                    self.toast(self.sign_in_prompt_for(&t.id, "like songs", "like this song"));
+                    self.toast(self.sign_in_prompt_for(&t.id, "manage favourites", "manage this song in favourites"));
                     return;
                 }
                 // Optimistic: update the like state and the cached Liked songs list now.
@@ -120,8 +120,15 @@ impl App {
                 self.backend.request(Req::Like { video_id: t.id, like });
             }
             Action::LikeMany(tracks, like) => {
+                let (spotify, tracks): (Vec<_>, Vec<_>) = tracks.into_iter().partition(|t| crate::spotify::is_spotify_id(&t.id));
+                for track in spotify {
+                    if self.liked.contains(&track.id) != like {
+                        self.apply(Action::Like(track, like));
+                    }
+                }
+                if tracks.is_empty() { return; }
                 if !self.logged_in {
-                    self.toast("Sign in to like songs");
+                    self.toast("Sign in to YouTube Music to manage favourites");
                     return;
                 }
                 let tracks: Vec<Track> = tracks.into_iter().filter(|t| self.liked.contains(&t.id) != like).collect();
@@ -135,14 +142,9 @@ impl App {
                 }
                 if tracks.len() > 10 {
                     // One at a time, then checked: a few hundred take a few minutes.
-                    self.toast(format!("{} {} songs…", if like { "Liking" } else { "Removing likes from" }, tracks.len()));
+                    self.toast(format!("{} {} songs…", if like { "Saving" } else { "Removing" }, tracks.len()));
                 }
                 self.backend.request(Req::LikeMany { video_ids: tracks.into_iter().map(|t| t.id).collect(), like });
-            }
-            Action::Dislike(t) => {
-                if !self.logged_in { self.toast("Sign in to rate songs"); return; }
-                self.set_liked(std::slice::from_ref(&t), false);
-                self.backend.request(Req::Dislike(t.id));
             }
             Action::Share(target) => {
                 self.share_pending = Some(share_url(&target));
@@ -179,8 +181,15 @@ impl App {
                 }
             }
             Action::AddToPlaylist(tracks) => {
-                if self.logged_in { self.dialog = Some(Dialog::PickPlaylist(tracks)); }
-                else { self.toast("Sign in to edit playlists"); }
+                let Some(first) = tracks.first() else { return };
+                let spotify = crate::spotify::is_spotify_id(&first.id);
+                if tracks.iter().any(|t| crate::spotify::is_spotify_id(&t.id) != spotify) {
+                    self.toast("Select tracks from one service to save to a playlist");
+                } else if self.signed_in_for(&first.id) {
+                    self.dialog = Some(Dialog::PickPlaylist(tracks));
+                } else {
+                    self.toast(self.sign_in_prompt_for(&first.id, "save to playlists", "save to playlists"));
+                }
             }
             Action::RemoveFromPlaylist(mut rows) => {
                 let Some(c) = self.current_collection().filter(|c| c.owned && !c.is_album) else { return };
@@ -201,8 +210,12 @@ impl App {
                 self.backend.request(Req::RemoveFromPlaylist { playlist_id: playlist, items });
             }
             Action::NewPlaylist(tracks) => {
-                if self.logged_in { self.dialog = Some(Dialog::NewPlaylist { title: String::new(), tracks }); }
-                else { self.toast("Sign in to create playlists"); }
+                let spotify = tracks.first().map_or(self.spotify_mode, |t| crate::spotify::is_spotify_id(&t.id));
+                if if spotify { self.spotify_user.is_some() } else { self.logged_in } {
+                    self.dialog = Some(Dialog::NewPlaylist { title: String::new(), tracks, spotify });
+                } else {
+                    self.toast("Sign in to create playlists");
+                }
             }
             Action::EditPlaylist => {
                 if let Some(c) = self.current_collection().filter(|c| !c.is_album) {
