@@ -1046,7 +1046,11 @@ impl<'t> TextEdit<'t> {
                             }
                         }
                     }
-                    if ui.memory(|mem| mem.owns_ime_events(id)) {
+                    // Dawn FM: AppKit uses the IME rectangle to anchor its input-source badge.
+                    // Skip stale anchors from an inactive window or a clipped caret.
+                    let report_ime = !cfg!(target_os = "macos")
+                        || (viewport_has_focus && ui.is_rect_visible(primary_cursor_rect));
+                    if report_ime && ui.memory(|mem| mem.owns_ime_events(id)) {
                         // Set IME output (in screen coords) when text is editable and visible
                         let to_global = ui
                             .ctx()
