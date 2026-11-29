@@ -506,9 +506,9 @@ fn app_accent(ui: &Ui) -> Color32 {
     ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::BLUE)
 }
 
-/// "ALBUM · 2024" / "PLAYLIST · 42 SONGS · 2 HR 10 MIN": the line under the artist.
+/// Collection type, year or track count, and duration under the artist.
 pub fn header_meta(c: &crate::backend::Collection) -> String {
-    let mut parts = vec![if c.is_album { "ALBUM".to_owned() } else { "PLAYLIST".to_owned() }];
+    let mut parts = vec![if c.is_album { "Album".to_owned() } else { "PLAYLIST".to_owned() }];
     if c.is_album {
         if let Some(y) = c.subtitle.split(" • ").map(str::trim).find(|p| p.len() == 4 && p.chars().all(|ch| ch.is_ascii_digit())) {
             parts.push(y.to_owned());
@@ -518,10 +518,11 @@ pub fn header_meta(c: &crate::backend::Collection) -> String {
         parts.push(format!("{n} SONGS"));
     }
     let total: u32 = c.tracks.iter().filter_map(|t| t.duration).sum();
+    let (hr, min) = if c.is_album { ("hr", "min") } else { ("HR", "MIN") };
     if total >= 3600 {
-        parts.push(format!("{} HR {} MIN", total / 3600, total % 3600 / 60));
+        parts.push(format!("{} {hr} {} {min}", total / 3600, total % 3600 / 60));
     } else if total > 0 {
-        parts.push(format!("{} MIN", total / 60));
+        parts.push(format!("{} {min}", total / 60));
     }
     parts.join(" · ")
 }
