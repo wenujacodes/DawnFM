@@ -988,6 +988,75 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, acts: &mut Vec<Actio
     }
 }
 
+/// Spotify Home uses the original cover, with the controls and text beside it.
+pub(super) fn spotify_home_card(ui: &mut Ui, card: &Card, width: f32, height: f32, acts: &mut Vec<Action>) {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let response = named(response, &card.title).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let background = if response.contains_pointer() || response.has_focus() { 0.15 } else { 0.07 };
+    ui.painter().rect_filled(rect, theme::card_radius(), theme::glass(background));
+    let side = height - 16.0;
+    let cover = Rect::from_min_size(rect.min + vec2(8.0, 8.0), Vec2::splat(side));
+    let px = (side * ui.ctx().pixels_per_point()).ceil() as u32;
+    if let Some(thumb) = pick_thumb(&card.thumbs, px) {
+        let aspect = thumb.width.max(1) as f32 / thumb.height.max(1) as f32;
+        let size = if aspect >= 1.0 { vec2(side, side / aspect) } else { vec2(side * aspect, side) };
+        let image = Rect::from_center_size(cover.center(), size);
+        paint_remote(ui, &thumb.url, image, 0.0, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::WHITE);
+    } else {
+        ui.painter().rect_filled(cover, theme::thumb_radius(), theme::glass(0.08));
+        icon_at(ui, cover.center(), icon::MUSIC, 19.0, theme::text_dim());
+    }
+
+    let active = active_state(ui, &card.target);
+    let can_play = !matches!(card.target, Target::Artist(_));
+    let play_visible = can_play && (response.contains_pointer() || active.is_some());
+    let x = cover.right() + 12.0;
+    let text_width = rect.right() - x - if can_play { 45.0 } else { 12.0 };
+    let title_size = if height > 80.0 { 17.0 } else { 13.0 };
+    let title = galley_wrapped(ui, &card.title, theme::semibold(title_size), theme::text(), text_width.max(1.0), 2);
+    let subtitle = card_subtitle(&card.subtitle);
+    let subtitle_height = if subtitle.is_empty() { 0.0 } else { 18.0 };
+    let top = rect.center().y - (title.size().y + subtitle_height) / 2.0;
+    let subtitle_y = top + title.size().y + 2.0;
+    ui.painter().galley(pos2(x, top), title, theme::text());
+    if !subtitle.is_empty() {
+        text_at(ui, pos2(x, subtitle_y), &subtitle, theme::regular(11.5), theme::text_dim(), text_width);
+    }
+
+    let mut play_clicked = false;
+    if play_visible {
+        let center = pos2(rect.right() - 22.0, rect.center().y);
+        let playing = active == Some(true);
+        let label = format!("{} {}", if playing { "Pause" } else { "Play" }, card.title);
+        let button = named(ui.interact(Rect::from_center_size(center, Vec2::splat(30.0)), response.id.with("play"), Sense::click()), &label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        ui.painter().circle_filled(center, 15.0, theme::text());
+        play_pause_glyph(ui, center, 7.5, theme::on_text(), playing);
+        play_clicked = button.clicked();
+    }
+    context_menu(&response, |ui| {
+        card_menu_contents(ui, card, false, acts);
+        let uri = match &card.target {
+            Target::Album(id) | Target::Playlist(id) | Target::Artist(id) => id,
+            Target::Song(track) => &track.id,
+        };
+        if let Some(uri) = crate::spotify::canonical_uri(uri)
+            && let Some((kind, id)) = uri.strip_prefix("spotify:").and_then(|value| value.split_once(':'))
+            && menu_action(ui, None, "Open in Spotify")
+        {
+            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("https://open.spotify.com/{kind}/{id}")));
+        }
+    });
+    if play_clicked {
+        acts.push(if active.is_some() { Action::TogglePlay } else { Action::PlayCollection(card.target.clone(), false) });
+    } else if response.clicked() {
+        acts.push(Action::Open(card.target.clone()));
+    }
+}
+
 /// A card's subtitle as shown: without the leading "Song", "Album", "Single" or "EP",
 /// and without an artist's subscriber count.
 pub fn card_subtitle(s: &str) -> String {

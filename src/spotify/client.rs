@@ -25,6 +25,17 @@ use super::proto::{ProtoReader, canonical_uri, encode, gid_uri, hex_lower, unzig
 
 const SPCLIENT_BASE: &str = "https://spclient.wg.spotify.com/";
 pub const SPOTIFY_LIKED_ID: &str = "spotify:collection:tracks";
+pub(crate) const HOME_RELEASES: &str = "New releases from artists you follow";
+pub(crate) const HOME_PLAYLISTS: &str = "Your Spotify playlists";
+pub(crate) const HOME_ALBUMS: &str = "Saved albums";
+pub(crate) const HOME_EDITORIAL: &str = "Today in music";
+pub(crate) const HOME_DISCOVERY: &str = "Explore playlists";
+const TODAY_PLAYLIST_IDS: &[&str] = &[
+    "37i9dQZF1DXcBWIGoYBM5M", // Today's Top Hits
+    "37i9dQZF1DX4JAvHpjipBk", // New Music Friday
+    "37i9dQZEVXbMDoHDwVN2tF", // Top 50 - Global
+    "37i9dQZEVXbLiRSasKsNU9", // Viral 50 - Global
+];
 const LIKED_SONGS_COVER: &str = "https://misc.scdn.co/liked-songs/liked-songs-640.png";
 
 const EXT_ARTIST_V4: i32 = 8;
@@ -252,7 +263,7 @@ impl SpotifyClient {
             .collect();
         if !visible_playlists.is_empty() {
             shelves.push(Shelf {
-                title: "Your Spotify playlists".to_string(),
+                title: HOME_PLAYLISTS.to_owned(),
                 strapline: None,
                 strap_thumb: None,
                 kind: ShelfKind::Cards(visible_playlists),
@@ -261,20 +272,25 @@ impl SpotifyClient {
 
         if !recent_releases.is_empty() {
             shelves.push(Shelf {
-                title: "New releases from artists you follow".to_string(),
+                title: HOME_RELEASES.to_owned(),
                 strapline: None,
                 strap_thumb: None,
                 kind: ShelfKind::Cards(recent_releases),
             });
         }
 
-        if !editorial.is_empty() {
-            shelves.push(Shelf {
-                title: "Suggested playlists".to_string(),
-                strapline: Some("DISCOVER".to_string()),
-                strap_thumb: None,
-                kind: ShelfKind::Cards(editorial),
-            });
+        let (today, discovery): (Vec<_>, Vec<_>) = editorial.into_iter().partition(|card| {
+            matches!(&card.target, Target::Playlist(uri) if uri_id(uri).is_some_and(|id| TODAY_PLAYLIST_IDS.contains(&id)))
+        });
+        for (title, cards) in [(HOME_EDITORIAL, today), (HOME_DISCOVERY, discovery)] {
+            if !cards.is_empty() {
+                shelves.push(Shelf {
+                    title: title.to_owned(),
+                    strapline: None,
+                    strap_thumb: None,
+                    kind: ShelfKind::Cards(cards),
+                });
+            }
         }
 
         if let Some((ref sid, ref sname)) = radio_seed {
@@ -305,7 +321,7 @@ impl SpotifyClient {
 
         if !lib.albums.is_empty() {
             shelves.push(Shelf {
-                title: "Saved albums".to_string(),
+                title: HOME_ALBUMS.to_owned(),
                 strapline: None,
                 strap_thumb: None,
                 kind: ShelfKind::Cards(lib.albums.into_iter().take(20).collect()),
@@ -383,10 +399,6 @@ impl SpotifyClient {
             return cached;
         }
         const EDITORIAL_IDS: &[&str] = &[
-            "37i9dQZF1DXcBWIGoYBM5M", // Today's Top Hits
-            "37i9dQZF1DX4JAvHpjipBk", // New Music Friday
-            "37i9dQZEVXbMDoHDwVN2tF", // Top 50 - Global
-            "37i9dQZEVXbLiRSasKsNU9", // Viral 50 - Global
             "37i9dQZF1DX4WYpdgoIcn6", // Chill Hits
             "37i9dQZF1DX0XUsuxWHRQd", // RapCaviar
             "37i9dQZF1DXcRXFNfZr7Tp", // Pop Rising
@@ -394,7 +406,7 @@ impl SpotifyClient {
             "37i9dQZF1DWXRqgorJj26U", // Rock Classics
             "37i9dQZF1DX10zKzsJ2jva", // Viva Latino
         ];
-        let futs = EDITORIAL_IDS.iter().map(|id| self.fetch_playlist_card(id));
+        let futs = TODAY_PLAYLIST_IDS.iter().chain(EDITORIAL_IDS).map(|id| self.fetch_playlist_card(id));
         let cards: Vec<Card> = join_all(futs).await.into_iter().flatten().collect();
         if !cards.is_empty() {
             *self.editorial_cache.write().await = Some(cards.clone());

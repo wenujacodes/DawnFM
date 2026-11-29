@@ -321,6 +321,7 @@ pub struct Channels {
 
 pub enum Resp {
     Home(ytm::HomePage),
+    SpotifyHome(ytm::HomePage),
     HomeMore(ytm::HomePage),
     QuickPicksMore { seed: String, tracks: Vec<Track> },
     Explore(Explore),
@@ -1094,7 +1095,7 @@ impl Backend {
                     let liked = self.spotify.liked_uris().await;
                     Resp::SpotifyLibrary { library, artists, liked }
                 }
-                Req::SpotifyHome => Resp::Home(self.spotify.home_page().await?),
+                Req::SpotifyHome => Resp::SpotifyHome(self.spotify.home_page().await?),
                 Req::SpotifyExplore => Resp::Explore(self.spotify.explore_page().await?),
             }))
         }
