@@ -1012,7 +1012,7 @@ impl SpotifyClient {
         discs.sort_by_key(|(dnum, _)| *dnum);
         let track_uris: Vec<String> = discs.into_iter().flat_map(|(_, u)| u).collect();
 
-        let mut tracks = self.hydrate_tracks(&track_uris).await?;
+        let mut tracks = self.hydrate_tracks_with_plays(&track_uris).await?;
         for tr in &mut tracks {
             if tr.thumbs.is_empty() {
                 tr.thumbs = thumbs.clone();
@@ -1616,7 +1616,7 @@ impl SpotifyClient {
 
     /// Like [`Self::hydrate_tracks`], but also fills each track's total play count from
     /// the reputation payload (kind 185, field 3). Both kinds travel in the same request,
-    /// so this costs no extra round trip; Spotify shows the count beside artist top songs.
+    /// so album and artist track lists can show play counts without extra round trips.
     pub async fn hydrate_tracks_with_plays(&self, uris: &[String]) -> Result<Vec<Track>> {
         if uris.is_empty() {
             return Ok(Vec::new());

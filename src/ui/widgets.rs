@@ -1518,9 +1518,8 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     let dur_gap = 18.0;
     let avail = right - dur_w - x;
     let wide = avail > 520.0;
-    // Album rows (numbered), wide: one line in columns, as in Music: title, artist,
-    // play count, length. Only album songs show the play count; downloads, history,
-    // and playlists are excluded.
+    // Wide album rows lay out title, artist, play count and length in columns.
+    // Other lists can opt in to displaying the play count.
     let album_row = o.is_album || (o.number.is_some() && !o.show_album);
     let plays_text: Option<String> = if album_row || o.show_plays {
         t.plays.map(crate::backend::compact)
