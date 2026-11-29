@@ -1844,6 +1844,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let acts = &mut app.actions;
     let tracks = &c.tracks;
     let is_album = c.is_album;
+    let all_downloaded = !tracks.is_empty() && tracks.iter().all(|track| crate::downloads::path(&track.id).is_some());
     // The artist page links here: its rows show the songs' play counts.
     let top_songs = app.artist.as_ref().is_some_and(|a| a.top_playlist.as_deref() == Some(id));
     let selecting = app.selection.on(&app.page);
@@ -1960,6 +1961,20 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         acts.push(Action::SaveCollection(save_id, !saved));
                     }
                 }
+                if is_album && !tracks.is_empty() && !more {
+                    let (glyph, label) = if all_downloaded {
+                        (icon::FOLDER_OPEN, "Show downloaded album in folder")
+                    } else {
+                        (icon::DOWNLOAD, "Download album")
+                    };
+                    if circle_action(ui, CircleGlyph::Char(glyph), label, false).clicked() {
+                        if all_downloaded {
+                            crate::downloads::open_folder();
+                        } else {
+                            acts.push(Action::DownloadMany(tracks.to_vec()));
+                        }
+                    }
+                }
             });
         });
     });
@@ -1979,7 +1994,6 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 round: false,
                 links: c.artists.clone(),
             };
-            let missing_dl: Vec<Track> = tracks.iter().filter(|t| crate::downloads::path(&t.id).is_none()).cloned().collect();
             let coll_id = id.to_owned();
             let app_logged_in = app.logged_in;
             let tracks_empty = tracks.is_empty();
@@ -2011,12 +2025,14 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         widgets::menu_separator(ui);
                     }
                     any = true;
-                    if missing_dl.is_empty() {
+                    if all_downloaded {
                         if widgets::menu_action(ui, None, "Show in folder") {
                             crate::downloads::open_folder();
                         }
-                    } else if widgets::menu_action(ui, None, "Download") {
-                        acts.push(Action::DownloadMany(missing_dl.clone()));
+                    } else if (!is_album || !more)
+                        && widgets::menu_action(ui, None, if is_album { "Download album" } else { "Download" })
+                    {
+                        acts.push(Action::DownloadMany(tracks.to_vec()));
                     }
                     if widgets::menu_action(ui, None, "Save to playlist") {
                         acts.push(Action::AddToPlaylist(tracks.to_vec()));
