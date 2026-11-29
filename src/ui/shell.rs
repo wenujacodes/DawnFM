@@ -251,6 +251,14 @@ fn is_liked_playlist_card(c: &crate::model::Card) -> bool {
 }
 
 /// The sidebar: the search box, the app's pages and the playlists.
+fn sidebar_service_matches(target: &Target, spotify_mode: bool) -> bool {
+    let id = match target {
+        Target::Album(id) | Target::Playlist(id) | Target::Artist(id) => id,
+        Target::Song(track) => &track.id,
+    };
+    crate::spotify::is_spotify_id(id) == spotify_mode
+}
+
 pub fn sidebar(app: &mut App, ui: &mut Ui) {
     const ICON_X: f32 = 24.0;
     // Content width: text keeps its truncation inside it.
@@ -366,11 +374,12 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             }
             nav(ui, glyphs::DOWNLOAD, APPLE, &t!("downloads"), Page::Downloads, p == Page::Downloads, &mut go_to);
         });
-        if !app.pinned.is_empty() {
+        let pinned = || app.pinned.iter().filter(|card| sidebar_service_matches(&card.target, app.spotify_mode));
+        if pinned().next().is_some() {
             ui.add_space(4.0);
             let pin_k = section(ui, "Pinned");
             animated_section(ui, "pinned", pin_k, |ui| {
-                for c in &app.pinned {
+                for c in pinned() {
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                     let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
                     let h = if resp.hovered() { 1.0 } else { 0.0 };
@@ -421,6 +430,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         if let Some(l) = if app.spotify_mode { &app.spotify_library } else { &app.library } {
             for c in &l.playlists {
                 if let Target::Playlist(id) = &c.target
+                    && sidebar_service_matches(&c.target, app.spotify_mode)
                     && !app.playlist_order.contains(id)
                 {
                     app.playlist_order.push(id.clone());
@@ -480,6 +490,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 };
                 let mut visible: Vec<&crate::model::Card> = playlists
                     .iter()
+                    .filter(|c| sidebar_service_matches(&c.target, app.spotify_mode))
                     .filter(|c| !is_liked_playlist_card(c) && !matches!(&c.target, Target::Playlist(id) if app.hidden_playlists.contains(id)))
                     .collect();
                 visible.sort_by_key(|c| match &c.target {
