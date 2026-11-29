@@ -27,6 +27,7 @@ impl App {
         let accent = self.accent_color();
         let mut done = false;
         let heading = match &dialog {
+            Dialog::Credits { .. } => "Song credits".into(),
             Dialog::PickPlaylist(_) => "Save to playlist".into(),
             Dialog::NewPlaylist { .. } => t!("new_playlist"),
             Dialog::EditPlaylist { .. } => t!("edit_playlist"),
@@ -47,6 +48,39 @@ impl App {
                     ui.label(egui::RichText::new(&*heading).font(theme::bold(22.0)).color(theme::text()));
                     ui.add_space(18.0);
                     match &mut dialog {
+                        Dialog::Credits { track, result } => {
+                            ui.label(egui::RichText::new(&track.title).font(theme::semibold(17.0)).color(theme::text()));
+                            ui.label(egui::RichText::new(track.artist_line()).color(theme::text_dim()));
+                            ui.add_space(16.0);
+                            match result {
+                                None => { ui.spinner(); }
+                                Some(None) => { ui.label("Couldn't load Spotify credits."); }
+                                Some(Some(credits)) => {
+                                    egui::ScrollArea::vertical()
+                                        .max_height((ctx.content_rect().height() - 230.0).clamp(80.0, 360.0))
+                                        .show(ui, |ui| {
+                                            let mut has_credits = false;
+                                            for group in credits.role_credits.iter().filter(|group| !group.artists.is_empty()) {
+                                                has_credits = true;
+                                                field_label(ui, &group.role_title);
+                                                for artist in &group.artists {
+                                                    ui.label(&artist.name);
+                                                }
+                                                ui.add_space(12.0);
+                                            }
+                                            if !has_credits {
+                                                ui.label("Spotify has no credits for this track.");
+                                            }
+                                            if !credits.source_names.is_empty() {
+                                                field_label(ui, "Source");
+                                                ui.label(credits.source_names.join(", "));
+                                            }
+                                        });
+                                }
+                            }
+                            ui.add_space(16.0);
+                            done |= done_button(ui);
+                        }
                         Dialog::PickPlaylist(tracks) => {
                             if dialog_row(ui, None, Some(theme::icon::LIST_PLUS), &t!("new_playlist")) {
                                 self.actions.push(Action::NewPlaylist(tracks.clone()));

@@ -164,6 +164,14 @@ impl App {
             Action::ShareAt(target, rect) => {
                 self.share_sheet_pending = Some((share_url(&target), rect));
             }
+            Action::ViewCredits(track) => {
+                if self.signed_in_for(&track.id) {
+                    self.backend.request(Req::SpotifyCredits(track.id.clone()));
+                    self.dialog = Some(Dialog::Credits { track, result: None });
+                } else {
+                    self.toast("Sign in to Spotify to view song credits");
+                }
+            }
             Action::Download(track) => {
                 self.toast(format!("Downloading \u{201c}{}\u{201d}", track.title));
                 // The song version playing for a music video: that video plays the file too.

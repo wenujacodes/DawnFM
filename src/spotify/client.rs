@@ -55,6 +55,28 @@ const EXT_ARTIST_APPEARS_ON: i32 = 203;
 
 const COLL_MIME: &str = "application/vnd.collection-v2.spotify.proto";
 
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackCredits {
+    #[serde(default)]
+    pub role_credits: Vec<CreditGroup>,
+    #[serde(default)]
+    pub source_names: Vec<String>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreditGroup {
+    pub role_title: String,
+    #[serde(default)]
+    pub artists: Vec<CreditArtist>,
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct CreditArtist {
+    pub name: String,
+}
+
 pub struct SpotifyClient {
     pub auth: SpotifyAuth,
     liked_tracks: RwLock<HashSet<String>>,
@@ -1531,6 +1553,14 @@ impl SpotifyClient {
         }
         uris.truncate(50);
         self.hydrate_tracks(&uris).await
+    }
+
+    pub async fn track_credits(&self, track_id: &str) -> Result<TrackCredits> {
+        let uri = canonical_uri(track_id).context("Invalid Spotify track ID")?;
+        let id = uri.strip_prefix("spotify:track:").context("Invalid Spotify track ID")?;
+        let url = format!("{SPCLIENT_BASE}track-credits-view/v0/experimental/{id}/credits");
+        let bytes = self.sp_request(Method::GET, &url, None, "application/json", None).await?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     pub async fn lyrics(&self, track_id: &str) -> Result<Option<(Vec<Line>, Option<String>)>> {

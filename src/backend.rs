@@ -118,6 +118,7 @@ pub enum Req {
     SpotifySearch(String),
     SpotifyLibrary,
     SpotifyHome,
+    SpotifyCredits(String),
     SpotifyExplore,
 }
 
@@ -171,6 +172,7 @@ impl Req {
             Req::SpotifySearch(_) => "Spotify search",
             Req::SpotifyLibrary => "Loading Spotify library",
             Req::SpotifyHome => "Loading Spotify home",
+            Req::SpotifyCredits(_) => "Loading Spotify credits",
             Req::SpotifyExplore => "Loading Spotify discover",
         }
     }
@@ -322,6 +324,7 @@ pub struct Channels {
 pub enum Resp {
     Home(ytm::HomePage),
     SpotifyHome(ytm::HomePage),
+    SpotifyCredits { id: String, credits: Option<crate::spotify::client::TrackCredits> },
     HomeMore(ytm::HomePage),
     QuickPicksMore { seed: String, tracks: Vec<Track> },
     Explore(Explore),
@@ -1096,6 +1099,12 @@ impl Backend {
                     Resp::SpotifyLibrary { library, artists, liked }
                 }
                 Req::SpotifyHome => Resp::SpotifyHome(self.spotify.home_page().await?),
+                Req::SpotifyCredits(id) => {
+                    let credits = self.spotify.track_credits(&id).await.inspect_err(|e| {
+                        log::debug!("Spotify credits for {id}: {e:#}");
+                    }).ok();
+                    Resp::SpotifyCredits { id, credits }
+                }
                 Req::SpotifyExplore => Resp::Explore(self.spotify.explore_page().await?),
             }))
         }

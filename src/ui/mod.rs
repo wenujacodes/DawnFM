@@ -122,6 +122,7 @@ pub enum Action {
     AddToPlaylist(Vec<Track>),
     /// Rows (indices into the open playlist) to take out of it.
     RemoveFromPlaylist(Vec<usize>),
+    ViewCredits(Track),
     Download(Track),
     DownloadMany(Vec<Track>),
     NewPlaylist(Vec<Track>),
@@ -150,6 +151,7 @@ pub enum Action {
 }
 
 enum Dialog {
+    Credits { track: Track, result: Option<Option<crate::spotify::client::TrackCredits>> },
     PickPlaylist(Vec<Track>),
     NewPlaylist { title: String, tracks: Vec<Track>, spotify: bool },
     EditPlaylist { id: String, title: String, description: String, privacy: Option<String> },

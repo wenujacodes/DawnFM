@@ -624,6 +624,13 @@ impl App {
                     self.toast(msg);
                 }
             }
+            Resp::SpotifyCredits { id, credits } => {
+                if let Some(Dialog::Credits { track, result }) = &mut self.dialog
+                    && track.id == id
+                {
+                    *result = Some(credits);
+                }
+            }
             Resp::SpotifyLibrary { library, artists, liked } => {
                 self.spotify_library = Some(library);
                 self.spotify_artists = Some(artists);
