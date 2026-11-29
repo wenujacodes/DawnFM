@@ -37,6 +37,25 @@ pub const DOWNLOAD: &[u8] = include_bytes!("../../assets/icon/glyphs/download.pn
 pub const SETTINGS: &[u8] = include_bytes!("../../assets/icon/glyphs/settings.png");
 pub const SPARKLES: &[u8] = include_bytes!("../../assets/icon/glyphs/sparkles.png");
 
+/// Social marks from Simple Icons, distributed under CC0 1.0.
+/// https://github.com/simple-icons/simple-icons
+pub fn social_logo(label: &str) -> Option<&'static [u8]> {
+    Some(match label {
+        "Bandcamp" => include_bytes!("../../assets/icon/social/bandcamp.png"),
+        "Facebook" => include_bytes!("../../assets/icon/social/facebook.png"),
+        "Instagram" => include_bytes!("../../assets/icon/social/instagram.png"),
+        "Snapchat" => include_bytes!("../../assets/icon/social/snapchat.png"),
+        "SoundCloud" => include_bytes!("../../assets/icon/social/soundcloud.png"),
+        "TikTok" => include_bytes!("../../assets/icon/social/tiktok.png"),
+        "Tumblr" => include_bytes!("../../assets/icon/social/tumblr.png"),
+        "Twitch" => include_bytes!("../../assets/icon/social/twitch.png"),
+        "Wikipedia" => include_bytes!("../../assets/icon/social/wikipedia.png"),
+        "X" => include_bytes!("../../assets/icon/social/x.png"),
+        "YouTube" => include_bytes!("../../assets/icon/social/youtube.png"),
+        _ => return None,
+    })
+}
+
 /// The size the desktop app draws an Apple silhouette at (`DesktopAppleGlyph`).
 pub const APPLE_GLYPH: f32 = 24.0;
 /// The size it draws a Lucide mark at (`DesktopLucideGlyph`).

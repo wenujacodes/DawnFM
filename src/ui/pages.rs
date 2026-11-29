@@ -2580,7 +2580,20 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     for (label, url) in &sp.socials {
-                        if widgets::pill(ui, label, Some(icon::LINK), false).clicked() {
+                        let (rect, response) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
+                        let response = named(response, label)
+                            .on_hover_text(label)
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let press = crate::glass::press(ui, &response, rect, 0.75);
+                        widgets::paint_glass_hover(ui, response.id, &press, press.hover.max(f32::from(response.has_focus())));
+                        let tint = theme::lerp_color(theme::text_dim(), theme::text(), press.hover);
+                        let size = 17.0 * press.scale;
+                        if let Some(logo) = super::glyphs::social_logo(label) {
+                            super::glyphs::draw(ui, press.rect.center(), size, logo, tint);
+                        } else {
+                            widgets::icon_at(ui, press.rect.center(), icon::LINK, size, tint);
+                        }
+                        if response.clicked() {
                             ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
                         }
                     }
