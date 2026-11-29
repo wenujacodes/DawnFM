@@ -933,7 +933,7 @@ impl SpotifyClient {
         appears_on_uris.truncate(20);
 
         let (top_res, albums_res, similar_res, appears_res, featuring_res, owned_res) = tokio::join!(
-            self.hydrate_tracks(&top_uris),
+            self.hydrate_tracks_with_plays(&top_uris),
             self.hydrate_albums_sorted(&album_uris),
             self.hydrate_artists(&sim_uris),
             self.hydrate_albums(&appears_on_uris),
@@ -1612,6 +1612,43 @@ impl SpotifyClient {
             }
         }
         Ok(uris.iter().filter_map(|u| by_uri.remove(u)).collect())
+    }
+
+    /// Like [`Self::hydrate_tracks`], but also fills each track's total play count from
+    /// the reputation payload (kind 185, field 3). Both kinds travel in the same request,
+    /// so this costs no extra round trip; Spotify shows the count beside artist top songs.
+    pub async fn hydrate_tracks_with_plays(&self, uris: &[String]) -> Result<Vec<Track>> {
+        if uris.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut by_uri: HashMap<String, Track> = HashMap::new();
+        let mut plays: HashMap<String, u64> = HashMap::new();
+        for chunk in uris.chunks(40) {
+            let mut queries: Vec<(&str, i32)> = chunk.iter().map(|u| (u.as_str(), EXT_TRACK_V4)).collect();
+            queries.extend(chunk.iter().map(|u| (u.as_str(), EXT_REPUTATION)));
+            let meta = self.extended_metadata(&queries).await?;
+            if let Some(map) = meta.get(&EXT_TRACK_V4) {
+                for (uri, raw) in map {
+                    if let Ok(tr) = parse_track(uri, raw) {
+                        by_uri.insert(uri.clone(), tr);
+                    }
+                }
+            }
+            if let Some(map) = meta.get(&EXT_REPUTATION) {
+                for (uri, raw) in map {
+                    if let Ok(r) = ProtoReader::parse(raw) {
+                        if let Some(n) = r.long(3).filter(|&n| n > 0) {
+                            plays.insert(uri.clone(), n as u64);
+                        }
+                    }
+                }
+            }
+        }
+        let mut tracks: Vec<Track> = uris.iter().filter_map(|u| by_uri.remove(u)).collect();
+        for t in &mut tracks {
+            t.plays = plays.get(&t.id).copied();
+        }
+        Ok(tracks)
     }
 
     async fn hydrate_albums(&self, uris: &[String]) -> Result<Vec<Card>> {
