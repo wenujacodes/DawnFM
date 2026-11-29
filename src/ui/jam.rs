@@ -440,15 +440,14 @@ fn apply_state(app: &mut App, state: RoomState, at: Instant) {
     app.queue.fill = None;
     app.play_pending = None;
     if state.queue.is_empty() {
-        app.queue.tracks.clear();
-        app.queue.index = None;
+        app.queue = super::queue::Queue::new(app.queue.repeat);
         app.jam.loaded = None;
         app.audio.send(AudioCmd::Stop);
         app.jam.last = None;
         return;
     }
-    app.queue.index = Some(state.index.min(state.queue.len() - 1));
-    app.queue.tracks = state.queue;
+    let index = state.index.min(state.queue.len() - 1);
+    app.queue.adopt(state.queue, index);
     app.jam.last = Some((tick, at));
     sync(app);
 }

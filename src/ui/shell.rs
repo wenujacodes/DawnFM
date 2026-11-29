@@ -885,9 +885,11 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
     // Shuffle (if show_modes)
     let light_bar = theme::light();
     if show_modes {
-        let r_shuf = tbtn(ui, x_shuf, "shuffle", &t!("shuffle_up_next"));
+        let on = app.queue.shuffle_enabled();
+        let label = if on { "Shuffle on · click to turn off" } else { "Shuffle off · click to turn on" };
+        let r_shuf = tbtn(ui, x_shuf, "shuffle", label).on_hover_text(label);
         let (h, s) = widgets::paint_icon_touch(ui, &r_shuf, r_shuf.rect, light_bar);
-        glyphs::draw(ui, r_shuf.rect.center(), 17.0 * s, glyphs::SHUFFLE, ink(h));
+        glyphs::draw(ui, r_shuf.rect.center(), 17.0 * s, glyphs::SHUFFLE, if on { accent } else { ink(h) });
         if r_shuf.clicked() {
             app.shuffle_upcoming();
         }
@@ -935,20 +937,17 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
 
     // Repeat (if show_modes)
     if show_modes {
-        let (glyph, on) = match app.queue.repeat {
-            Repeat::Off => (glyphs::REPEAT, false),
-            Repeat::All => (glyphs::REPEAT, true),
-            Repeat::One => (glyphs::REPEAT_ONE, true),
+        let (glyph, size, label, tint, next) = match app.queue.repeat {
+            Repeat::Off => (glyphs::REPEAT, 17.0, "Repeat off · click to repeat queue", None, Repeat::All),
+            Repeat::All => (glyphs::REPEAT, 17.0, "Repeat queue · click to repeat one", Some(accent), Repeat::One),
+            Repeat::One => (glyphs::REPEAT_ONE, 21.0, "Repeat one · click to turn off", Some(accent), Repeat::Off),
         };
-        let r_rep = tbtn(ui, x_rep, "repeat", &t!("repeat"));
+        let r_rep = tbtn(ui, x_rep, "repeat", label).on_hover_text(label);
         let (h, s) = widgets::paint_icon_touch(ui, &r_rep, r_rep.rect, light_bar);
-        glyphs::draw(ui, r_rep.rect.center(), 17.0 * s, glyph, if on { accent } else { ink(h) });
+        glyphs::draw(ui, r_rep.rect.center(), size * s, glyph, tint.unwrap_or_else(|| ink(h)));
         if r_rep.clicked() {
-            app.queue.repeat = match app.queue.repeat {
-                Repeat::Off => Repeat::All,
-                Repeat::All => Repeat::One,
-                Repeat::One => Repeat::Off,
-            };
+            app.queue.repeat = next;
+            app.prefetch_next();
         }
     }
 

@@ -37,6 +37,7 @@ pub struct Queue {
     /// The song playing (or paused, or loading).
     pub index: Option<usize>,
     pub repeat: Repeat,
+    unshuffled: Option<Vec<String>>,
     /// The queue is a playlist played while its songs were still coming in: the rest
     /// join the queue as they arrive.
     pub fill: Option<QueueFill>,
@@ -55,7 +56,7 @@ const SAVED_AFTER: usize = 150;
 
 impl Queue {
     pub fn new(repeat: Repeat) -> Self {
-        Self { tracks: Vec::new(), index: None, repeat, fill: None }
+        Self { tracks: Vec::new(), index: None, repeat, unshuffled: None, fill: None }
     }
 
     pub fn current(&self) -> Option<&Track> {
@@ -74,6 +75,7 @@ impl Queue {
             return false;
         }
         self.fill = fill;
+        self.unshuffled = None;
         self.index = Some(start.min(tracks.len() - 1));
         self.tracks = tracks;
         true
@@ -85,6 +87,7 @@ impl Queue {
         self.tracks = tracks;
         self.index = Some(index);
         self.fill = None;
+        self.unshuffled = None;
     }
 
     /// Next, or the end of a song: true when there's a song to play. At the end of a
@@ -133,14 +136,43 @@ impl Queue {
         }
     }
 
-    /// Shuffle what's still to come (and what of a playlist is still coming in): false
-    /// when nothing is.
+    pub fn shuffle_enabled(&self) -> bool {
+        self.unshuffled.is_some()
+    }
+
+    /// Toggle the shuffle of upcoming tracks. Preserve the current song and played history.
     pub fn shuffle_upcoming(&mut self) -> bool {
-        let start = self.index.map_or(0, |i| i + 1);
-        if start >= self.tracks.len() {
+        let start = self.index.map_or(0, |i| i + 1).min(self.tracks.len());
+        let upcoming = &mut self.tracks[start..];
+        if let Some(order) = self.unshuffled.take() {
+            use std::collections::{HashMap, VecDeque};
+            let mut positions: HashMap<&str, VecDeque<usize>> = HashMap::new();
+            for (i, id) in order.iter().enumerate() {
+                positions.entry(id).or_default().push_back(i);
+            }
+            let mut slots = Vec::new();
+            let mut ordered = Vec::new();
+            for (slot, track) in upcoming.iter().enumerate() {
+                if let Some(rank) = positions.get_mut(track.id.as_str()).and_then(VecDeque::pop_front) {
+                    slots.push(slot);
+                    ordered.push((rank, track.clone()));
+                }
+            }
+            ordered.sort_by_key(|(rank, _)| *rank);
+            // Newly queued songs keep their places. Removed songs stay removed.
+            for (slot, (_, track)) in slots.into_iter().zip(ordered) {
+                upcoming[slot] = track;
+            }
+            if let Some(fill) = &mut self.fill {
+                fill.shuffled = false;
+            }
+            return true;
+        }
+        if upcoming.is_empty() && self.fill.is_none() {
             return false;
         }
-        super::shuffle(&mut self.tracks[start..]);
+        self.unshuffled = Some(upcoming.iter().map(|track| track.id.clone()).collect());
+        super::shuffle(upcoming);
         if let Some(fill) = &mut self.fill {
             fill.shuffled = true;
         }
@@ -243,6 +275,9 @@ impl Queue {
             return None;
         }
         let was_at_end = self.at_end();
+        if let Some(order) = &mut self.unshuffled {
+            order.extend(tracks.iter().map(|track| track.id.clone()));
+        }
         self.tracks.extend(tracks);
         if shuffled {
             // Mixed into what's still to come, past the next song (it may be loading already).
@@ -281,6 +316,21 @@ mod tests {
 
     fn filling(id: &str, load: u64, shuffled: bool) -> Option<QueueFill> {
         Some(QueueFill { id: id.into(), load, shuffled, ran_out: false })
+    }
+
+    #[test]
+    fn disabling_shuffle_restores_unplayed_order_and_keeps_new_queue_entries() {
+        let mut q = queue(&["playing", "a", "b", "a"], 0, Repeat::Off);
+        assert!(q.shuffle_upcoming());
+        assert!(q.shuffle_enabled());
+        q.tracks[1..].sort_by_key(|track| track.id.clone());
+        q.play_next(track("next"));
+        q.enqueue(track("last"));
+        assert!(q.shuffle_upcoming());
+        assert!(!q.shuffle_enabled());
+        let ids: Vec<_> = q.tracks.iter().map(|track| track.id.as_str()).collect();
+        assert_eq!(ids, ["playing", "next", "a", "b", "a", "last"]);
+        assert_eq!(q.index, Some(0));
     }
 
     #[test]

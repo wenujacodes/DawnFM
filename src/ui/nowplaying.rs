@@ -901,8 +901,10 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
         }
         super::glyphs::draw(ui, center, size, glyph, tint);
     };
-    let (r, h, p) = btn(ui, 0, "shuffle", &t!("shuffle_up_next"), true);
-    draw_np_glyph(ui, r.rect.center(), icons[0] * (1.0 - 0.1 * p), super::glyphs::SHUFFLE, ink(h, 0.90, 1.0));
+    let shuffled = app.queue.shuffle_enabled();
+    let label = if shuffled { "Shuffle on · click to turn off" } else { "Shuffle off · click to turn on" };
+    let (r, h, p) = btn(ui, 0, "shuffle", label, true);
+    draw_np_glyph(ui, r.rect.center(), icons[0] * (1.0 - 0.1 * p), super::glyphs::SHUFFLE, if shuffled { app.accent_color() } else { ink(h, 0.90, 1.0) });
     if interactive && r.clicked() {
         app.shuffle_upcoming();
     }

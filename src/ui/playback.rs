@@ -518,7 +518,7 @@ impl App {
             return self.toast("Only the host can shuffle the jam");
         }
         if self.queue.shuffle_upcoming() {
-            self.toast("Shuffled up next");
+            self.toast(if self.queue.shuffle_enabled() { "Shuffle on" } else { "Shuffle off" });
             self.prefetch_next();
         }
     }
