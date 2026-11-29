@@ -2471,9 +2471,10 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         }
     }
 
-    // Monthly audience (and, on Spotify, followers) along the bottom of the hero banner.
+    // Monthly listeners along the bottom of the hero banner (Spotify's header shows
+    // only those; follower count belongs to About).
     let stats = if spotify {
-        [a.audience.as_deref(), a.followers.as_deref()].into_iter().flatten().collect::<Vec<_>>().join(" • ")
+        a.audience.clone().unwrap_or_default()
     } else if a.following.is_some() {
         a.audience.clone().unwrap_or_default()
     } else {
