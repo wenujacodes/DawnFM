@@ -1433,6 +1433,17 @@ impl SpotifyClient {
 
     pub async fn set_saved(&self, id: &str, save: bool) -> Result<()> {
         let uri = canonical_uri(id).ok_or_else(|| anyhow!("Invalid Spotify URI"))?;
+        if uri.starts_with("spotify:playlist:") {
+            let method = if save { Method::PUT } else { Method::DELETE };
+            self.web_request(method, "https://api.spotify.com/v1/me/library")
+                .await?
+                .query(&[("uris", &uri)])
+                .send()
+                .await?
+                .error_for_status()
+                .context(if save { "Spotify could not save this playlist" } else { "Spotify could not remove this playlist from the library" })?;
+            return Ok(());
+        }
         let set_name = if uri.starts_with("spotify:track:") || uri.starts_with("spotify:album:") {
             "collection"
         } else if uri.starts_with("spotify:artist:") {
@@ -1844,33 +1855,23 @@ impl SpotifyClient {
         Ok(sorted.into_iter().map(|(u, _)| u).collect())
     }
 
-    async fn web_get_json(&self, url: &str) -> Result<Value> {
+    async fn web_request(&self, method: Method, url: &str) -> Result<reqwest::RequestBuilder> {
         let http = proxy::http();
         let tok = self.auth.tokens(&http).await?;
         Ok(http
-            .get(url)
+            .request(method, url)
             .bearer_auth(&tok.access_token)
             .header("User-Agent", &tok.user_agent)
-            .timeout(std::time::Duration::from_secs(15))
-            .send()
-            .await?
-            .error_for_status()?
-            .json()
-            .await?)
+            .timeout(std::time::Duration::from_secs(15)))
+    }
+
+    async fn web_get_json(&self, url: &str) -> Result<Value> {
+        Ok(self.web_request(Method::GET, url).await?.send().await?.error_for_status()?.json().await?)
     }
 
     async fn web_post(&self, path: &str, body: Value) -> Result<reqwest::Response> {
-        let http = proxy::http();
-        let tok = self.auth.tokens(&http).await?;
-        Ok(http
-            .post(format!("https://api.spotify.com/v1/{path}"))
-            .bearer_auth(&tok.access_token)
-            .header("User-Agent", &tok.user_agent)
-            .timeout(std::time::Duration::from_secs(15))
-            .json(&body)
-            .send()
-            .await?
-            .error_for_status()?)
+        let url = format!("https://api.spotify.com/v1/{path}");
+        Ok(self.web_request(Method::POST, &url).await?.json(&body).send().await?.error_for_status()?)
     }
 
     pub async fn create_playlist(&self, title: &str, tracks: &[String]) -> Result<String> {

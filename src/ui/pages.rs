@@ -1734,7 +1734,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let selecting = app.selection.on(&app.page);
     let mut start_select = false;
     let mut stop_select = false;
-    let active_lib = if app.spotify_mode { &app.spotify_library } else { &app.library };
+    let active_lib = if crate::spotify::is_spotify_id(id) { &app.spotify_library } else { &app.library };
     let is_pinned = app.pinned.iter().any(|c| match &c.target {
         Target::Album(cid) | Target::Playlist(cid) => cid == id,
         _ => false,
