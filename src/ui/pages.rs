@@ -2034,11 +2034,16 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     {
                         acts.push(Action::DownloadMany(tracks.to_vec()));
                     }
-                    if widgets::menu_action(ui, None, "Save to playlist") {
+                    if (!is_album || !more)
+                        && widgets::menu_action(ui, None, if is_album { "Save album to playlist" } else { "Save to playlist" })
+                    {
                         acts.push(Action::AddToPlaylist(tracks.to_vec()));
                     }
                     if widgets::menu_action(ui, Some(icon::LIST_PLUS), "Play next") {
                         acts.push(Action::PlayNextMany(tracks.to_vec()));
+                    }
+                    if is_album && !more && widgets::menu_action(ui, Some(icon::LIST_MUSIC), "Add album to queue") {
+                        acts.push(Action::EnqueueMany(tracks.to_vec()));
                     }
                 }
                 // 6–7. Favourite & Suggest less

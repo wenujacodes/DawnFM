@@ -105,6 +105,7 @@ pub enum Action {
     PlayNext(Track),
     PlayNextMany(Vec<Track>),
     Enqueue(Track),
+    EnqueueMany(Vec<Track>),
     Radio(Track),
     Go(Page),
     QueueJump(usize),

@@ -89,6 +89,17 @@ impl App {
                     self.play_current();
                 }
             }
+            Action::EnqueueMany(tracks) => {
+                if tracks.is_empty() {
+                    return;
+                }
+                let count = tracks.len();
+                let start = self.queue.enqueue_many(tracks);
+                self.toast(format!("Added {count} songs to queue"));
+                if start {
+                    self.play_current();
+                }
+            }
             Action::Go(p) => self.go(p),
             Action::QueueJump(i) => {
                 self.play_pending = None;

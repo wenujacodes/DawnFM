@@ -175,11 +175,17 @@ impl Queue {
 
     /// Add `t` at the end: true when nothing was playing, so it starts now.
     pub fn enqueue(&mut self, t: Track) -> bool {
-        self.tracks.push(t);
-        if self.index.is_some() {
+        self.enqueue_many(std::iter::once(t))
+    }
+
+    /// Append tracks in order and start at the first new track if nothing is playing.
+    pub fn enqueue_many(&mut self, tracks: impl IntoIterator<Item = Track>) -> bool {
+        let first = self.tracks.len();
+        self.tracks.extend(tracks);
+        if self.index.is_some() || self.tracks.len() == first {
             return false;
         }
-        self.index = Some(self.tracks.len() - 1);
+        self.index = Some(first);
         true
     }
 

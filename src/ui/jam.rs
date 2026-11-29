@@ -561,7 +561,7 @@ pub fn guest_action(app: &mut App, a: Action) -> Option<Action> {
         }
         Action::Open(Target::Song(t)) | Action::Radio(t) | Action::Enqueue(t) => request(app, Cmd::Add { track: t }),
         Action::PlayNext(t) => request(app, Cmd::Next { track: t }),
-        Action::PlayNextMany(_) | Action::PlayCollection(..) => app.toast("In a jam, add songs one at a time"),
+        Action::EnqueueMany(_) | Action::PlayNextMany(_) | Action::PlayCollection(..) => app.toast("In a jam, add songs one at a time"),
         Action::QueueJump(i) => request(app, Cmd::Jump { index: i }),
         Action::QueueRemove(_) => app.toast("Only the host can remove songs"),
         Action::QueueMove(..) => app.toast("Only the host can reorder songs"),
