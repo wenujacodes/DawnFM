@@ -720,6 +720,7 @@ fn parse_artist(v: &Value, id: &str) -> Option<ArtistPage> {
         similar: Vec::new(),
         photo: thumbs(&v["microformat"]["microformatDataRenderer"]),
         following,
+        spotify_about: None,
         name,
     };
     for s in sections {

@@ -2540,7 +2540,43 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         card_row(ui, &id_sim, "Fans might also like", &a.similar, acts);
         let desc = a.description.as_deref().map(str::trim).filter(|d| !d.is_empty());
         let views = a.views.as_deref().map(str::trim).filter(|v| !v.is_empty());
-        if desc.is_some() || views.is_some() {
+        if let Some(sp) = a.spotify_about.as_ref() {
+            // Spotify's About: verified badge, world rank, follower/listener counts,
+            // the artist's own note, and the social links they posted.
+            shelf_header(ui, "", "About", None, None, false);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                if sp.verified {
+                    metadata_badge(ui, Some('✓'), "Verified by Spotify");
+                }
+                if let Some(rank) = sp.world_rank {
+                    metadata_badge(ui, Some('#'), &format!("#{rank} in the world"));
+                }
+                if let Some(f) = a.followers.as_deref() {
+                    metadata_badge(ui, None, f);
+                }
+                if let Some(m) = a.audience.as_deref() {
+                    metadata_badge(ui, None, m);
+                }
+            });
+            if let Some(d) = desc {
+                ui.add_space(12.0);
+                let full = ui.available_width().min(820.0);
+                let g = widgets::galley_wrapped(ui, d, theme::regular(14.5), theme::text_dim(), full, usize::MAX);
+                ui.label(g);
+            }
+            if !sp.socials.is_empty() {
+                ui.add_space(14.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
+                    for (label, url) in &sp.socials {
+                        if widgets::pill(ui, label, Some(icon::LINK), false).clicked() {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(url.as_str()));
+                        }
+                    }
+                });
+            }
+        } else if desc.is_some() || views.is_some() {
             shelf_header(ui, "", "About", None, None, false);
             if let Some(v) = views {
                 ui.label(RichText::new(v).font(theme::semibold(14.5)).color(theme::text_dim()));

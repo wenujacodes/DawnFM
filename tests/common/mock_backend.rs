@@ -92,6 +92,7 @@ impl MockCatalog {
             ],
             photo: sample_thumbs(),
             following: None,
+            spotify_about: None,
         }
     }
 

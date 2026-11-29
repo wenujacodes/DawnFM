@@ -270,6 +270,20 @@ pub struct ArtistPage {
     /// The account's subscription to the artist; `None` when YouTube's page has no
     /// subscribe button for them.
     pub following: Option<ArtistSub>,
+    /// Spotify's richer artist "About" details; `None` on YouTube Music pages.
+    pub spotify_about: Option<SpotifyAbout>,
+}
+
+/// Spotify's artist "About" details, all from the `creatorabout` payload the artist
+/// page already requests (no extra network calls).
+#[derive(Clone, Debug, Default)]
+pub struct SpotifyAbout {
+    /// "145": Spotify's world rank for the artist ("#145 in the world").
+    pub world_rank: Option<u32>,
+    /// Whether Spotify has verified the artist.
+    pub verified: bool,
+    /// Links the artist posted to their profile, (label, url), e.g. Instagram.
+    pub socials: Vec<(String, String)>,
 }
 
 /// The account's YouTube subscription to an artist's channel: the same one the YouTube

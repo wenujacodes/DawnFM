@@ -35,6 +35,7 @@ fn test_artist_page_empty_and_large_bio() {
         similar: Vec::new(),
         photo: Vec::new(),
         following: None,
+        spotify_about: None,
     };
     assert!(empty_artist.name.is_empty());
     assert!(empty_artist.banner.is_empty());
@@ -56,6 +57,7 @@ fn test_artist_page_empty_and_large_bio() {
         similar: Vec::new(),
         photo: Vec::new(),
         following: None,
+        spotify_about: None,
     };
     assert_eq!(large_artist.description.as_ref().unwrap().len(), 100_000);
 }

@@ -12,7 +12,7 @@ use reqwest::Method;
 use serde_json::Value;
 use tokio::sync::RwLock;
 
-use crate::backend::{ArtistPage, ArtistSub, Collection, Explore, Library, SearchResults};
+use crate::backend::{ArtistPage, ArtistSub, Collection, Explore, Library, SearchResults, SpotifyAbout};
 use crate::lyrics::{Line, Part};
 use crate::model::{Card, Link, Shelf, ShelfKind, Target, Thumb, Track};
 use crate::proxy;
@@ -719,7 +719,7 @@ impl SpotifyClient {
             .and_then(|r| r.long(4))
             .filter(|&n| n > 0)
             .map(|n| format!("{} monthly listeners", format_count(n as u64)));
-        let mut followers = reputation
+        let followers = reputation
             .as_ref()
             .and_then(|r| r.long(1))
             .filter(|&n| n > 0)
@@ -731,6 +731,15 @@ impl SpotifyClient {
             .map(|s| strip_html(&s))
             .filter(|s| !s.is_empty());
 
+        let mut world_rank = reputation
+            .as_ref()
+            .and_then(|r| r.message(7))
+            .and_then(|m| m.long(2))
+            .filter(|&n| n > 0)
+            .map(|n| n as u32);
+        let mut verified = false;
+        let mut socials: Vec<(String, String)> = Vec::new();
+
         if let Ok(about_bytes) = about_res {
             if let Ok(json) = serde_json::from_slice::<Value>(&about_bytes) {
                 if let Some(count) = json["monthlyListeners"]
@@ -740,12 +749,33 @@ impl SpotifyClient {
                 {
                     audience = Some(format!("{} monthly listeners", format_count(count)));
                 }
+                if let Some(rank) = json["globalChartPosition"].as_u64().filter(|&n| n > 0) {
+                    world_rank = Some(rank as u32);
+                }
+                verified = json["isVerified"].as_bool().unwrap_or(false);
+                // The artist's own short note (Spotify for Artists) is what the Spotify
+                // page shows; the long Rovi/Wikipedia text is only a fallback.
+                if let Some(note) = json["autobiography"]["body"]
+                    .as_str()
+                    .map(strip_html)
+                    .filter(|s| !s.is_empty())
+                {
+                    description = Some(note);
+                }
                 if description.is_none() {
                     description = json["biography"]
                         .as_str()
                         .or_else(|| json["artist"]["profile"]["biography"]["text"].as_str())
                         .map(strip_html)
                         .filter(|s| !s.is_empty());
+                }
+                if let Some(links) = json["autobiography"]["links"].as_object() {
+                    for (key, val) in links {
+                        if let Some(url) = val.as_str().filter(|u| u.starts_with("http")) {
+                            socials.push((social_label(key), url.to_string()));
+                        }
+                    }
+                    socials.sort_by_key(|(label, _)| social_order(label));
                 }
                 banner = parse_about_banner(&json);
                 if photo.is_empty() {
@@ -868,6 +898,7 @@ impl SpotifyClient {
                 subscribed,
                 params: None,
             }),
+            spotify_about: Some(SpotifyAbout { world_rank, verified, socials }),
         })
     }
 
@@ -2353,6 +2384,45 @@ fn format_count(n: u64) -> String {
         out.push(ch);
     }
     out.chars().rev().collect()
+}
+
+/// A readable label for a social link key from Spotify's artist about payload.
+fn social_label(key: &str) -> String {
+    match key.to_ascii_lowercase().as_str() {
+        "instagram" => "Instagram".into(),
+        "facebook" => "Facebook".into(),
+        "twitter" | "x" => "X".into(),
+        "tiktok" => "TikTok".into(),
+        "youtube" => "YouTube".into(),
+        "wikipedia" => "Wikipedia".into(),
+        "website" | "homepage" => "Website".into(),
+        "snapchat" => "Snapchat".into(),
+        "tumblr" => "Tumblr".into(),
+        "soundcloud" => "SoundCloud".into(),
+        "bandcamp" => "Bandcamp".into(),
+        "twitch" => "Twitch".into(),
+        other => {
+            let mut chars = other.chars();
+            match chars.next() {
+                Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
+                None => String::new(),
+            }
+        }
+    }
+}
+
+/// Put the links in the order Spotify shows them, with anything unknown last.
+fn social_order(label: &str) -> u8 {
+    match label {
+        "Instagram" => 0,
+        "X" => 1,
+        "TikTok" => 2,
+        "Facebook" => 3,
+        "YouTube" => 4,
+        "Wikipedia" => 8,
+        "Website" => 9,
+        _ => 5,
+    }
 }
 
 #[cfg(test)]
