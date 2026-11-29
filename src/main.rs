@@ -87,6 +87,11 @@ fn main() -> eframe::Result {
         options,
         Box::new(|cc| {
             let ctx = cc.egui_ctx.clone();
+            // eframe restores the saved zoom from its egui memory before this callback.
+            // Apply the startup default only when that memory does not exist yet.
+            if cc.storage.and_then(|storage| storage.get_string("egui")).is_none() {
+                ctx.set_zoom_factor(0.9);
+            }
             theme::install_style(&ctx);
             theme::install_fonts(&ctx, if cfg!(target_os = "macos") { "sfpro" } else { "inter" });
 
