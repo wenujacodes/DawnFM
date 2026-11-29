@@ -1792,18 +1792,32 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
                     if let Some(a) = c.artists.first() {
-                        let (r, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                        let sense = if a.id.is_some() { Sense::click() } else { Sense::hover() };
+                        let (r, avatar) = ui.allocate_exact_size(Vec2::splat(34.0), sense);
+                        let avatar = if a.id.is_some() {
+                            named(avatar, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand)
+                        } else {
+                            avatar
+                        };
                         ui.painter().circle_filled(r.center(), 17.0, theme::glass(0.10));
                         match photo {
                             Some(t) => paint_cover(ui, r, t, 17.0, 1.0),
                             None => widgets::icon_at(ui, r.center(), icon::CIRCLE_USER, 18.0, theme::text_dim()),
                         }
                         let name = widgets::galley(ui, &a.name, theme::semibold(20.0), theme::text(), 360.0);
-                        let (nr, resp) = ui.allocate_exact_size(name.size(), Sense::click());
-                        let resp = named(resp, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand);
-                        let fg = if resp.hovered() { theme::lerp_color(theme::text(), app_accent(ui), 0.5) } else { theme::text() };
+                        let (nr, resp) = ui.allocate_exact_size(name.size(), sense);
+                        let resp = if a.id.is_some() {
+                            named(resp, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand)
+                        } else {
+                            resp
+                        };
+                        let fg = if a.id.is_some() && (avatar.hovered() || resp.hovered()) {
+                            theme::lerp_color(theme::text(), app_accent(ui), 0.5)
+                        } else {
+                            theme::text()
+                        };
                         ui.painter().galley(nr.min, name, fg);
-                        if resp.clicked()
+                        if (avatar.clicked() || resp.clicked())
                             && let Some(aid) = &a.id
                         {
                             acts.push(Action::Open(Target::Artist(aid.clone())));
