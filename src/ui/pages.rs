@@ -132,6 +132,7 @@ impl Rows {
             accent: self.accent,
             time: self.now,
             liked: liked.contains(&t.id),
+            downloads_page: false,
             added_by: None,
             pick: false,
             selected: None,
@@ -916,6 +917,7 @@ fn list(ui: &mut Ui, rows: &Rows, liked: &HashSet<String>, tracks: &[Track], sho
         let alt = num.map_or(i % 2 == 0, |n| n % 2 == 1);
         let o = RowOpts {
             show_plays: plays,
+            downloads_page: matches!(page, Page::Downloads),
             selected: selecting.then(|| sel.rows.contains(&i)),
             remove: own.then_some(i),
             alt,

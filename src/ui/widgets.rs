@@ -1080,15 +1080,36 @@ pub fn song_menu(ui: &mut Ui, t: &Track, liked: bool, remove: Option<usize>, rem
     ui.add_space(2.0);
     song_actions(ui, t, liked, remove, remove_queue, acts);
     menu_separator(ui);
+    queue_song_actions(ui, t, acts);
+    if menu_action(ui, None, "View queue") {
+        acts.push(Action::ViewQueue);
+    }
+    ui.add_space(2.0);
+}
+
+fn queue_song_actions(ui: &mut Ui, t: &Track, acts: &mut Vec<Action>) {
     if menu_action(ui, Some(icon::LIST_PLUS), "Play next") {
         acts.push(Action::PlayNext(t.clone()));
     }
     if menu_action(ui, None, "Add to queue") {
         acts.push(Action::Enqueue(t.clone()));
     }
-    if menu_action(ui, None, "View queue") {
-        acts.push(Action::ViewQueue);
+}
+
+fn track_row_menu(ui: &mut Ui, t: &Track, opts: &RowOpts, acts: &mut Vec<Action>) {
+    if !opts.downloads_page {
+        song_menu(ui, t, opts.liked, opts.remove, opts.remove_queue, acts);
+        return;
     }
+    ui.set_width(178.0);
+    ui.add_space(2.0);
+    if let Some(path) = crate::downloads::path(&t.id) {
+        if menu_action(ui, Some(icon::FOLDER_OPEN), "Show in folder") {
+            crate::downloads::show_file(&path);
+        }
+        menu_separator(ui);
+    }
+    queue_song_actions(ui, t, acts);
     ui.add_space(2.0);
 }
 
@@ -1227,6 +1248,8 @@ pub struct RowOpts {
     pub accent: Color32,
     pub time: f64,
     pub liked: bool,
+    /// The Downloads page menu offers actions for the local file and playback.
+    pub downloads_page: bool,
     /// In a jam: who added the song.
     pub added_by: Option<String>,
     /// Choosing a match for the Spotify transfer: a click picks the song and its cover plays it.
@@ -1556,7 +1579,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
                 ui.painter().line_segment([pos2(handle_x - 6.0, cy + dy), pos2(handle_x + 6.0, cy + dy)], stroke);
             }
         }
-        context_menu(&resp, |ui| song_menu(ui, t, o.liked, o.remove, o.remove_queue, acts));
+        context_menu(&resp, |ui| track_row_menu(ui, t, o, acts));
         return resp;
     }
     // Other rows: title + artists, then album, then plays when there's room.
@@ -1611,7 +1634,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         }
     }
     // Right-click anywhere on the row opens its menu.
-    context_menu(&resp, |ui| song_menu(ui, t, o.liked, o.remove, o.remove_queue, acts));
+    context_menu(&resp, |ui| track_row_menu(ui, t, o, acts));
     resp
 }
 
