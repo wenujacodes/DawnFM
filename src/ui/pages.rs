@@ -2368,12 +2368,12 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         };
         ui.painter().circle_filled(draw_share.center(), r, share_fill);
     }
+    // On a dark hero the icon stays pure white so it never disappears into the
+    // artwork; light heroes keep the dark icon.
     let share_fg = if light_hero {
         Color32::from_rgb(0x18, 0x14, 0x1c)
-    } else if share_resp.hovered() {
-        Color32::WHITE
     } else {
-        theme::lerp_color(theme::text_dim(), theme::text(), 0.5)
+        Color32::WHITE
     };
     widgets::icon_at(ui, draw_share.center(), icon::SHARE, 15.0 * press_share.scale, share_fg);
     if share_resp.clicked() {
