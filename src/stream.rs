@@ -33,6 +33,8 @@ const MAX_REFRESHES: u32 = 2;
 /// A prefetch only fetches this much (~16 s of audio) until playback actually opens it:
 /// enough to start at once, without holding a whole extra song in memory.
 pub const HEAD_BLOCKS: usize = 8;
+const STARTUP_BUFFER_MS: u64 = 4_000;
+const STARTUP_DEFAULT_BLOCKS: u64 = 2;
 /// Files larger than this (about 6 minutes at 256 kbps: long tracks, mixes, albums in
 /// one video) aren't kept whole. Each reader keeps a window around where it reads,
 /// `AHEAD` blocks forward (about 1.5 minutes at 256 kbps) and `BEHIND` back; the rest is dropped and
@@ -198,6 +200,31 @@ impl Shared {
     /// Every block is in memory: readers never wait and the buffer can be replayed.
     pub fn is_complete(&self) -> bool {
         self.inner.lock_unpoisoned().blocks.iter().all(Option::is_some)
+    }
+
+    /// Wait for a contiguous head before starting playback from the beginning.
+    /// Only completed blocks count, since a partial block can be discarded on retry.
+    pub(crate) fn wait_for_startup(&self, mut still_wanted: impl FnMut() -> bool) -> io::Result<()> {
+        let bytes = self.total.saturating_mul(STARTUP_BUFFER_MS).checked_div(self.duration_ms)
+            .unwrap_or(STARTUP_DEFAULT_BLOCKS * BLOCK);
+        let mut inner = self.inner.lock_unpoisoned();
+        let blocks = (bytes.div_ceil(BLOCK).clamp(1, HEAD_BLOCKS as u64) as usize).min(inner.blocks.len());
+        loop {
+            if !still_wanted() {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "playback superseded"));
+            }
+            if inner.blocks[..blocks].iter().all(Option::is_some) {
+                return Ok(());
+            }
+            if inner.cancelled {
+                return Err(io::Error::new(io::ErrorKind::Interrupted, "download cancelled"));
+            }
+            if let Some(error) = &inner.error {
+                return Err(io::Error::other(error.clone()));
+            }
+            // A track change can happen while the connection isn't delivering bytes.
+            inner = self.ready.wait_timeout(inner, Duration::from_millis(100)).unwrap().0;
+        }
     }
 
     /// Fraction received by a standalone download, including partial blocks.
@@ -787,6 +814,42 @@ mod tests {
 
     /// A reader takes a block's first bytes while the rest is still on its way, and a
     /// retry that starts the block over hands out the same bytes again.
+    #[test]
+    fn startup_waits_for_completed_contiguous_blocks() {
+        let shared = Shared::new(4 * BLOCK, 8_000, None, Format::Aac, None, true);
+        let (buffered, ready) = std::sync::mpsc::channel();
+        let (waiting, entered) = std::sync::mpsc::sync_channel(0);
+        let stream = shared.clone();
+        let worker = std::thread::spawn(move || {
+            let mut waiting = Some(waiting);
+            buffered.send(stream.wait_for_startup(|| {
+                // Signal once we've reached the wait, and unregister on the next check.
+                if let Some(waiting) = waiting.take() {
+                    let _ = waiting.send(());
+                }
+                true
+            })).unwrap();
+        });
+        entered.recv_timeout(Duration::from_secs(1)).unwrap();
+        let block = vec![0; BLOCK as usize];
+        shared.put(1, Bytes::copy_from_slice(&block));
+        shared.grow(0, &block[..BLOCK as usize / 2]);
+        assert!(ready.recv_timeout(Duration::from_millis(30)).is_err());
+        shared.grow(0, &block[BLOCK as usize / 2..]);
+        shared.complete(0);
+        ready.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn startup_stops_when_superseded_and_can_replay_complete_audio() {
+        let shared = Shared::new(BLOCK, 1_000, None, Format::Aac, None, false);
+        assert_eq!(shared.wait_for_startup(|| false).unwrap_err().kind(), io::ErrorKind::Interrupted);
+        let complete = Shared::from_bytes(vec![0; 8], 10, None);
+        drop(StreamReader::new(complete.clone()));
+        assert!(complete.wait_for_startup(|| true).is_ok());
+    }
+
     #[test]
     fn download_progress_counts_partial_bytes_without_double_counting_retries() {
         let shared = Shared::new(8, 0, None, Format::Aac, None, false);

@@ -1422,60 +1422,71 @@ impl Backend {
         let wake = self.wake.clone();
         // Opening the decoder reads the container header, which blocks on the download.
         // Starting mid-song needs the seekable decoder (it waits for every fragment
-        // header); from the top, the non-seekable one starts sooner.
+        // header); from the top, buffer the head before opening a non-seekable decoder.
         let seek = !at.is_zero();
         let shared2 = shared.clone();
         let report = (report && !crate::spotify::is_spotify_id(video_id) && self.is_logged_in() && reports_plays()).then(|| (self.clone(), video_id.to_owned()));
-        let open = move || -> anyhow::Result<crate::audio::TrackDecoder> {
-            let mut d = stream::decoder(shared.clone(), seek)?;
-            if seek {
-                rodio::Source::try_seek(&mut d, at).map_err(|e| anyhow::anyhow!("seek: {e}"))?;
-            }
-            Ok(d)
-        };
-        tokio::task::spawn_blocking(move || match open() {
-            Ok(decoder) => {
-                log::debug!("play gen {generation}: decoder ready at {at:?} in {:?}", t0.elapsed());
-                // What a hi-res stream is, as the decoder actually reads it.
-                if let Some(mut info) = shared2.info.clone() {
-                    info.sample_rate = Some(rodio::Source::sample_rate(&decoder).get());
-                    info.channels = Some(rodio::Source::channels(&decoder).get() as u8);
-                    let _ = tx.send(Resp::AudioInfo { generation, info });
-                    wake();
+        tokio::task::spawn_blocking(move || {
+            let still_wanted = || audio.status.wanted_gen.load(Ordering::Relaxed) == generation;
+            let open = || -> anyhow::Result<crate::audio::TrackDecoder> {
+                if !seek {
+                    shared.wait_for_startup(still_wanted)?;
                 }
-                audio.send(AudioCmd::Start { generation, decoder, shared: shared2, at });
-                // Skipped past before it started: that one doesn't count.
-                if let Some((this, id)) = report.filter(|_| audio.status.wanted_gen.load(Ordering::Relaxed) == generation) {
-                    let rt = this.rt.clone();
-                    rt.spawn(async move {
-                        // The web player's request needs it (see `Solver::sts`).
-                        let sts = this.jsc.sts(&this.http()).await;
-                        match ytm::report_play(&this.api, &id, sts.as_ref().ok().copied()).await {
-                            Ok(w) => {
-                                log::debug!("reported play of {id}");
-                                unreported(&id, None);
-                                this.report_watchtime(&id, generation, w).await;
+                let mut d = stream::decoder(shared.clone(), seek)?;
+                if seek {
+                    rodio::Source::try_seek(&mut d, at).map_err(|e| anyhow::anyhow!("seek: {e}"))?;
+                }
+                Ok(d)
+            };
+            let result = open();
+            if !still_wanted() {
+                shared.cancel();
+                return;
+            }
+            match result {
+                Ok(decoder) => {
+                    log::debug!("play gen {generation}: decoder ready at {at:?} in {:?}", t0.elapsed());
+                    // What a hi-res stream is, as the decoder actually reads it.
+                    if let Some(mut info) = shared2.info.clone() {
+                        info.sample_rate = Some(rodio::Source::sample_rate(&decoder).get());
+                        info.channels = Some(rodio::Source::channels(&decoder).get() as u8);
+                        let _ = tx.send(Resp::AudioInfo { generation, info });
+                        wake();
+                    }
+                    audio.send(AudioCmd::Start { generation, decoder, shared: shared2, at });
+                    // Skipped past before it started: that one doesn't count.
+                    if let Some((this, id)) = report.filter(|_| audio.status.wanted_gen.load(Ordering::Relaxed) == generation) {
+                        let rt = this.rt.clone();
+                        rt.spawn(async move {
+                            // The web player's request needs it (see `Solver::sts`).
+                            let sts = this.jsc.sts(&this.http()).await;
+                            match ytm::report_play(&this.api, &id, sts.as_ref().ok().copied()).await {
+                                Ok(w) => {
+                                    log::debug!("reported play of {id}");
+                                    unreported(&id, None);
+                                    this.report_watchtime(&id, generation, w).await;
+                                }
+                                Err(e) => match sts {
+                                    Err(s) => unreported(&id, Some(e.context(format!("no signature timestamp: {s:#}")))),
+                                    Ok(_) => unreported(&id, Some(e)),
+                                },
                             }
-                            Err(e) => match sts {
-                                Err(s) => unreported(&id, Some(e.context(format!("no signature timestamp: {s:#}")))),
-                                Ok(_) => unreported(&id, Some(e)),
-                            },
-                        }
-                    });
+                        });
+                    }
                 }
+                Err(e) => match fallback {
+                    Some((this, listed, report)) => {
+                        log::warn!("{listed}'s song won't start ({e}); playing the music video");
+                        let _ = tx.send(Resp::PlayingAs { generation, listed: listed.clone(), song: None });
+                        this.request(Req::Play { video_id: listed, generation, at, report, extra: Box::default() });
+                        wake();
+                    }
+                    None => {
+                        let _ = tx.send(Resp::PlayError { generation, msg: format!("decode: {e}") });
+                        wake();
+                    }
+                },
             }
-            Err(e) => match fallback {
-                Some((this, listed, report)) => {
-                    log::warn!("{listed}'s song won't start ({e}); playing the music video");
-                    let _ = tx.send(Resp::PlayingAs { generation, listed: listed.clone(), song: None });
-                    this.request(Req::Play { video_id: listed, generation, at, report, extra: Box::default() });
-                    wake();
-                }
-                None => {
-                    let _ = tx.send(Resp::PlayError { generation, msg: format!("decode: {e}") });
-                    wake();
-                }
-            },
         });
         Ok(())
     }
