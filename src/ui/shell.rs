@@ -398,6 +398,21 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 }
             });
         }
+        if p != Page::Downloads {
+            let downloads = crate::downloads::active();
+            if !downloads.is_empty() {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(125));
+                ui.add_space(4.0);
+                ui.label(egui::RichText::new("Downloading").font(theme::semibold(12.0)).color(theme::text_dim()));
+                egui::ScrollArea::vertical().id_salt("sidebar_downloads").max_height(146.0).show(ui, |ui| {
+                    for download in &downloads {
+                        if widgets::download_row(ui, download, true).clicked() {
+                            go_to = Some(Page::Downloads);
+                        }
+                    }
+                });
+            }
+        }
         ui.add_space(4.0);
         let playlists_k = section(ui, &t!("playlists"));
 

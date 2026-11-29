@@ -200,6 +200,17 @@ impl Shared {
         self.inner.lock_unpoisoned().blocks.iter().all(Option::is_some)
     }
 
+    /// Fraction received by a standalone download, including partial blocks.
+    pub fn download_fraction(&self) -> Option<f32> {
+        if self.total == 0 {
+            return None;
+        }
+        let inner = self.inner.lock_unpoisoned();
+        let complete: u64 = inner.blocks.iter().flatten().map(|block| block.len() as u64).sum();
+        let partial: u64 = inner.partial.iter().map(|block| block.len() as u64).sum();
+        Some(((complete + partial) as f32 / self.total as f32).min(1.0))
+    }
+
     /// Wait until the download stops, however it ends.
     pub async fn finished(&self) {
         let _ = self.done.subscribe().wait_for(|d| *d).await;
@@ -776,6 +787,19 @@ mod tests {
 
     /// A reader takes a block's first bytes while the rest is still on its way, and a
     /// retry that starts the block over hands out the same bytes again.
+    #[test]
+    fn download_progress_counts_partial_bytes_without_double_counting_retries() {
+        let shared = Shared::new(8, 0, None, Format::Aac, None, false);
+        assert_eq!(shared.download_fraction(), Some(0.0));
+        shared.grow(0, b"abcd");
+        assert_eq!(shared.download_fraction(), Some(0.5));
+        shared.restart(0);
+        assert_eq!(shared.download_fraction(), Some(0.0));
+        shared.grow(0, b"abcdefgh");
+        shared.complete(0);
+        assert_eq!(shared.download_fraction(), Some(1.0));
+    }
+
     #[test]
     fn reads_a_block_as_it_arrives() {
         let total = BLOCK + 10;

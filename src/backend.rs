@@ -936,7 +936,9 @@ impl Backend {
                     Resp::PlayQueue { target, tracks }
                 }
                 Req::Download { track: t, for_video } => {
-                    let path = self.download(&t, for_video).await?;
+                    let Some(job) = crate::downloads::DownloadJob::start(&t) else { return Ok(None) };
+                    self.wake();
+                    let path = self.download(&t, for_video, &job).await?;
                     Resp::Downloaded { title: t.title, path }
                 }
                 Req::Play { video_id, generation, at, report, extra } => {
@@ -1650,10 +1652,11 @@ impl Backend {
     }
 
     /// Download a song into the downloads folder, at the best quality the account gets.
-    async fn download(&self, t: &Track, for_video: Option<String>) -> anyhow::Result<PathBuf> {
+    async fn download(&self, t: &Track, for_video: Option<String>, job: &crate::downloads::DownloadJob) -> anyhow::Result<PathBuf> {
         let (source, s) = self.resolve(&t.id, true, Some(t), false).await?;
         log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
         let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, false);
+        job.set_stream(shared.clone());
         stream::download(self.http(), s.url, s.user_agent, shared.clone(), Some(self.refresher(source, &t.id, s.format, None)), s.ranging).await;
         if let Some(e) = shared.error() {
             anyhow::bail!("{e}");

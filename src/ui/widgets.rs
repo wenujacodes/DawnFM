@@ -1347,6 +1347,71 @@ pub fn track_bpm_key(t: &Track) -> (u16, &'static str) {
     (bpm, key)
 }
 
+/// An in-progress download, with a compact form for the sidebar.
+pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, compact: bool) -> Response {
+    let track = &download.track;
+    let height = if compact { 46.0 } else { ROW_H };
+    let sense = if compact { Sense::click() } else { Sense::hover() };
+    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    if compact {
+        ui.painter().rect_filled(rect, theme::thumb_radius(), theme::glass(if response.hovered() { 0.12 } else { 0.07 }));
+    }
+    let cover_size = height - 14.0;
+    let cover = Rect::from_center_size(pos2(rect.left() + 8.0 + cover_size / 2.0, rect.center().y), Vec2::splat(cover_size));
+    let ring = pos2(rect.right() - 19.0, rect.center().y);
+    let x = cover.right() + 10.0;
+    let width = ring.x - x - 16.0;
+    {
+        let mut content = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        if !compact {
+            content.multiply_opacity(0.55);
+        }
+        let ui = &content;
+        paint_cover(ui, cover, &track.thumbs, theme::thumb_radius(), 1.0);
+        text_at(ui, pos2(x, rect.center().y - 16.0), &track.title, theme::semibold(13.0), theme::text(), width);
+        let mut details = track.artist_line();
+        if !compact {
+            for detail in [
+                track.album.as_ref().map(|album| album.name.clone()),
+                track.plays.map(|plays| format!("{} plays", crate::backend::compact(plays))),
+                track.duration.map(super::fmt_time),
+            ].into_iter().flatten() {
+                if !details.is_empty() {
+                    details.push_str(" · ");
+                }
+                details.push_str(&detail);
+            }
+        }
+        text_at(ui, pos2(x, rect.center().y + 1.0), &details, theme::regular(11.5), theme::text_dim(), width);
+    }
+
+    ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(2.0, theme::glass(0.22)));
+    let status = match download.fraction {
+        Some(fraction) if fraction < 1.0 => {
+            let points = (0..=32).map(|step| {
+                let angle = std::f32::consts::TAU * fraction * step as f32 / 32.0 - std::f32::consts::FRAC_PI_2;
+                ring + Vec2::angled(angle) * 11.0
+            }).collect();
+            ui.painter().add(egui::Shape::line(points, egui::Stroke::new(2.0, theme::text())));
+            let percent = (fraction * 100.0) as u8;
+            ui.painter().text(ring, Align2::CENTER_CENTER, format!("{percent}"), theme::regular(8.0), theme::text());
+            format!("Downloading · {percent}%")
+        }
+        fraction => {
+            let spinner = Rect::from_center_size(ring, Vec2::splat(16.0));
+            egui::Spinner::new().size(16.0).paint_at(ui, spinner);
+            if fraction.is_some() { "Saving…".into() } else { "Preparing download…".into() }
+        }
+    };
+    let name = format!("{} · {status}", track.title);
+    if compact {
+        named(response, &name).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name)
+    } else {
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+        response.on_hover_text(name)
+    }
+}
+
 /// Song row: cover (or index), title, artists, album, duration. Click plays.
 pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) -> Response {
     let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());

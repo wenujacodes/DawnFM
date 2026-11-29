@@ -2804,37 +2804,42 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
 fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
     page_title(ui, "Downloads");
     let songs = crate::downloads::list();
+    let active = crate::downloads::active();
     ui.add_space(4.0);
-    ui.label(
-        RichText::new(format!("{} songs", songs.len()))
-            .font(theme::regular(13.0))
-            .color(theme::text_dim()),
-    );
+    ui.label(RichText::new(format!("{} songs", songs.len())).font(theme::regular(13.0)).color(theme::text_dim()));
     ui.add_space(12.0);
-    if songs.is_empty() {
+    if songs.is_empty() && active.is_empty() {
         ui.label(RichText::new("No downloads yet").font(theme::semibold(16.0)).color(theme::text()));
         ui.add_space(10.0);
-        if pill(ui, "Open folder", Some(icon::FOLDER_OPEN), false).clicked() {
-            crate::downloads::open_folder();
-        }
-        return;
     }
     ui.horizontal(|ui| {
-        if pill(ui, &t!("play"), Some(icon::PLAY), true).clicked() {
-            app.actions.push(Action::Play(songs.clone(), 0));
-        }
-        if pill(ui, &t!("shuffle"), Some(icon::SHUFFLE), false).clicked() {
-            let mut t = songs.clone();
-            super::shuffle(&mut t);
-            app.actions.push(Action::Play(t, 0));
+        if !songs.is_empty() {
+            if pill(ui, &t!("play"), Some(icon::PLAY), true).clicked() {
+                app.actions.push(Action::Play(songs.clone(), 0));
+            }
+            if pill(ui, &t!("shuffle"), Some(icon::SHUFFLE), false).clicked() {
+                let mut shuffled = songs.clone();
+                super::shuffle(&mut shuffled);
+                app.actions.push(Action::Play(shuffled, 0));
+            }
         }
         if pill(ui, "Open folder", Some(icon::FOLDER_OPEN), false).clicked() {
             crate::downloads::open_folder();
         }
     });
-    ui.add_space(12.0);
-    let rows = Rows::new(app, now);
-    list(ui, &rows, &app.liked, &songs, true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, plays: false }, &mut app.actions);
+    if !active.is_empty() {
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(125));
+        ui.add_space(12.0);
+        ui.label(RichText::new(format!("Downloading ({})", active.len())).font(theme::semibold(13.0)).color(theme::text_dim()));
+        for download in &active {
+            widgets::download_row(ui, download, false);
+        }
+    }
+    if !songs.is_empty() {
+        ui.add_space(12.0);
+        let rows = Rows::new(app, now);
+        list(ui, &rows, &app.liked, &songs, true, |_, _| None, ListCtx { sel: &mut app.selection, page: &app.page, own: false, plays: true }, &mut app.actions);
+    }
 }
 
 // ------------------------------------------------------------------ settings

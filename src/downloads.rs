@@ -5,10 +5,10 @@
 //! `downloads.json` in the data dir maps video ids to their files; a file that was
 //! moved or deleted just stops counting as downloaded.
 
-use crate::sync::RwLockExt;
+use crate::sync::{MutexExt, RwLockExt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, LazyLock, RwLock};
+use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,51 @@ struct State {
 
 static STATE: LazyLock<RwLock<State>> =
     LazyLock::new(|| RwLock::new(State { index: HashMap::new(), file: PathBuf::new(), folder: default_folder() }));
+
+struct Active {
+    track: Track,
+    stream: Option<Arc<Shared>>,
+}
+
+static ACTIVE: Mutex<Vec<Active>> = Mutex::new(Vec::new());
+
+pub struct DownloadProgress {
+    pub track: Track,
+    pub fraction: Option<f32>,
+}
+
+pub fn active() -> Vec<DownloadProgress> {
+    ACTIVE.lock_unpoisoned().iter().map(|entry| DownloadProgress {
+        track: entry.track.clone(),
+        fraction: entry.stream.as_ref().and_then(|stream| stream.download_fraction()),
+    }).collect()
+}
+
+/// Removes the active entry on success, error or task cancellation.
+pub struct DownloadJob(String);
+
+impl DownloadJob {
+    pub fn start(track: &Track) -> Option<Self> {
+        let mut active = ACTIVE.lock_unpoisoned();
+        if active.iter().any(|entry| entry.track.id == track.id) {
+            return None;
+        }
+        active.push(Active { track: track.clone(), stream: None });
+        Some(Self(track.id.clone()))
+    }
+
+    pub fn set_stream(&self, stream: Arc<Shared>) {
+        if let Some(entry) = ACTIVE.lock_unpoisoned().iter_mut().find(|entry| entry.track.id == self.0) {
+            entry.stream = Some(stream);
+        }
+    }
+}
+
+impl Drop for DownloadJob {
+    fn drop(&mut self) {
+        ACTIVE.lock_unpoisoned().retain(|entry| entry.track.id != self.0);
+    }
+}
 
 /// Music/Dawn FM.
 pub fn default_folder() -> PathBuf {
@@ -138,6 +183,8 @@ pub fn open(video_id: &str) -> Option<Arc<Shared>> {
 /// Write a downloaded song into the folder and remember it. Returns the file.
 /// `stands_for`: the music video `t` is the song version of.
 pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>, cover: Option<Vec<u8>>, stands_for: Option<String>) -> anyhow::Result<PathBuf> {
+    static SAVE: Mutex<()> = Mutex::new(());
+    let _save = SAVE.lock_unpoisoned();
     let folder = folder();
     std::fs::create_dir_all(&folder)?;
     let ext = if audio.get(4..8) == Some(b"ftyp") { "m4a" } else { "webm" };
