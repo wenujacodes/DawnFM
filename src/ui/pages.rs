@@ -1095,10 +1095,6 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         }
         return;
     }
-    if app.spotify_mode {
-        spotify_home(app, ui, now);
-        return;
-    }
     // Refreshes with a visible feed keep it on screen while the request is in flight.
     if app.home.as_ref().is_none_or(|h| h.shelves.is_empty() && (app.home_loading || app.load_failed)) {
         placeholder_home(app, ui, now);
@@ -1197,114 +1193,6 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
     if loading_more {
         widgets::skeleton(ui, now, 1, CARD);
-    }
-}
-
-fn spotify_home(app: &mut App, ui: &mut Ui, now: f64) {
-    use crate::spotify::client::{HOME_ALBUMS, HOME_DISCOVERY, HOME_EDITORIAL, HOME_PLAYLISTS, HOME_RELEASES};
-
-    let shelves = app.home.as_ref().map_or(&[][..], |home| home.shelves.as_slice());
-    let shelf_cards = |title: &str| {
-        shelves.iter().find_map(|shelf| match &shelf.kind {
-            ShelfKind::Cards(cards) if shelf.title == title => Some(cards.as_slice()),
-            _ => None,
-        }).unwrap_or_default()
-    };
-    let (albums, playlists) = app.spotify_library.as_ref().map_or_else(
-        || (shelf_cards(HOME_ALBUMS), shelf_cards(HOME_PLAYLISTS)),
-        |library| (library.albums.as_slice(), library.playlists.as_slice()),
-    );
-    if shelves.is_empty() && albums.is_empty() && playlists.is_empty() && (app.home_loading || app.load_failed) {
-        placeholder_home(app, ui, now);
-        return;
-    }
-
-    page_title(ui, home_greeting());
-    let mut seen = Vec::new();
-    let mut featured = Vec::new();
-    let visible = |card: &Card| match &card.target {
-        Target::Album(id) | Target::Playlist(id) | Target::Artist(id) => !app.suggest_less.contains(id),
-        Target::Song(track) => !app.suggest_less.contains(&track.id),
-    };
-    for (source, limit) in [(albums, 4), (playlists, 8)] {
-        for card in source.iter().filter(|card| visible(card)) {
-            if !seen.contains(&&card.target) {
-                featured.push(card);
-                seen.push(&card.target);
-                if featured.len() == limit {
-                    break;
-                }
-            }
-        }
-    }
-    let rows = Rows::new(app, now);
-    let acts = &mut app.actions;
-    if !featured.is_empty() {
-        shelf_header(ui, "", "Your albums & playlists", None, None, false);
-        let gap = 10.0;
-        let width = ui.available_width();
-        let columns = ((width + gap) / 195.0).floor().clamp(1.0, 4.0) as usize;
-        let tile = (width - gap * columns.saturating_sub(1) as f32) / columns as f32;
-        for row in featured.chunks(columns) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = gap;
-                for card in row {
-                    widgets::spotify_home_card(ui, card, tile, 66.0, acts);
-                }
-            });
-        }
-    }
-
-    // Lead with recommendations from the user's own listening interests, then editorial.
-    let mut ordered: Vec<_> = shelves.iter().collect();
-    ordered.sort_by_key(|shelf| match shelf.title.as_str() {
-        HOME_RELEASES => 0,
-        HOME_EDITORIAL => 1,
-        HOME_DISCOVERY => 3,
-        HOME_ALBUMS | HOME_PLAYLISTS => 4,
-        "Artists you follow" => 5,
-        _ => 2,
-    });
-    for (i, shelf) in ordered.into_iter().enumerate() {
-        let id = format!("spotify-home-{i}-{}", app.page_visit);
-        match &shelf.kind {
-            ShelfKind::Cards(cards) => {
-                let cards: Vec<_> = cards.iter().filter(|card| {
-                    if !visible(card) || seen.contains(&&card.target) {
-                        return false;
-                    }
-                    seen.push(&card.target);
-                    true
-                }).collect();
-                if cards.is_empty() {
-                    continue;
-                }
-                let (left, right) = shelf_header(ui, &id, &shelf.title, None, None, true);
-                let featured = matches!(shelf.title.as_str(), HOME_RELEASES | HOME_EDITORIAL);
-                let width = ui.available_width().min(if featured { 425.0 } else { 280.0 });
-                let height = if featured { 140.0 } else { 78.0 };
-                let gap = 12.0;
-                h_scroll(ui, &id, right as i32 - left as i32, cards.len(), width, gap, |ui| {
-                    ui.spacing_mut().item_spacing.x = gap;
-                    for card in cards {
-                        widgets::spotify_home_card(ui, card, width, height, acts);
-                    }
-                });
-            }
-            ShelfKind::Songs { tracks, rows: count } if !tracks.is_empty() => {
-                song_grid(ui, &rows, &app.liked, acts, &id, &shelf.title, shelf.strapline.as_deref(), tracks, *count);
-            }
-            ShelfKind::Songs { .. } => {}
-        }
-    }
-    if shelves.is_empty() {
-        if app.home_loading {
-            widgets::skeleton(ui, now, 2, feed_tile(ui, true));
-        } else if app.load_failed {
-            check_failed(app, ui);
-        } else if featured.is_empty() {
-            ui.label(RichText::new("Nothing here yet").color(theme::text_dim()));
-        }
     }
 }
 

@@ -227,11 +227,9 @@ impl App {
 
     fn on_resp(&mut self, r: Resp, now: f64) {
         match r {
-            Resp::Home(page) if !self.spotify_mode => self.on_home(page),
-            Resp::SpotifyHome(page) if self.spotify_mode => self.on_home(page),
-            Resp::Home(_) | Resp::SpotifyHome(_) => {}
+            Resp::Home(page) => self.on_home(page),
             Resp::HomeMore(page) => {
-                if !self.spotify_mode && let Some(h) = &mut self.home {
+                if let Some(h) = &mut self.home {
                     h.shelves.extend(page.shelves);
                     h.continuation = page.continuation;
                     h.loading_more = None;
@@ -493,7 +491,7 @@ impl App {
                 }
             }
             Resp::QuickPicksMore { seed, tracks } => {
-                if !self.spotify_mode && let Some(h) = &mut self.home {
+                if let Some(h) = &mut self.home {
                     h.picks_loading = false;
                     if let Some(shelf) = h.shelves.iter_mut().find(|s| s.title == "Quick picks")
                         && let ShelfKind::Songs { tracks: picks, .. } = &mut shelf.kind
