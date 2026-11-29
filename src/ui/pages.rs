@@ -2609,10 +2609,9 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         }
     }
 
-    // Monthly listeners along the bottom of the hero banner (Spotify's header shows
-    // only those; follower count belongs to About).
+    // Spotify's monthly listeners are shown in About.
     let stats = if spotify {
-        a.audience.clone().unwrap_or_default()
+        String::new()
     } else if a.following.is_some() {
         a.audience.clone().unwrap_or_default()
     } else {
@@ -2694,9 +2693,6 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             shelf_header(ui, "", "About", None, None, false);
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
-                if sp.verified {
-                    metadata_badge(ui, Some('✓'), "Verified by Spotify");
-                }
                 if let Some(rank) = sp.world_rank {
                     metadata_badge(ui, None, &format!("#{rank} in the world"));
                 }
@@ -2705,6 +2701,9 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 }
                 if let Some(m) = a.audience.as_deref() {
                     metadata_badge(ui, None, m);
+                }
+                if sp.verified {
+                    metadata_badge(ui, Some('✓'), "Verified by Spotify");
                 }
             });
             if let Some(d) = desc {
