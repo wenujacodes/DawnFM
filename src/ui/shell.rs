@@ -1157,7 +1157,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         // Star / Like
         let r_star_hit = if interactive_r {
             let star_resp = ui.interact(r_star, ui.scope_id().with(("bar-r", "like")), Sense::click());
-            let star_resp = named(star_resp, &like_label).on_hover_cursor(egui::CursorIcon::PointingHand);
+            let star_resp = named(star_resp, &like_label).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(&*like_label);
             let (star_h, star_s) = widgets::paint_icon_touch(ui, &star_resp, r_star, light_bar);
             Some((star_resp, star_h, star_s))
         } else {
@@ -1166,7 +1166,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         let (star_h, star_s) = r_star_hit.as_ref().map_or((0.0, 1.0), |(_, h, s)| (*h, *s));
         let pop = heard.as_ref().map_or(0.0, |t| theme::anim_bool(&ctx, ("liked", &t.id), liked, 0.3));
         let dim = if heard.is_some() { 1.0 } else { 0.4 };
-        let tint = theme::lerp_color(r_ink(star_h), accent, pop).gamma_multiply(dim);
+        let tint = theme::lerp_color(r_ink(star_h), theme::with_alpha(widgets::FAVOURITE_STAR, r_alpha), pop).gamma_multiply(dim);
         let size = 17.5 * star_s * (1.0 + 0.25 * (pop * std::f32::consts::PI).sin());
         glyphs::draw(ui, r_star.center(), size, glyphs::STAR, tint);
         if pop > 0.0 {

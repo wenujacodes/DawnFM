@@ -1409,6 +1409,19 @@ pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, 
     }
 }
 
+pub(super) const FAVOURITE_STAR: Color32 = Color32::from_rgb(255, 204, 64);
+
+fn remove_favourite_star(ui: &Ui, slot: Rect, id: egui::Id, track: &Track, acts: &mut Vec<Action>) {
+    let label = t!("remove_from_favourites");
+    let response = named(ui.interact(slot, id, Sense::click()), &label)
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(label);
+    super::glyphs::draw(ui, slot.center(), 13.0, super::glyphs::STAR_FILLED, FAVOURITE_STAR);
+    if response.clicked() {
+        acts.push(Action::Like(track.clone(), false));
+    }
+}
+
 /// Song row: cover (or index), title, artists, album, duration. Click plays.
 pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) -> Response {
     let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
@@ -1462,9 +1475,14 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         checkbox(ui, pos2(x + 9.0, cy), on);
         x += 30.0;
     }
+    let star_id = base.id.with("remove-favourite");
+    let show_star = o.liked && o.selected.is_none() && !o.pick
+        && (h > 0.0 || (o.current && o.playing) || ui.memory(|m| m.has_focus(star_id)));
     if let Some(n) = o.number {
         let slot = Rect::from_center_size(pos2(x + 12.0, cy), vec2(24.0, 24.0));
-        if o.current {
+        if show_star {
+            remove_favourite_star(ui, slot, star_id, t, acts);
+        } else if o.current {
             equalizer(ui, slot.shrink(4.0), o.time, o.playing, o.accent);
         } else if h > 0.5 {
             play_triangle(ui, slot.center(), 6.0, theme::text());
@@ -1482,7 +1500,10 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
                 acts.push(Action::Play(vec![t.clone()], 0));
             }
         }
-        if o.current {
+        if show_star {
+            ui.painter().rect_filled(img, tr, theme::shade(0.45));
+            remove_favourite_star(ui, img, star_id, t, acts);
+        } else if o.current {
             ui.painter().rect_filled(img, tr, theme::shade(0.45));
             equalizer(ui, img.shrink(10.0), o.time, o.playing, Color32::WHITE);
         } else if h > 0.0 {
@@ -2037,5 +2058,44 @@ mod shelf_scroll_tests {
         let mid = super::vfade_alpha(0.69, 0.38);
         assert!(mid > 0.25 && mid < 0.5);
         assert_eq!(super::vfade_alpha(1.0, 0.38), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clicking_the_hovered_favourite_star_does_not_play_the_row() {
+        let ctx = egui::Context::default();
+        let track = Track {
+            id: "test".into(), title: "Test track".into(), artists: Vec::new(), album: None,
+            duration: None, thumbs: Vec::new(), track_nr: None, plays: None,
+            music_video: false, explicit: false,
+        };
+        let opts = RowOpts { number: Some(1), liked: true, ..Default::default() };
+        let mut actions = Vec::new();
+        let mut star = Pos2::ZERO;
+        let mut played = false;
+        let mut frame = |events| {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))),
+                events,
+                ..Default::default()
+            }, |ui| {
+                let response = track_row(ui, &track, &opts, &mut actions);
+                star = pos2(response.rect.left() + 22.0, response.rect.center().y);
+                played |= response.clicked();
+            });
+            output.textures_delta.clear();
+            star
+        };
+        let star = frame(Vec::new());
+        frame(vec![egui::Event::PointerMoved(star)]);
+        frame([true, false].into_iter().map(|pressed| egui::Event::PointerButton {
+            pos: star, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        }).collect());
+        assert!(!played);
+        assert!(matches!(actions.as_slice(), [Action::Like(track, false)] if track.id == "test"));
     }
 }
