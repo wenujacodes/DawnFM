@@ -1319,58 +1319,87 @@ fn lyric_options(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Sleep timer: a row showing what's set (and the time left), opening in place onto
-/// the lengths to pick from.
+/// Sleep timer: a row showing what's set (and the time left), whose lengths open as a
+/// flyout beside it on hover, the way a submenu does in a native menu.
 fn sleep_options(app: &mut App, ui: &mut Ui) {
     use super::sleep::{MINUTES, Sleep};
     let now = std::time::Instant::now();
-    let open_id = egui::Id::unique("np-sleep-open");
-    let mut open = ui.data(|d| d.get_temp::<bool>(open_id).unwrap_or(false));
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::click());
     let resp = named(resp, &t!("sleep_timer")).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let over = resp.hovered();
-    if over {
+    let open = egui::containers::menu::MenuState::from_ui(ui, |s, _| {
+        s.open_item == Some(egui::containers::menu::SubMenu::id_from_widget_id(resp.id))
+    });
+    let hot = resp.hovered() || open;
+    if hot {
         let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::BLUE);
         ui.painter().rect_filled(rect, 4.0, accent);
     }
-    let color = if over {
+    let color = if hot {
         Color32::WHITE
     } else if theme::light() {
         Color32::from_rgb(32, 32, 32)
     } else {
         Color32::from_rgb(235, 235, 235)
     };
-    widgets::icon_at(ui, pos2(rect.right() - 15.0, rect.center().y), if open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN }, 14.0, if over { Color32::WHITE } else { theme::text_dim() });
+    // A submenu chevron: the choices live beside the row, not under it.
+    widgets::icon_at(ui, pos2(rect.right() - 15.0, rect.center().y), icon::CHEVRON_RIGHT, 14.0, if hot { Color32::WHITE } else { theme::text_dim() });
     ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, t!("sleep_timer"), theme::regular(13.0), color);
     let on = app.sleep.active();
-    let value = if over { Color32::WHITE } else if on { theme::text() } else { theme::text_faint() };
+    let value = if hot { Color32::WHITE } else if on { theme::text() } else { theme::text_faint() };
     ui.painter().text(pos2(rect.right() - 32.0, rect.center().y), egui::Align2::RIGHT_CENTER, app.sleep.label(now), theme::semibold(12.0), value);
     if matches!(app.sleep, Sleep::At(_)) {
         // The time left counts down while the menu is up.
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
-    if resp.clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_temp(open_id, open));
+
+    // The flyout is a real submenu: egui opens it on hover, keeps it alive while the
+    // pointer crosses the gap, and closes the whole menu once a length is picked.
+    let glass = crate::renderer::active() == crate::renderer::Renderer::OpenGl;
+    let mut config = egui::containers::menu::MenuConfig::new().submenu_gap(4.0);
+    if glass {
+        // The Liquid Glass surface draws the panel, so the menu frame itself stays clear.
+        config = config.style(|s: &mut egui::Style| {
+            s.spacing.menu_margin = egui::Margin::ZERO;
+            s.visuals.window_fill = Color32::TRANSPARENT;
+            s.visuals.window_stroke = egui::Stroke::NONE;
+            s.visuals.popup_shadow = egui::epaint::Shadow::NONE;
+        });
     }
-    if !open {
-        return;
-    }
-    let mut pick = None;
-    for m in MINUTES {
-        if sleep_row(ui, &format!("{m} minutes"), false) {
-            pick = Some(Sleep::after(m, now));
+    let current = app.sleep;
+    let mut pick: Option<Sleep> = None;
+    egui::containers::menu::SubMenu::new().config(config).show(ui, &resp, |ui| {
+        let rows = |ui: &mut Ui, pick: &mut Option<Sleep>| {
+            ui.set_width(156.0);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            ui.add_space(2.0);
+            for m in MINUTES {
+                if sleep_row(ui, &format!("{m} minutes"), false) {
+                    *pick = Some(Sleep::after(m, now));
+                }
+            }
+            if sleep_row(ui, &t!("end_of_this_song"), current == Sleep::EndOfSong) {
+                *pick = Some(Sleep::EndOfSong);
+            }
+            if on && sleep_row(ui, &t!("turn_off_timer"), false) {
+                *pick = Some(Sleep::Off);
+            }
+            ui.add_space(3.0);
+        };
+        if glass {
+            crate::glass::surface(
+                ui,
+                ui.scope_id().with("np-sleep-glass"),
+                egui::Margin::symmetric(6, 6),
+                crate::glass::panel(12.0, theme::light(), 1.0),
+                egui::Frame::NONE,
+                |ui| rows(ui, &mut pick),
+            );
+        } else {
+            rows(ui, &mut pick);
         }
-    }
-    if sleep_row(ui, &t!("end_of_this_song"), app.sleep == Sleep::EndOfSong) {
-        pick = Some(Sleep::EndOfSong);
-    }
-    if on && sleep_row(ui, &t!("turn_off_timer"), false) {
-        pick = Some(Sleep::Off);
-    }
+    });
     if let Some(s) = pick {
         app.sleep = s;
-        ui.data_mut(|d| d.insert_temp(open_id, false));
         app.toast(match s {
             Sleep::Off => t!("sleep_timer_off").to_string(),
             Sleep::At(_) => format!("Pausing in {}", s.label(now)),
@@ -1379,7 +1408,7 @@ fn sleep_options(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// One of the sleep timer's choices, indented under its row; picking it closes the menu.
+/// One of the sleep timer's choices in its flyout; picking it closes the menu.
 fn sleep_row(ui: &mut Ui, label: &str, current: bool) -> bool {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1395,12 +1424,9 @@ fn sleep_row(ui: &mut Ui, label: &str, current: bool) -> bool {
     } else {
         Color32::from_rgb(235, 235, 235)
     };
-    ui.painter().text(pos2(rect.left() + 20.0, rect.center().y), egui::Align2::LEFT_CENTER, label, theme::regular(13.0), color);
+    ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, label, theme::regular(13.0), color);
     if current {
         widgets::icon_at(ui, pos2(rect.right() - 15.0, rect.center().y), icon::CHECK, 13.0, color);
-    }
-    if resp.clicked() {
-        ui.close();
     }
     resp.clicked()
 }
