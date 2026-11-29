@@ -2560,7 +2560,7 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     metadata_badge(ui, Some('✓'), "Verified by Spotify");
                 }
                 if let Some(rank) = sp.world_rank {
-                    metadata_badge(ui, Some('#'), &format!("#{rank} in the world"));
+                    metadata_badge(ui, None, &format!("#{rank} in the world"));
                 }
                 if let Some(f) = a.followers.as_deref() {
                     metadata_badge(ui, None, f);
