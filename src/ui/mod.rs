@@ -2086,7 +2086,9 @@ impl eframe::App for App {
             let side = egui::Rect::from_min_max(egui::pos2(screen.left(), screen.top() + titlebar::HEIGHT), egui::pos2(screen.left() + side_w, screen.bottom()));
             titlebar::drag_strip(ui, side, "sidebar");
         }
-        if !np_fullscreen && !covered {
+        if self.page == Page::Settings && !np_fullscreen && !covered {
+            pages::settings(self, ui);
+        } else if !np_fullscreen && !covered {
             // Paint the smooth ambient artwork gradient across the window (Home in all themes; Album/Artist in default look).
             if look.id == crate::preset::DEFAULT_ID || matches!(self.page, Page::Home) {
                 self.paint_page_backdrop(&ctx, ui.painter(), screen, now);

@@ -6,7 +6,7 @@ use std::sync::atomic::Ordering;
 
 use egui::{Align2, Color32, Rect, RichText, Sense, Ui, pos2, vec2};
 
-use super::pages::{page_title, section_label, setting_row, settings_card};
+use super::pages::{page_title, preference_card, section_label, setting_row, settings_card};
 use super::widgets::{self, icon_at, named, paint_cover, pill, text_at};
 use super::{Action, App, LibTab, Page};
 use crate::model::{Target, Thumb, Track as YtTrack};
@@ -1399,7 +1399,7 @@ fn failed(app: &mut App, ui: &mut Ui, e: &str) {
 pub fn settings_section(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Import", None);
     let mut open = false;
-    settings_card(ui, |ui| {
+    preference_card(ui, |ui| {
         let w = ui.available_width();
         let (rect, _) = ui.allocate_exact_size(vec2(w, 78.0), Sense::hover());
         let b = Rect::from_min_size(pos2(rect.left(), rect.center().y - 22.0), vec2(44.0, 44.0));

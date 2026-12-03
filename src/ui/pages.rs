@@ -14,6 +14,8 @@ use crate::i18n::t;
 use crate::model::{Card, ShelfKind, Target, Track};
 use crate::theme::{self, icon};
 
+mod settings_workspace;
+
 const CARD: f32 = 180.0;
 
 /// How many tiles Apple fits across a feed row at this content width. The site
@@ -2902,39 +2904,10 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
 
 // ------------------------------------------------------------------ settings
 
-fn settings(app: &mut App, ui: &mut Ui) {
-    // One centred column; every section shares its width.
-    let avail = ui.available_width();
-    let w = avail.min(920.0);
-    ui.horizontal(|ui| {
-        ui.add_space(((avail - w) / 2.0).max(0.0));
-        ui.vertical(|ui| {
-            ui.set_width(w);
-            settings_body(app, ui);
-            ui.add_space(40.0);
-        });
-    });
+pub(super) fn settings(app: &mut App, ui: &mut Ui) {
+    settings_workspace::show(app, ui);
 }
 
-fn settings_body(app: &mut App, ui: &mut Ui) {
-    page_title(ui, "Settings");
-    settings_account(app, ui);
-    settings_appearance(app, ui);
-    settings_playback(app, ui);
-    settings_audio(app, ui);
-    settings_downloads(ui);
-    settings_notifications(app, ui);
-    settings_window(app, ui);
-    settings_connections(app, ui);
-    if !app.spotify_mode {
-        super::transfer::settings_section(app, ui);
-    }
-    settings_network(app, ui);
-    settings_shortcuts(ui);
-    settings_updates(app, ui);
-}
-
-/// Settings › Account: signing in and out, and which channel to use.
 /// Settings › Updates: the version, what the updater is doing, and a button to check
 /// now (or restart into a downloaded update).
 fn settings_updates(app: &mut App, ui: &mut Ui) {
@@ -2954,7 +2927,7 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
     };
     let mut check = false;
     let mut restart = false;
-    settings_card(ui, |ui| {
+    preference_card(ui, |ui| {
         setting_row(ui, &format!("Dawn FM {version}"), Some(&status), |ui| {
             match &state {
                 State::Ready { .. } => restart = pill(ui, "Restart to Update", Some(icon::SPARKLES), true).clicked(),
@@ -2983,6 +2956,7 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
     }
 }
 
+/// Settings › Account: signing in and out, and which channel to use.
 fn settings_account(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Account", None);
     let busy = app.signing_in.load(Ordering::Relaxed);
@@ -2994,10 +2968,10 @@ fn settings_account(app: &mut App, ui: &mut Ui) {
         app.backend.request(crate::backend::Req::Channels);
     }
     if app.spotify_user.is_none() {
-        settings_card(ui, |ui| {
+        preference_card(ui, |ui| {
             if app.logged_in {
                 let name = app.account_name.clone().unwrap_or_else(|| "YouTube Music".to_owned());
-                setting_row(ui, &name, Some("Signed in to YouTube Music with Google. Sign out to switch to Spotify. Saved in your macOS Keychain."), |ui| {
+                setting_row(ui, &name, Some("Signed in to YouTube Music with Google. Sign out to switch to Spotify. Saved in your system credential store."), |ui| {
                     sign_out = pill_destructive(ui, "Sign out", Some(icon::LOG_OUT)).clicked();
                 });
                 // Also with one, when the one in use isn't it (a brand channel since deleted).
@@ -3037,7 +3011,7 @@ fn settings_account(app: &mut App, ui: &mut Ui) {
 }
 
 fn settings_spotify(app: &mut App, ui: &mut Ui) {
-    settings_card(ui, |ui| {
+    preference_card(ui, |ui| {
         if let Some(username) = app.spotify_user.clone() {
             setting_row(
                 ui,
@@ -3214,12 +3188,12 @@ fn channel_picker(app: &mut App, ui: &mut Ui) {
 /// Settings › Playback.
 fn settings_playback(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Playback", None);
-    settings_card(ui, |ui| {
+    preference_card(ui, |ui| {
         setting_row(ui, "Autoplay", Some("Keep playing similar songs when the queue ends."), |ui| {
             toggle(ui, &mut app.autoplay, "Autoplay");
         });
         divider(ui);
-        setting_row(ui, "Output device", Some("Where the music plays. A picked device that isn't connected leaves it to the Mac's default until it's back."), |ui| {
+        setting_row(ui, "Output device", Some("Where the music plays. If your chosen device disconnects, playback uses the system default until it returns."), |ui| {
             output_device_picker(app, ui);
         });
         divider(ui);
@@ -3260,7 +3234,7 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
 /// Settings › Audio quality: loudness and where the audio comes from.
 fn settings_audio(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Audio quality", None);
-    settings_card(ui, |ui| {
+    preference_card(ui, |ui| {
         setting_row(ui, "Volume normalization", Some("Turn loud songs down to the same level, like YouTube Music does."), |ui| {
             if toggle(ui, &mut app.normalize, "Volume normalization").changed() {
                 app.audio.set_normalize(app.normalize);
@@ -3351,7 +3325,7 @@ fn settings_downloads(ui: &mut Ui) {
             .color(theme::text_dim()),
     );
     ui.add_space(12.0);
-    settings_card(ui, |ui| {
+    preference_card(ui, |ui| {
         let folder = crate::downloads::folder().display().to_string();
         setting_row(ui, "Download folder", Some(&folder), |ui| {
             if pill(ui, "Change", None, false).clicked() {
@@ -3369,27 +3343,15 @@ fn settings_downloads(ui: &mut Ui) {
 /// Settings › Appearance.
 fn settings_appearance(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Appearance", None);
-    settings_card(ui, |ui| {
-        let desc = "Light or dark pages. System follows your system's setting. Now playing stays dark, over the album art.";
-        let mut pick = None;
-        setting_row(ui, "Mode", Some(desc), |ui| {
-            let btn = dropdown_button(ui, app.appearance.label(), 160.0, "Mode");
-            widgets::popup_menu(&btn, None, |ui| {
-                ui.set_width(160.0);
-                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-                ui.add_space(4.0);
-                for a in theme::Appearance::ALL {
-                    if option_row(ui, a.label(), a == app.appearance).clicked() {
-                        pick = Some(a);
-                        ui.close();
-                    }
+    preference_card(ui, |ui| {
+        setting_row(ui, "Mode", Some("Choose the app’s appearance. System follows your device."), |ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            for mode in theme::Appearance::ALL.into_iter().rev() {
+                if appearance_choice(ui, mode, mode == app.appearance).clicked() {
+                    app.appearance = mode;
                 }
-                ui.add_space(4.0);
-            });
+            }
         });
-        if let Some(a) = pick {
-            app.appearance = a;
-        }
         divider(ui);
         // The built-in look's colour: its accent, and the tint of every page.
         if app.look().id == crate::preset::DEFAULT_ID {
@@ -3427,7 +3389,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             divider(ui);
         }
 
-        setting_row(ui, "Size", Some("Everything in the app, larger or smaller. ⌘+ and ⌘− do the same from anywhere, and ⌘0 goes back to 100%."), |ui| {
+        setting_row(ui, "Size", Some("Change the size of the interface. Select the percentage to return to 100%."), |ui| {
             // Right to left: larger, the size (a click resets it), smaller.
             let ctx = ui.ctx().clone();
             let z = ctx.zoom_factor();
@@ -3469,10 +3431,41 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
     });
 }
 
+fn appearance_choice(ui: &mut Ui, mode: theme::Appearance, selected: bool) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(59.0, 60.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, mode.label()));
+    let sample = Rect::from_min_size(rect.min + vec2(3.0, 3.0), vec2(53.0, 34.0));
+    let p = ui.painter();
+    let light = Color32::from_gray(236);
+    let dark = Color32::from_gray(51);
+    p.rect_filled(sample, 5.0, if mode == theme::Appearance::Light { light } else { dark });
+    if mode == theme::Appearance::System {
+        let half = Rect::from_min_max(sample.min, pos2(sample.center().x, sample.bottom()));
+        p.rect_filled(half, egui::CornerRadius { nw: 5, sw: 5, ..Default::default() }, light);
+    }
+    // Abstract previews of the app’s sidebar and two content rows.
+    let left_ink = if mode == theme::Appearance::Dark { Color32::from_gray(81) } else { Color32::from_gray(198) };
+    let right_ink = if mode == theme::Appearance::Light { Color32::from_gray(198) } else { Color32::from_gray(81) };
+    p.rect_filled(Rect::from_min_size(sample.min + vec2(6.0, 6.0), vec2(8.0, 22.0)), 2.0, left_ink);
+    for y in [8.0, 17.0] {
+        p.rect_filled(Rect::from_min_size(sample.min + vec2(30.0, y), vec2(16.0, 4.0)), 2.0, right_ink);
+    }
+    let stroke = if selected || response.has_focus() {
+        egui::Stroke::new(2.0, app_accent(ui))
+    } else {
+        egui::Stroke::new(1.0, theme::glass(if response.hovered() { 0.24 } else { 0.12 }))
+    };
+    p.rect_stroke(sample.expand(1.0), 6.0, stroke, egui::StrokeKind::Outside);
+    p.text(pos2(rect.center().x, rect.bottom() - 11.0), Align2::CENTER_CENTER, mode.label(),
+        if selected { theme::semibold(11.0) } else { theme::regular(11.0) }, theme::text());
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// Settings › Notifications: what a song change says on the desktop.
+#[cfg(target_os = "macos")]
 fn settings_notifications(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Notifications", None);
-    settings_card(ui, |ui| {
+    preference_card(ui, |ui| {
         setting_row(ui, "Desktop notifications", Some("Show a macOS notification when a new song starts while the window isn't in front."), |ui| {
             toggle(ui, &mut app.notify_songs, "Desktop notifications");
         });
@@ -3482,7 +3475,7 @@ fn settings_notifications(app: &mut App, ui: &mut Ui) {
 /// Settings › Window.
 fn settings_window(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Window", None);
-    settings_card(ui, |ui| {
+    preference_card(ui, |ui| {
         let api = crate::renderer::api_name();
         let title = format!("Draw with {api}");
         let desc = format!("Use {api} instead of OpenGL. Turn this on if graphics glitch or display incorrectly.");
@@ -3512,7 +3505,7 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
 fn settings_connections(app: &mut App, ui: &mut Ui) {
     let mut discord_enabled = app.discord_enabled;
     section_label(ui, "Connections", None);
-    settings_card(ui, |ui| {
+    preference_card(ui, |ui| {
         setting_row(ui, "Discord", Some("Show what you're playing on your Discord profile."), |ui| {
             toggle(ui, &mut discord_enabled, "Discord");
         });
@@ -3547,22 +3540,24 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
 
 /// Settings › Keyboard shortcuts.
 fn settings_shortcuts(ui: &mut Ui) {
-    let open = section_fold(ui, "Keyboard shortcuts");
-    fold_body(ui, fold_state(ui, "Keyboard shortcuts").0, open, |ui| settings_card(ui, |ui| {
+    section_label(ui, "Keyboard shortcuts", None);
+    preference_card(ui, |ui| {
+        let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
+        let option = if cfg!(target_os = "macos") { "⌥" } else { "Alt" };
         let keys: &[(&str, &[&str])] = &[
             ("Play / pause", &["Space"]),
-            ("Next / previous song", &["⌘", "→ / ←"]),
-            ("Volume up / down", &["⌘", "↑ / ↓"]),
-            ("Search", &["⌘", "F"]),
-            ("Lyrics panel", &["⌘", "L"]),
-            ("Settings", &["⌘", ","]),
-            ("Larger / smaller", &["⌘", "+ / −"]),
-            ("Actual size", &["⌘", "0"]),
-            ("Mini player", &["⌥", "⌘", "M"]),
+            ("Next / previous song", &[command, "→ / ←"]),
+            ("Volume up / down", &[command, "↑ / ↓"]),
+            ("Search", &[command, "F"]),
+            ("Lyrics panel", &[command, "L"]),
+            ("Settings", &[command, ","]),
+            ("Larger / smaller", &[command, "+ / −"]),
+            ("Actual size", &[command, "0"]),
+            ("Mini player", &[option, command, "M"]),
             ("Lyrics in now playing", &["L"]),
             ("Queue", &["Q"]),
             ("Full-screen lyrics (in now playing)", &["F"]),
-            ("Back / forward", &["⌥", "← / →"]),
+            ("Back / forward", &[option, "← / →"]),
             ("Close now playing", &["Esc"]),
         ];
         for (i, (what, combo)) in keys.iter().enumerate() {
@@ -3580,13 +3575,13 @@ fn settings_shortcuts(ui: &mut Ui) {
                 }
             }
         }
-    }));
+    });
 }
 
-/// Settings › Network: collapsible section for proxy configuration and connection testing.
+/// Settings › Network: proxy configuration and connection testing.
 fn settings_network(app: &mut App, ui: &mut Ui) {
-    let open = section_fold(ui, "Network");
-    fold_body(ui, fold_state(ui, "Network").0, open, |ui| settings_card(ui, |ui| network(app, ui)));
+    section_label(ui, "Network", None);
+    preference_card(ui, |ui| network(app, ui));
 }
 
 /// Settings › Network: the proxy everything goes through, a connection test, and a
@@ -3643,7 +3638,7 @@ fn network(app: &mut App, ui: &mut Ui) {
             ui.horizontal(|ui| {
                 save = pill(ui, &save_label, None, !saved).clicked() && !saved;
                 ui.add_space(8.0);
-                ui.label(RichText::new("The address, password included, is kept in your macOS Keychain.").font(theme::regular(12.5)).color(theme::text_dim()));
+                ui.label(RichText::new("The address and password are kept in your system credential store.").font(theme::regular(12.5)).color(theme::text_dim()));
             });
             if save {
                 match proxy::save(app.backend.data_dir(), &custom) {
@@ -3792,66 +3787,16 @@ pub(super) fn section_label(ui: &mut Ui, title: &str, value: Option<&str>) {
     ui.add_space(10.0);
 }
 
-/// Whether a folding part of Settings is open (remembered; closed at first).
-fn fold_state(ui: &Ui, key: &str) -> (egui::Id, bool) {
-    let id = egui::Id::unique(("settings-fold", key));
-    (id, ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(id)))
-}
-
-/// A chevron that turns as `open` animates.
-fn chevron(ui: &Ui, at: egui::Pos2, id: egui::Id, open: bool, color: Color32) {
-    let k = theme::anim_bool(ui.ctx(), id.with("turn"), open, 0.2);
-    // Drawn, not the font's two glyphs: it turns through the quarter between them.
-    let (sin, cos) = (k * std::f32::consts::FRAC_PI_2).sin_cos();
-    let turn = |x: f32, y: f32| at + vec2(x * cos - y * sin, x * sin + y * cos);
-    let points = vec![turn(-2.0, -4.5), turn(2.5, 0.0), turn(-2.0, 4.5)];
-    ui.painter().add(egui::Shape::line(points, egui::Stroke::new(1.7, color)));
-}
-
-/// A fold's body, opening and closing over a fifth of a second rather than all at once:
-/// laid out at its full height and clipped to the part that's open, fading as it goes.
-/// The height is the one measured the frame before.
-fn fold_body(ui: &mut Ui, id: egui::Id, open: bool, body: impl FnOnce(&mut Ui)) {
-    let t = theme::anim_bool(ui.ctx(), id.with("body"), open, 0.22);
-    if t <= 0.0 {
-        return;
-    }
-    let height_id = id.with("body-h");
-    let full: f32 = ui.data(|d| d.get_temp(height_id)).unwrap_or(0.0);
-    let at = ui.cursor().min;
-    let w = ui.available_width();
-    let shown = Rect::from_min_size(at, vec2(w, if t >= 1.0 { full } else { full * t }));
-    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(height_id).max_rect(Rect::from_min_size(at, vec2(w, full.max(1.0)))));
-    if t < 1.0 {
-        child.set_clip_rect(shown.intersect(ui.clip_rect()));
-        child.multiply_opacity(t);
-        super::animate(ui.ctx());
-    }
-    body(&mut child);
-    let measured = child.min_rect().height();
-    if (measured - full).abs() > 0.5 {
-        // First shown, or its content changed: the room it takes follows next frame.
-        ui.data_mut(|d| d.insert_temp(height_id, measured));
-        ui.ctx().request_repaint();
-    }
-    ui.allocate_rect(Rect::from_min_size(at, vec2(w, if t >= 1.0 { measured } else { full * t })), Sense::hover());
-}
-
-/// A section heading that folds its section away; a click toggles it. True when open.
-fn section_fold(ui: &mut Ui, title: &str) -> bool {
-    let (id, mut open) = fold_state(ui, title);
-    ui.add_space(30.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
-    let resp = named(resp, title).on_hover_cursor(egui::CursorIcon::PointingHand);
-    if resp.clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_persisted(id, open));
-    }
-    let h = if resp.hovered() { 1.0 } else { 0.0 };
-    ui.painter().text(pos2(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, title, theme::bold(20.0), theme::text());
-    chevron(ui, pos2(rect.right() - 10.0, rect.center().y), id, open, theme::lerp_color(theme::text_dim(), theme::text(), h));
-    ui.add_space(10.0);
-    open
+pub(super) fn preference_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    egui::Frame::new()
+        .fill(theme::glass(0.035))
+        .stroke(egui::Stroke::new(1.0, theme::glass(0.13)))
+        .corner_radius(8)
+        .inner_margin(egui::Margin::symmetric(12, 4))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            body(ui);
+        });
 }
 
 pub fn settings_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
@@ -3866,7 +3811,17 @@ pub fn settings_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
 /// A settings row: title and description on the left, the control on the right.
 pub(super) fn setting_row(ui: &mut Ui, title: &str, desc: Option<&str>, control: impl FnOnce(&mut Ui)) {
     let w = ui.available_width();
-    let text_w = (w - 230.0).max(200.0);
+    if w < 440.0 {
+        ui.add_space(8.0);
+        ui.label(RichText::new(title).font(theme::semibold(15.5)).color(theme::text()));
+        if let Some(desc) = desc {
+            ui.label(RichText::new(desc).font(theme::regular(11.0)).color(theme::text_dim()));
+        }
+        ui.allocate_ui_with_layout(vec2(w, 32.0), egui::Layout::right_to_left(egui::Align::Center), control);
+        ui.add_space(8.0);
+        return;
+    }
+    let text_w = w - 250.0;
     let title_g = widgets::galley(ui, title, theme::semibold(15.5), theme::text(), text_w);
     let desc_g = desc.map(|d| widgets::galley_wrapped(ui, d, theme::regular(11.0), theme::text_dim(), text_w, 3));
     let text_h = title_g.size().y + desc_g.as_ref().map_or(0.0, |g| g.size().y + 3.0);
