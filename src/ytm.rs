@@ -145,31 +145,69 @@ pub struct SongCredits {
 /// Credits are exposed through a `MPTC…` browse id included in album track metadata.
 /// Not every label sends this metadata, so an absent id is a normal empty result.
 pub async fn song_credits(api: &Api, track: &Track) -> anyhow::Result<Option<SongCredits>> {
-    let Some(album_id) = track.album.as_ref().and_then(|album| album.id.as_deref()) else {
-        return Ok(None);
-    };
-    let album = api.call("browse", json!({ "browseId": album_id }), false).await?;
-    let Some(credits_id) = credit_browse_id(&album, &track.id) else {
-        return Ok(None);
-    };
+    let mut credits_id = None;
+    if let Some(album_id) = track.album.as_ref().and_then(|album| album.id.as_deref())
+        && let Ok(album) = api.call("browse", json!({ "browseId": album_id }), false).await
+    {
+        credits_id = credit_browse_id(&album, &track.id);
+    }
+    // Queue and playlist entries don't always carry an album browse id. A signed-out
+    // song search is enough to recover the album when the same video appears there.
+    if credits_id.is_none() {
+        let query = format!("{} {}", track.title, track.artist_line());
+        if let Ok(matches) = search_songs(api, &query, false).await {
+            for matched in matches.into_iter().filter(|matched| matched.id == track.id) {
+                if let Some(album_id) = matched.album.as_ref().and_then(|album| album.id.as_deref())
+                    && let Ok(album) = api.call("browse", json!({ "browseId": album_id }), false).await
+                {
+                    credits_id = credit_browse_id(&album, &track.id);
+                }
+                if credits_id.is_some() {
+                    break;
+                }
+            }
+        }
+    }
+    let Some(credits_id) = credits_id else { return Ok(None) };
     let response = api.call("browse", json!({ "browseId": credits_id }), false).await?;
     Ok(Some(parse_song_credits(&response)))
 }
 
 fn credit_browse_id(value: &Value, video_id: &str) -> Option<String> {
-    fn visit(value: &Value, video_id: &str) -> Option<String> {
+    fn contains_video(value: &Value, video_id: &str) -> bool {
+        match value {
+            Value::Object(map) => map.get("videoId").and_then(Value::as_str) == Some(video_id)
+                || map.values().any(|child| contains_video(child, video_id)),
+            Value::Array(items) => items.iter().any(|child| contains_video(child, video_id)),
+            _ => false,
+        }
+    }
+    fn credit_id(value: &Value) -> Option<String> {
         match value {
             Value::Object(map) => {
-                let same_track = map.get("videoId").and_then(Value::as_str) == Some(video_id)
-                    || map.get("playlistItemData").and_then(|v| v.get("videoId")).and_then(Value::as_str) == Some(video_id);
-                if same_track {
-                    if let Some(id) = map.get("creditsBrowseId").and_then(Value::as_str).filter(|id| id.starts_with("MPTC")) {
+                for key in ["creditsBrowseId", "browseId"] {
+                    if let Some(id) = map.get(key).and_then(Value::as_str).filter(|id| id.starts_with("MPTC")) {
                         return Some(id.to_owned());
                     }
                 }
-                map.values().find_map(|child| visit(child, video_id))
+                map.values().find_map(credit_id)
             }
-            Value::Array(items) => items.iter().find_map(|child| visit(child, video_id)),
+            Value::Array(items) => items.iter().find_map(credit_id),
+            _ => None,
+        }
+    }
+    fn visit(value: &Value, video_id: &str) -> Option<String> {
+        match value {
+            Value::Object(map) => {
+                if let Some(id) = map.values().find_map(|child| visit(child, video_id)) {
+                    return Some(id);
+                }
+                (contains_video(value, video_id)).then(|| credit_id(value)).flatten()
+            }
+            Value::Array(items) => {
+                items.iter().find_map(|child| visit(child, video_id))
+                    .or_else(|| contains_video(value, video_id).then(|| credit_id(value)).flatten())
+            }
             _ => None,
         }
     }
