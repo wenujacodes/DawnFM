@@ -184,7 +184,16 @@ impl App {
         use crate::update::{State, Updater};
         if self.updater.is_none() {
             let c = ctx.clone();
-            self.updater = Some(Updater::new(self.backend.data_dir(), move || c.request_repaint()));
+            self.updater = Some(Updater::new(self.backend.data_dir(), move || {
+                c.request_repaint_of(egui::ViewportId::ROOT);
+                #[cfg(target_os = "macos")]
+                {
+                    let settings = super::pages::settings_workspace::viewport_id();
+                    if c.input(|input| input.raw.viewports.contains_key(&settings)) {
+                        c.request_repaint_of(settings);
+                    }
+                }
+            }));
         }
         let Some(u) = self.updater.clone() else { return };
         let due = match self.update_checked {

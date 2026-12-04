@@ -274,6 +274,12 @@ pub fn panel(corner: impl Into<Corner>, light: bool, alpha: f32) -> Style {
     Style::thick(corner, Some(tint), if light { 0.08 } else { 0.90 }, alpha)
 }
 
+/// Keep framebuffer copies on the player. Utility windows use flat controls.
+fn use_framebuffer(ui: &egui::Ui) -> bool {
+    ui.ctx().viewport_id() == egui::ViewportId::ROOT
+        && crate::renderer::active() == crate::renderer::Renderer::OpenGl
+}
+
 /// Paint real Liquid Glass at `rect` into `ui`'s painter.
 ///
 /// Under OpenGL (`glow`), captures the live framebuffer behind `rect`, generates a
@@ -297,7 +303,7 @@ pub fn surface<R>(
     fallback: egui::Frame,
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> egui::InnerResponse<R> {
-    if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+    if use_framebuffer(ui) {
         let slot = ui.painter().add(egui::Shape::Noop);
         let inner = egui::Frame::NONE.inner_margin(margin).show(ui, add_contents);
         paint_at(ui, slot, id, inner.response.rect, style);
@@ -313,7 +319,7 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
     if presence <= 0.001 || !rect.is_positive() {
         return egui::Shape::Noop;
     }
-    if crate::renderer::active() != crate::renderer::Renderer::OpenGl {
+    if !use_framebuffer(ui) {
         return fallback_shape(rect, style, presence);
     }
 
@@ -1459,7 +1465,7 @@ pub fn liquid_toggle(
 
     let center = egui::pos2(ox + d.pos.value, track.center().y);
     let thumb = Rect::from_center_size(center, f.size);
-    if crate::renderer::active() == crate::renderer::Renderer::OpenGl && ui.is_enabled() {
+    if use_framebuffer(ui) && ui.is_enabled() {
         let style = thumb_glass(thumb, &f, Color32::WHITE, light, k);
         paint(ui, id.with("droplet-glass"), thumb, style);
     } else {

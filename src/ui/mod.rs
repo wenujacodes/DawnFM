@@ -333,6 +333,8 @@ pub struct App {
     settings_window_open: bool,
     #[cfg(target_os = "macos")]
     settings_window_focus: bool,
+    #[cfg(target_os = "macos")]
+    settings_window_first_frame: bool,
     loading: bool,
     /// The current page's request failed with nothing cached: show a retry, not a skeleton.
     load_failed: bool,
@@ -746,6 +748,8 @@ impl App {
             settings_window_open: false,
             #[cfg(target_os = "macos")]
             settings_window_focus: false,
+            #[cfg(target_os = "macos")]
+            settings_window_first_frame: false,
             loading: false,
             load_failed: false,
             search_text: String::new(),
@@ -992,11 +996,19 @@ impl App {
         app
     }
 
+    pub fn into_eframe(self) -> Box<dyn eframe::App> {
+        #[cfg(target_os = "macos")]
+        return Box::new(pages::settings_workspace::Host::new(self));
+        #[cfg(not(target_os = "macos"))]
+        Box::new(self)
+    }
+
     // ---------------------------------------------------------------- navigation
 
     fn go(&mut self, page: Page) {
         #[cfg(target_os = "macos")]
         if page == Page::Settings {
+            self.settings_window_first_frame |= !self.settings_window_open;
             self.settings_window_open = true;
             self.settings_window_focus = true;
             return;
@@ -1912,6 +1924,10 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CursorVisible(true));
         }
         self.sync_look();
+        #[cfg(target_os = "macos")]
+        if self.settings_window_open && !self.ch.resp_rx.is_empty() {
+            ctx.request_repaint_of(pages::settings_workspace::viewport_id());
+        }
         self.pump(now);
         self.skip_segments(ctx, now);
         // System media controls and taskbar buttons follow the player however it changed.
@@ -1982,7 +1998,7 @@ impl eframe::App for App {
             && !ctx.input(|i| i.raw.viewports.get(&pages::settings_workspace::viewport_id())
                 .and_then(|viewport| viewport.visible()).unwrap_or(false))
         {
-            // eframe needs a visible viewport before it can render an immediate child.
+            // eframe needs a visible viewport before it can create a child.
             self.show_window(ctx);
         }
         self.sync_notify(ctx);
@@ -2296,6 +2312,9 @@ impl eframe::App for App {
     /// Dev hook: `YTM_FAKE_POINTER=x,y` parks a synthetic pointer there, for testing
     /// hover behaviour without touching the real mouse.
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        if raw.viewport_id != egui::ViewportId::ROOT {
+            return;
+        }
         // Dev hook: YTM_FAKE_WHEEL="secs,notches" injects one wheel event, for testing.
         if let Some((at, n)) = dev_var("YTM_FAKE_WHEEL").and_then(|v| {
             let (a, n) = v.split_once(',')?;

@@ -1,5 +1,9 @@
 //! Toolbar tabs and native window for macOS Settings.
 
+use std::cell::RefCell;
+use std::rc::{Rc, Weak};
+
+use eframe::App as _;
 use egui::{
     Color32, Frame, Margin, RichText, ScrollArea, Ui, ViewportBuilder, ViewportCommand, ViewportId,
     pos2, vec2,
@@ -95,51 +99,106 @@ struct Navigation {
     changed_at: Option<f64>,
 }
 
-pub(in crate::ui) fn window(app: &mut App, ctx: &egui::Context) {
+// Eframe runs both native viewport callbacks on its event-loop thread. The
+// deferred callback captures no App state and borrows it only while drawing.
+thread_local! {
+    static APP: RefCell<Weak<RefCell<App>>> = const { RefCell::new(Weak::new()) };
+}
+
+pub(in crate::ui) struct Host(Rc<RefCell<App>>);
+
+impl Host {
+    pub(in crate::ui) fn new(app: App) -> Self {
+        let app = Rc::new(RefCell::new(app));
+        APP.with_borrow_mut(|slot| *slot = Rc::downgrade(&app));
+        Self(app)
+    }
+}
+
+impl eframe::App for Host {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.0.borrow_mut().logic(ctx, frame);
+    }
+
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        self.0.borrow_mut().ui(ui, frame);
+    }
+
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        self.0.borrow_mut().raw_input_hook(ctx, raw);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        self.0.borrow_mut().save(storage);
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.0.borrow_mut().on_exit(gl);
+    }
+}
+
+pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
     let id = viewport_id();
-    let opening = ctx.input(|input| !input.raw.viewports.contains_key(&id));
     let builder = ViewportBuilder::default()
         .with_title(TITLE)
-        .with_inner_size(SIZE)
+        .with_inner_size(SIZE / ctx.zoom_factor())
         .with_resizable(false)
         .with_minimize_button(false)
         .with_maximize_button(false)
-        .with_visible(false)
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false)
         .with_movable_by_background(true);
-    let focus = std::mem::take(&mut app.settings_window_focus);
-    app.settings_window_open = ctx.show_viewport_immediate(id, builder, |ui, _| {
-        let ctx = ui.ctx().clone();
-        let close = ctx.input(|input| {
-            input.viewport().close_requested()
-                || (input.modifiers.command && input.key_pressed(egui::Key::W))
-        });
-        if close {
-            ctx.request_repaint_of(ViewportId::ROOT);
-            return false;
-        }
-        if opening {
-            prepare_native_window();
-            ctx.data_mut(|data| {
-                data.remove::<Navigation>(egui::Id::unique("preferences-navigation"))
-            });
-        }
-        if opening || focus {
-            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
-            ctx.send_viewport_cmd(ViewportCommand::Focus);
-        }
 
-        let previous_mode = theme::set_mode(&ctx, app.light_pages(&ctx));
-        show(app, ui);
-        shell::toast(app, &ctx, ctx.input(|input| input.time));
-        theme::set_mode(&ctx, previous_mode);
-        if !app.actions.is_empty() {
-            ctx.request_repaint_of(ViewportId::ROOT);
+    ctx.show_viewport_deferred(id, builder, |ui, class| {
+        if class == egui::ViewportClass::Deferred
+            && let Some(app) = APP.with_borrow(Weak::upgrade)
+        {
+            draw_window(&mut app.borrow_mut(), ui);
         }
-        true
     });
+    if app.settings_window_focus {
+        ctx.request_repaint_of(id);
+    }
+}
+
+fn draw_window(app: &mut App, ui: &mut Ui) {
+    let ctx = ui.ctx().clone();
+    let close = ctx.input(|input| {
+        input.viewport().close_requested()
+            || (input.modifiers.command && input.key_pressed(egui::Key::W))
+    });
+    if close {
+        app.settings_window_open = false;
+        app.settings_window_focus = false;
+        ctx.request_repaint_of(ViewportId::ROOT);
+        return;
+    }
+    if std::mem::take(&mut app.settings_window_first_frame) {
+        prepare_native_window();
+        ctx.data_mut(|data| data.remove::<Navigation>(egui::Id::unique("preferences-navigation")));
+    }
+    if std::mem::take(&mut app.settings_window_focus) {
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
+
+    let previous_mode = theme::set_mode(&ctx, app.light_pages(&ctx));
+    show(app, ui);
+    shell::toast(app, &ctx, ctx.input(|input| input.time));
+    theme::set_mode(&ctx, previous_mode);
+
+    // Settings edits may affect the player. Scrolling and hover animations can
+    // stay entirely in this viewport.
+    let edited = ctx.input(|input| {
+        input.pointer.any_released()
+            || input
+                .events
+                .iter()
+                .any(|event| matches!(event, egui::Event::Key { pressed: true, .. }))
+    });
+    if edited || !app.actions.is_empty() {
+        ctx.request_repaint_of(ViewportId::ROOT);
+    }
 }
 
 pub(in crate::ui) fn viewport_id() -> ViewportId {

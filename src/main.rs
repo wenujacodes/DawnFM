@@ -100,7 +100,7 @@ fn main() -> eframe::Result {
             let _ = CTX.set(ctx.clone());
             let wake = || {
                 if let Some(c) = CTX.get() {
-                    c.request_repaint();
+                    c.request_repaint_of(egui::ViewportId::ROOT);
                 }
             };
 
@@ -176,14 +176,15 @@ fn main() -> eframe::Result {
                 _ => None,
             };
 
-            Ok(Box::new(ui::App::new(
+            Ok(ui::App::new(
                 backend,
                 audio,
                 ui::Channels { resp_rx, audio_rx, media_rx },
                 media,
                 bg,
                 cc.storage,
-            )))
+            )
+            .into_eframe())
         }),
     );
     // A wgpu window that won't open would fail the same way at every launch: go back

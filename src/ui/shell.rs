@@ -1594,7 +1594,7 @@ pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {    let Some((msg, s
         return;
     }
     let age = (now - shown) as f32;
-    let t = crate::glass::spring_bool(ctx, egui::Id::unique("toast-spring"), age < 4.1, crate::glass::Tuning::BOUNCY).clamp(0.0, 1.0);
+    let t = crate::glass::spring_bool(ctx, egui::Id::unique(("toast-spring", ctx.viewport_id())), age < 4.1, crate::glass::Tuning::BOUNCY).clamp(0.0, 1.0);
     let screen = ctx.content_rect();
     egui::Area::new(egui::Id::unique("toast"))
         .order(egui::Order::Tooltip)
