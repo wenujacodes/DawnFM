@@ -639,7 +639,9 @@ impl App {
                     self.liked.retain(|tid| !crate::spotify::is_spotify_id(tid));
                     self.set_spotify_mode(false);
                 }
-                if let Some(msg) = message {
+                if let Some(msg) = message
+                    && (self.spotify_user.is_none() || cfg!(target_os = "windows"))
+                {
                     self.toast(msg);
                 }
             }
@@ -894,7 +896,9 @@ impl App {
             self.request_liked(false);
             self.backend.request(Req::Account);
         }
-        self.toast(if v { "Signed in" } else { "Signed out" });
+        if !v || cfg!(target_os = "windows") {
+            self.toast(if v { "Signed in" } else { "Signed out" });
+        }
     }
 
     /// A request failed: pages waiting for it stop waiting, and the error shows.
