@@ -3,7 +3,6 @@
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
-use eframe::App as _;
 use egui::{
     Color32, Frame, Margin, RichText, ScrollArea, Ui, ViewportBuilder, ViewportCommand, ViewportId,
     pos2, vec2,
