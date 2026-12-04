@@ -141,6 +141,7 @@ pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
     let id = viewport_id();
     let builder = ViewportBuilder::default()
         .with_title(TITLE)
+        .with_always_on_top()
         .with_inner_size(SIZE / ctx.zoom_factor())
         .with_resizable(false)
         .with_minimize_button(false)
