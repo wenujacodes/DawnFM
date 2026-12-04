@@ -343,6 +343,8 @@ pub struct App {
     loading: bool,
     /// The current page's request failed with nothing cached: show a retry, not a skeleton.
     load_failed: bool,
+    page_retry_at: Option<f64>,
+    page_retry_attempts: u32,
     search_text: String,
     /// The route query the box was last filled from, so clearing it isn't undone.
     search_synced: String,
@@ -763,6 +765,8 @@ impl App {
             settings_window_first_frame: false,
             loading: false,
             load_failed: false,
+            page_retry_at: None,
+            page_retry_attempts: 0,
             search_text: String::new(),
             search_synced: String::new(),
             recent_searches: get("recent_searches").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
@@ -1972,6 +1976,12 @@ impl eframe::App for App {
             ctx.request_repaint_of(pages::settings_workspace::viewport_id());
         }
         self.pump(now);
+        if self.page_retry_at.is_some_and(|at| now >= at) {
+            self.page_retry_at = None;
+            self.refresh();
+        } else if let Some(at) = self.page_retry_at {
+            ctx.request_repaint_after(Duration::from_secs_f64((at - now).max(0.05)));
+        }
         self.skip_segments(ctx, now);
         // System media controls and taskbar buttons follow the player however it changed.
         let playing = self.playing() || self.buffering;

@@ -226,6 +226,16 @@ impl App {
     }
 
     fn on_resp(&mut self, r: Resp, now: f64) {
+        if matches!(
+            &r,
+            Resp::Home(_) | Resp::Explore(_) | Resp::Search(_) | Resp::SpotifySearch(_)
+                | Resp::Collection { .. } | Resp::Artist(_) | Resp::Library(_) | Resp::History(_)
+                | Resp::Artists(_) | Resp::SpotifyArtists(_) | Resp::SpotifyLibrary { .. }
+        ) {
+            self.page_retry_at = None;
+            self.page_retry_attempts = 0;
+            self.load_failed = false;
+        }
         match r {
             Resp::Home(page) => self.on_home(page, now),
             Resp::HomeMore(page) => {
@@ -667,7 +677,7 @@ impl App {
                 self.liked.extend(liked);
                 self.loading = false;
             }
-            Resp::Error(e) => self.on_error(e),
+            Resp::Error(e) => self.on_error(e, now),
         }
     }
 
@@ -888,7 +898,7 @@ impl App {
     }
 
     /// A request failed: pages waiting for it stop waiting, and the error shows.
-    fn on_error(&mut self, e: String) {
+    fn on_error(&mut self, e: String, now: f64) {
         self.spotify_auth_busy = false;
         if let Some(Dialog::Collaborate { info, busy, .. }) = &mut self.dialog {
             *busy = false;
@@ -898,7 +908,17 @@ impl App {
             }
         }
         // A page still waiting for its first data shows a retry instead of loading forever.
-        self.load_failed |= self.loading || (self.page == Page::Home && self.home_loading);
+        let page_was_loading = self.loading || (self.page == Page::Home && self.home_loading);
+        self.load_failed |= page_was_loading;
+        let error_lower = e.to_ascii_lowercase();
+        let transient_connection = ["connection", "connect", "network", "timed out", "timeout", "temporarily", "interrupted", "dns", "socket"]
+            .iter()
+            .any(|part| error_lower.contains(part));
+        if page_was_loading && transient_connection {
+            let delay = (5.0 * 2.0f64.powi(self.page_retry_attempts.min(4) as i32)).min(60.0);
+            self.page_retry_attempts = self.page_retry_attempts.saturating_add(1);
+            self.page_retry_at = Some(now + delay);
+        }
         self.loading = false;
         self.home_loading = false;
         self.radio_pending = false;

@@ -155,11 +155,8 @@ impl Rows {
 fn check_failed(app: &mut App, ui: &mut Ui) -> bool {
     if app.load_failed {
         ui.add_space(40.0);
-        ui.label(RichText::new("Couldn't load this page").color(theme::text_dim()));
-        ui.add_space(12.0);
-        if pill(ui, "Try again", None, false).clicked() {
-            app.refresh();
-        }
+        let status = if app.page_retry_at.is_some() { "Connection interrupted · retrying automatically" } else { "Couldn't load this page" };
+        ui.label(RichText::new(status).color(theme::text_dim()));
         true
     } else {
         false
