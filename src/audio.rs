@@ -65,6 +65,7 @@ pub struct AudioStatus {
     sampled_at: AtomicU64,
     pub duration_ms: AtomicU64,
     pub playing: AtomicBool,
+    output_starved: AtomicBool,
     /// Generation the UI most recently asked for; the engine ignores older decoders.
     pub wanted_gen: AtomicU64,
     /// f32 bits
@@ -100,7 +101,7 @@ impl AudioStatus {
     /// the engine's 100 ms updates.
     pub fn position_smooth(&self) -> Duration {
         let pos = self.position_ms.load(Ordering::Relaxed);
-        if !self.playing.load(Ordering::Relaxed) {
+        if !self.playing.load(Ordering::Relaxed) || self.output_starved.load(Ordering::Relaxed) {
             return Duration::from_millis(pos);
         }
         let age = now_ms().saturating_sub(self.sampled_at.load(Ordering::Relaxed)).min(250);
@@ -706,7 +707,7 @@ fn norm_gain(status: &AudioStatus, shared: Option<&Shared>) -> f32 {
 struct Output {
     mixer: Mixer,
     /// Our mixer's output while no device has it; the device's `Bridge` holds it.
-    slot: Arc<std::sync::Mutex<Option<MixerSource>>>,
+    slot: Arc<std::sync::Mutex<Option<BufferedMix>>>,
     sink: Option<MixerDeviceSink>,
     /// The device in use (cpal's id), to notice the default changing.
     device: Option<String>,
@@ -718,12 +719,13 @@ struct Output {
 }
 
 impl Output {
-    fn new(tx: Sender<AudioCmd>, status: &AudioStatus, preferred: Option<String>) -> Self {
+    fn new(tx: Sender<AudioCmd>, status: &Arc<AudioStatus>, preferred: Option<String>) -> Self {
         // Mix at the device's own format, so the usual case needs no conversion.
         let config = target(preferred.as_deref()).and_then(|d| d.default_output_config().ok());
         let channels = config.as_ref().and_then(|c| std::num::NonZero::new(c.channels())).unwrap_or(std::num::NonZero::new(2).unwrap());
         let rate = config.as_ref().and_then(|c| std::num::NonZero::new(c.sample_rate())).unwrap_or(std::num::NonZero::new(48_000).unwrap());
         let (mixer, source) = rodio::mixer::mixer(channels, rate);
+        let source = BufferedMix::new(source, status.clone());
         let lost = Arc::new(AtomicBool::new(false));
         let mut out = Self { mixer, slot: Arc::new(std::sync::Mutex::new(Some(source))), sink: None, device: None, preferred, lost, checked: Instant::now() };
         out.open(tx, status);
@@ -770,7 +772,7 @@ impl Output {
         };
         let mut sink = sink;
         sink.log_on_drop(false);
-        let channels = rodio::Source::channels(&source).get();
+        let channels = source.channels.get();
         sink.mixer().add(Bridge { inner: Some(source), slot: self.slot.clone(), channels, n: 0 });
         // The position counts samples handed to the device; it plays them a buffer later
         // (rodio asks for ~50 ms), plus the shared-mode device period (~10 ms).
@@ -779,7 +781,7 @@ impl Output {
             rodio::cpal::BufferSize::Fixed(n) => *n as u64 * 1000 / rate as u64,
             rodio::cpal::BufferSize::Default => 0,
         };
-        status.latency_ms.store((buffer_ms + 10) as u32, Ordering::Relaxed);
+        status.latency_ms.store((buffer_ms + 10 + MIX_BLOCK_MS * MIX_BLOCKS as u64) as u32, Ordering::Relaxed);
         log::info!("audio: output device {:?} at {} Hz", id, rate);
         self.sink = Some(sink);
         self.device = id;
@@ -830,11 +832,76 @@ pub fn output_devices() -> Vec<OutputDevice> {
     out
 }
 
+// A decoder can block on a partially downloaded packet. Only the producer
+// pulls the mixer; the device always has a complete PCM frame or silence.
+const MIX_BLOCK_MS: u64 = 10;
+const MIX_BLOCKS: usize = 8;
+
+struct BufferedMix {
+    ready: Receiver<Vec<f32>>,
+    recycle: Sender<Vec<f32>>,
+    block: Vec<f32>,
+    index: usize,
+    waiting: bool,
+    channels: rodio::ChannelCount,
+    rate: rodio::SampleRate,
+    status: Arc<AudioStatus>,
+}
+
+impl BufferedMix {
+    fn new(mut mixer: MixerSource, status: Arc<AudioStatus>) -> Self {
+        let channels = rodio::Source::channels(&mixer);
+        let rate = rodio::Source::sample_rate(&mixer);
+        let frames = (u64::from(rate.get()) * MIX_BLOCK_MS / 1000).max(1) as usize;
+        let samples = frames * usize::from(channels.get());
+        let (recycle, free) = crossbeam_channel::bounded::<Vec<f32>>(MIX_BLOCKS);
+        let (send, ready) = crossbeam_channel::bounded(MIX_BLOCKS);
+        for _ in 0..MIX_BLOCKS {
+            recycle.send(vec![0.0; samples]).expect("new buffer pool");
+        }
+        std::thread::Builder::new().name("audio-mix".into()).spawn(move || {
+            while let Ok(mut block) = free.recv() {
+                for sample in &mut block {
+                    *sample = mixer.next().unwrap_or(0.0);
+                }
+                if send.send(block).is_err() {
+                    break;
+                }
+            }
+        }).expect("spawn mixer thread");
+        Self { ready, recycle, block: vec![0.0; samples], index: samples, waiting: false, channels, rate, status }
+    }
+
+    fn sample(&mut self) -> f32 {
+        if self.index == self.block.len() {
+            self.index = 0;
+            // Refill before restarting so intermittent packets don't produce
+            // little bursts of sound. Never rewind the decoder or reuse old PCM.
+            let next = if !self.waiting || self.ready.len() >= MIX_BLOCKS / 2 {
+                self.ready.try_recv().ok()
+            } else {
+                None
+            };
+            if let Some(block) = next {
+                let used = std::mem::replace(&mut self.block, block);
+                let _ = self.recycle.try_send(used);
+                self.waiting = false;
+            } else {
+                self.waiting = true;
+            }
+            self.status.output_starved.store(self.waiting, Ordering::Relaxed);
+        }
+        let sample = if self.waiting { 0.0 } else { self.block[self.index] };
+        self.index += 1;
+        sample
+    }
+}
+
 /// Our mixer's output, as a source in the device's mixer. Never ends, so the device
 /// keeps it; gives the mixer back when the device's stream drops it.
 struct Bridge {
-    inner: Option<MixerSource>,
-    slot: Arc<std::sync::Mutex<Option<MixerSource>>>,
+    inner: Option<BufferedMix>,
+    slot: Arc<std::sync::Mutex<Option<BufferedMix>>>,
     channels: u16,
     /// Samples handed out, to give the mixer back on a frame boundary (else the next
     /// device would get the channels swapped).
@@ -845,7 +912,7 @@ impl Iterator for Bridge {
     type Item = rodio::Sample;
     fn next(&mut self) -> Option<Self::Item> {
         self.n += 1;
-        Some(self.inner.as_mut().and_then(Iterator::next).unwrap_or(0.0))
+        Some(self.inner.as_mut().map_or(0.0, BufferedMix::sample))
     }
 }
 
@@ -854,10 +921,10 @@ impl rodio::Source for Bridge {
         None
     }
     fn channels(&self) -> rodio::ChannelCount {
-        self.inner.as_ref().map_or(std::num::NonZero::new(self.channels.max(1)).unwrap(), |s| s.channels())
+        self.inner.as_ref().map_or(std::num::NonZero::new(self.channels.max(1)).unwrap(), |s| s.channels)
     }
     fn sample_rate(&self) -> rodio::SampleRate {
-        self.inner.as_ref().map_or(std::num::NonZero::new(48_000).unwrap(), |s| s.sample_rate())
+        self.inner.as_ref().map_or(std::num::NonZero::new(48_000).unwrap(), |s| s.rate)
     }
     fn total_duration(&self) -> Option<Duration> {
         None
@@ -868,7 +935,7 @@ impl Drop for Bridge {
     fn drop(&mut self) {
         if let Some(mut source) = self.inner.take() {
             while !self.n.is_multiple_of(self.channels.max(1) as u64) {
-                source.next();
+                source.sample();
                 self.n += 1;
             }
             *self.slot.lock_unpoisoned() = Some(source);
@@ -893,6 +960,15 @@ pub fn spawn(volume: f32, log_volume: bool, device: Option<String>, events: Send
         })
         .expect("spawn audio thread");
     AudioHandle { tx, status }
+}
+
+// Player::clear waits for its source to advance. A stalled read must not
+// prevent Stop or a track change from reaching the stream cancellation code.
+fn replace_player(player: &mut Player, mixer: &Mixer) {
+    let replacement = Player::connect_new(mixer);
+    replacement.set_volume(player.volume());
+    replacement.pause();
+    *player = replacement;
 }
 
 fn run(
@@ -949,7 +1025,7 @@ fn run(
                 if output.sink.is_none() || output.default_changed() {
                     output.open(tx.clone(), &status);
                 }
-                player.clear();
+                replace_player(&mut player, &output.mixer);
                 let gain = norm_gain(&status, Some(&s));
                 log::info!("audio: loudness {:?} dB, normalization gain {gain:.3}", s.loudness_db);
                 player.set_volume(slider_gain(&status, f32::from_bits(status.volume.load(Ordering::Relaxed))) * gain);
@@ -994,7 +1070,7 @@ fn run(
                 log::debug!("audio: seek to {at:?} via new decoder (seekable: {s})");
                 seekable = s;
                 let paused = player.is_paused();
-                player.clear();
+                replace_player(&mut player, &output.mixer);
                 fade_out = Arc::new(AtomicU32::new(0));
                 let analysis = shared.as_ref().expect("a current generation has a stream").tempo.clone();
                 player.append(Meter::new(decoder, status.clone(), 0, fade_out.clone(), false, analysis));
@@ -1057,10 +1133,10 @@ fn run(
                         let old = std::mem::replace(&mut player, Player::connect_new(&output.mixer));
                         fading.push(Fading { player: old, offset, shared: shared.take(), out: fade_out.clone(), waiting: None, natural: false });
                     } else {
-                        player.clear();
+                        replace_player(&mut player, &output.mixer);
                     }
                 } else {
-                    player.clear();
+                    replace_player(&mut player, &output.mixer);
                     fading.clear();
                 }
                 current = 0;
@@ -1224,6 +1300,26 @@ fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stalled_mix_emits_silence_and_resumes_at_next_stereo_frame() {
+        let (send, ready) = crossbeam_channel::bounded(MIX_BLOCKS);
+        let (recycle, _free) = crossbeam_channel::bounded(MIX_BLOCKS);
+        let mut mix = BufferedMix {
+            ready, recycle, block: vec![0.1, 0.2], index: 0, waiting: false,
+            channels: std::num::NonZero::new(2).unwrap(),
+            rate: std::num::NonZero::new(48_000).unwrap(),
+            status: Arc::new(AudioStatus::default()),
+        };
+        assert_eq!([mix.sample(), mix.sample()], [0.1, 0.2]);
+        assert_eq!(mix.sample(), 0.0);
+        for i in 0..MIX_BLOCKS / 2 {
+            send.send(vec![0.3 + i as f32, 0.4]).unwrap();
+        }
+        assert_eq!(mix.sample(), 0.0); // finish the silent stereo frame
+        assert_eq!([mix.sample(), mix.sample()], [0.3, 0.4]);
+        assert!(!mix.status.output_starved.load(Ordering::Relaxed));
+    }
 
     #[test]
     fn outgoing_clock_survives_incoming_position_reset() {
