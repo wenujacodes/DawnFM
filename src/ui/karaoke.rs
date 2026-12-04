@@ -16,8 +16,8 @@
 //!   max(1.2×, 1.2 s) with `ease`: a Gaussian blur of the lit glyph pixels only (never a box).
 //! - Lines: scale 0.95 → 1 over 166 ms when they start, back when they end; lit words
 //!   fade back to dim over 0.5 s once the next line starts.
-//! - Scrolling: the view jumps to the new position and every line eases from where it was,
-//!   lines further down taking a little longer (cubic-bezier(0.86, 0, 0.2, 1), 750 ms +).
+//! - Scrolling: the whole lyric column eases to its new position with
+//!   cubic-bezier(0.86, 0, 0.2, 1), 750 ms +.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -733,12 +733,13 @@ fn build_block(fonts: &mut FontsView<'_>, cfg: &Cfg, l: &Line, index: usize, wid
 
 // ------------------------------------------------------------------ state
 
-/// One scroll: every line eases from `delta` above/below its new place.
+/// One smooth movement of the lyric column.
 #[derive(Clone, Copy)]
 struct ScrollAnim {
     start: f64,
-    delta: f32,
-    active: usize,
+    from: f32,
+    to: f32,
+    dur: f64,
 }
 
 /// A line shifted by a relayout (a translation or romanization arriving).
@@ -800,8 +801,9 @@ pub struct View {
     layout: Option<Layout>,
     states: Vec<LineState>,
     scroll_top: f32,
+    scroll_target: f32,
     scroll_set: bool,
-    scrolls: Vec<ScrollAnim>,
+    scroll_anim: Option<ScrollAnim>,
     shifts: Vec<Vec<Shift>>,
     last_scroll: Vec<usize>,
     /// The line taller than the view being sung, and its row: the view pages down with it.
@@ -926,6 +928,16 @@ impl View {
         // ---- scrolling
         let view_h = rect.height();
         let scroll_time = t + SCROLL_OFFSET;
+        if let Some(a) = self.scroll_anim {
+            let p = ((f.now - a.start) / a.dur).clamp(0.0, 1.0) as f32;
+            self.scroll_top = lerp(a.from, a.to, SCROLL_EASE.at(p));
+            if p >= 1.0 {
+                self.scroll_top = a.to;
+                self.scroll_anim = None;
+            } else {
+                animating = true;
+            }
+        }
         let user = f.now < self.user_until;
         let mut active: Vec<usize> = Vec::new();
         // Leaving reader scrolling (the button, or the timeout) returns to the current line now.
@@ -977,7 +989,6 @@ impl View {
                 active.push(0);
             }
             let offset = view_h * cfg.target_ratio;
-            let last = *active.last().unwrap();
             let sung: Vec<usize> = active.iter().copied().enumerate().filter(|&(k, i)| scroll_time < layout.blocks[i].start + layout.blocks[i].dur - ENDING_THRESHOLD || k == active.len() - 1).map(|(_, i)| i).collect();
             let anchor = sung
                 .iter()
@@ -1010,10 +1021,17 @@ impl View {
             let top = top.clamp(0.0, max_scroll);
             if !self.scroll_set {
                 self.scroll_top = top;
+                self.scroll_target = top;
                 self.scroll_set = true;
-            } else if (top - self.scroll_top).abs() > 2.0 {
-                self.scrolls.push(ScrollAnim { start: f.now, delta: top - self.scroll_top, active: last });
-                self.scroll_top = top;
+            } else if (top - self.scroll_target).abs() > 2.0 {
+                self.scroll_anim = Some(ScrollAnim {
+                    start: f.now,
+                    from: self.scroll_top,
+                    to: top,
+                    dur: scroll_duration(0, top - self.scroll_top),
+                });
+                self.scroll_target = top;
+                animating = true;
             }
             self.last_scroll = active.clone();
         }
@@ -1023,14 +1041,14 @@ impl View {
         let wheel = if hovered { ui.input(|i| i.smooth_scroll_delta.y) } else { 0.0 };
         if wheel != 0.0 {
             self.scroll_top = (self.scroll_top - wheel).clamp(0.0, max_scroll);
+            self.scroll_target = self.scroll_top;
             self.user_until = f.now + USER_SCROLL_RESUME;
-            self.scrolls.clear();
+            self.scroll_anim = None;
         }
         let user = f.now < self.user_until;
 
-        // Scroll animations: per line, eased from where it was.
-        self.scrolls.retain(|a| f.now - a.start < 2.0);
-        animating |= !self.scrolls.is_empty();
+        // Continue the whole-column scroll at the renderer's smooth animation cadence.
+        animating |= self.scroll_anim.is_some();
         for s in &mut self.shifts {
             s.retain(|a| f.now - a.start < DECO_ENTRY);
             animating |= !s.is_empty();
@@ -1082,12 +1100,6 @@ impl View {
 
         for (i, b) in layout.blocks.iter().enumerate() {
             let mut dy = 0.0;
-            for a in &self.scrolls {
-                let rel = i as isize - a.active as isize;
-                let d = scroll_duration(rel, a.delta);
-                let p = ((f.now - a.start) / d).clamp(0.0, 1.0) as f32;
-                dy += a.delta * (1.0 - SCROLL_EASE.at(p));
-            }
             if let Some(shifts) = self.shifts.get(i) {
                 for s in shifts {
                     let p = ((f.now - s.start) / DECO_ENTRY).clamp(0.0, 1.0) as f32;

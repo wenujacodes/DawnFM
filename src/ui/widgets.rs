@@ -1134,6 +1134,9 @@ pub fn song_actions(ui: &mut Ui, t: &Track, liked: bool, remove: Option<usize>, 
     if menu_action(ui, None, "Save to playlist") {
         acts.push(Action::AddToPlaylist(vec![t.clone()]));
     }
+    if menu_action(ui, Some(icon::SHARE), "Share") {
+        acts.push(Action::Share(Target::Song(t.clone())));
+    }
     if crate::spotify::is_spotify_id(&t.id) && menu_action(ui, None, "View credits") {
         acts.push(Action::ViewCredits(t.clone()));
     }
