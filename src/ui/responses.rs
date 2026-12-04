@@ -227,7 +227,7 @@ impl App {
 
     fn on_resp(&mut self, r: Resp, now: f64) {
         match r {
-            Resp::Home(page) => self.on_home(page),
+            Resp::Home(page) => self.on_home(page, now),
             Resp::HomeMore(page) => {
                 if let Some(h) = &mut self.home {
                     h.shelves.extend(page.shelves);
@@ -686,7 +686,7 @@ impl App {
     }
 
     /// The home feed, replacing the one shown.
-    fn on_home(&mut self, page: HomePage) {
+    fn on_home(&mut self, page: HomePage, now: f64) {
         let mut prefetch_urls = Vec::new();
         for shelf in page.shelves.iter().take(5) {
             match &shelf.kind {
@@ -732,7 +732,7 @@ impl App {
             picks_loading: false,
             picks_expanded: false,
         });
-        self.home_backdrop_key = None;
+        self.home_backdrop_previous = self.home_backdrop_key.take().map(|key| (key, now));
         self.home_loading = false;
         if self.page == Page::Home {
             self.loading = false;

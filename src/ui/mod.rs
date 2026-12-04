@@ -431,6 +431,7 @@ pub struct App {
     art_changed: f64,
     /// Locked backdrop artwork key for the current Home feed so colors stay steady on Home.
     home_backdrop_key: Option<String>,
+    home_backdrop_previous: Option<(String, f64)>,
     /// Apple's page for each artist visited (their display name and hero clips).
     apple_artists: std::collections::HashMap<String, Option<crate::apple::Artwork>>,
     /// Album pages' artist photos by artist id (empty while asked for, or when none).
@@ -858,6 +859,7 @@ impl App {
             seek_drag: None,
             art_key: None,
             home_backdrop_key: None,
+            home_backdrop_previous: None,
             apple_artists: Default::default(),
             artist_photos: Default::default(),
             apple_covers: Default::default(),
@@ -1686,11 +1688,10 @@ impl App {
             return;
         }
 
-        let blur_tex = self.blurred_art_tex(ctx, &key);
-
         let loaded_t = self.art_loaded_at.get(&key).copied().unwrap_or(now);
         let load_fade = theme::ease_out(((now - loaded_t) / 0.65).clamp(0.0, 1.0) as f32);
-        let fade = load_fade * if is_home { theme::ease_out(home_vis) } else { 1.0 };
+        let home_transition = self.home_backdrop_previous.as_ref().map(|(_, at)| theme::ease_out(((now - *at) / 0.65).clamp(0.0, 1.0) as f32)).unwrap_or(1.0);
+        let fade = load_fade * if is_home { theme::ease_out(home_vis) * home_transition } else { 1.0 };
         if fade > 0.0 && fade < 1.0 {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
@@ -1698,67 +1699,19 @@ impl App {
         let light = theme::light();
         let p = painter.with_clip_rect(area);
         let glow_h = (area.height() * 0.90).clamp(520.0, 840.0).min(area.height());
-
-        if let Some(tex) = blur_tex {
-            // Keep Home completely calm so the gradient never drifts or shifts colors while browsing Home.
-            let t = if !is_home && self.playing() { (now * 0.28) as f32 } else { 0.0 };
-            let dx = t.sin() * 0.045;
-            let dy = (t * 0.73).cos() * 0.045;
-            let u0 = (0.08 + dx).clamp(0.02, 0.20);
-            let u1 = (0.92 + dx).clamp(0.80, 0.98);
-            let v0 = (0.08 + dy).clamp(0.02, 0.20);
-            let v1 = (0.92 + dy).clamp(0.80, 0.98);
-
-            let wash_rect = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.top() + glow_h));
-
-            let max_a = match (is_home, light) {
-                (true, true) => 0.34f32,
-                (true, false) => 0.48f32,
-                (false, true) => 0.20f32,
-                (false, false) => 0.50f32,
-            };
-            const ROWS: usize = 12;
-            let xs = [0.0f32, 0.5, 1.0];
-            let x_boost = [0.95f32, 1.0, 0.95];
-
-            let mut mesh = egui::Mesh::with_texture(tex.id());
-            for row in 0..ROWS {
-                let ty = row as f32 / (ROWS - 1) as f32;
-                let curve = (0.5 * (1.0 + (ty * std::f32::consts::PI).cos())).powf(1.35);
-                let base_a = max_a * curve;
-                let y = wash_rect.top() + ty * wash_rect.height();
-                let v = v0 + ty * (v1 - v0);
-                for (&tx, &xb) in xs.iter().zip(x_boost.iter()) {
-                    let x = wash_rect.left() + tx * wash_rect.width();
-                    let u = u0 + tx * (u1 - u0);
-                    let a = (base_a * fade * xb).clamp(0.0, 1.0);
-                    // Subtle warm tint on dark backgrounds so colors feel alive rather than cold.
-                    let (wr, wg, wb) = if light { (1.0, 1.0, 1.0) } else { (1.0, 0.96, 0.91) };
-                    let col = Color32::from_rgba_premultiplied(
-                        (255.0 * a * wr).min(255.0) as u8,
-                        (255.0 * a * wg).min(255.0) as u8,
-                        (255.0 * a * wb).min(255.0) as u8,
-                        (255.0 * a).min(255.0) as u8,
-                    );
-                    mesh.vertices.push(egui::epaint::Vertex {
-                        pos: egui::pos2(x, y),
-                        uv: egui::pos2(u, v),
-                        color: col,
-                    });
-                }
+        if is_home && home_transition < 1.0 {
+            if let Some((previous, _)) = self.home_backdrop_previous.clone()
+                && let Some(tex) = self.blurred_art_tex(ctx, &previous)
+            {
+                let previous_loaded = self.art_loaded_at.get(&previous).copied().unwrap_or(now);
+                let previous_fade = theme::ease_out(((now - previous_loaded) / 0.65).clamp(0.0, 1.0) as f32);
+                paint_backdrop_gradient(&p, area, glow_h, &tex, previous_fade * theme::ease_out(home_vis) * (1.0 - home_transition), light, true, now, false);
             }
-            let cols = xs.len() as u32;
-            for r in 0..(ROWS as u32 - 1) {
-                for c in 0..(cols - 1) {
-                    let i0 = r * cols + c;
-                    let i1 = i0 + 1;
-                    let i2 = i0 + cols;
-                    let i3 = i2 + 1;
-                    mesh.add_triangle(i0, i1, i2);
-                    mesh.add_triangle(i1, i3, i2);
-                }
-            }
-            p.add(egui::Shape::mesh(mesh));
+        } else if is_home {
+            self.home_backdrop_previous = None;
+        }
+        if let Some(tex) = self.blurred_art_tex(ctx, &key) {
+            paint_backdrop_gradient(&p, area, glow_h, &tex, fade, light, is_home, now, self.playing());
         }
 
         // Smooth ambient halo softly blending across the top of the page (never blue on Home).
@@ -1794,6 +1747,70 @@ impl App {
             p.add(egui::Shape::mesh(halo));
         }
     }
+
+fn paint_backdrop_gradient(
+    painter: &egui::Painter,
+    area: egui::Rect,
+    glow_h: f32,
+    tex: &egui::TextureHandle,
+    fade: f32,
+    light: bool,
+    is_home: bool,
+    now: f64,
+    playing: bool,
+) {
+    if fade <= 0.001 {
+        return;
+    }
+    let t = if !is_home && playing { (now * 0.28) as f32 } else { 0.0 };
+    let dx = t.sin() * 0.045;
+    let dy = (t * 0.73).cos() * 0.045;
+    let u0 = (0.08 + dx).clamp(0.02, 0.20);
+    let u1 = (0.92 + dx).clamp(0.80, 0.98);
+    let v0 = (0.08 + dy).clamp(0.02, 0.20);
+    let v1 = (0.92 + dy).clamp(0.80, 0.98);
+    let wash = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.top() + glow_h));
+    let max_a = match (is_home, light) {
+        (true, true) => 0.34f32,
+        (true, false) => 0.48f32,
+        (false, true) => 0.20f32,
+        (false, false) => 0.50f32,
+    };
+    const ROWS: usize = 12;
+    let xs = [0.0f32, 0.5, 1.0];
+    let x_boost = [0.95f32, 1.0, 0.95];
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    for row in 0..ROWS {
+        let ty = row as f32 / (ROWS - 1) as f32;
+        let curve = (0.5 * (1.0 + (ty * std::f32::consts::PI).cos())).powf(1.35);
+        let y = wash.top() + ty * wash.height();
+        let v = v0 + ty * (v1 - v0);
+        for (&tx, &xb) in xs.iter().zip(x_boost.iter()) {
+            let x = wash.left() + tx * wash.width();
+            let u = u0 + tx * (u1 - u0);
+            let a = (max_a * curve * fade * xb).clamp(0.0, 1.0);
+            let (wr, wg, wb) = if light { (1.0, 1.0, 1.0) } else { (1.0, 0.96, 0.91) };
+            let color = Color32::from_rgba_premultiplied(
+                (255.0 * a * wr).min(255.0) as u8,
+                (255.0 * a * wg).min(255.0) as u8,
+                (255.0 * a * wb).min(255.0) as u8,
+                (255.0 * a).min(255.0) as u8,
+            );
+            mesh.vertices.push(egui::epaint::Vertex { pos: egui::pos2(x, y), uv: egui::pos2(u, v), color });
+        }
+    }
+    let cols = xs.len() as u32;
+    for row in 0..ROWS as u32 - 1 {
+        for col in 0..cols - 1 {
+            let i0 = row * cols + col;
+            let i1 = i0 + 1;
+            let i2 = i0 + cols;
+            mesh.add_triangle(i0, i1, i2);
+            mesh.add_triangle(i1, i2 + 1, i2);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
+}
 
     /// The page background color animated smoothly across transitions.
     pub fn page_color(&self, ctx: &egui::Context) -> Color32 {
