@@ -1,4 +1,9 @@
 {
+  "welcome_title": "Dawn FM へようこそ",
+  "welcome_description": "YouTube Music ですぐに音楽を楽しめます。アカウントを連携すると、自分のライブラリも使えます。",
+  "welcome_search": "曲を探す",
+  "welcome_connect": "アカウントを連携",
+  "welcome_dismiss": "ウェルカムカードを閉じる",
   "home": "ホーム",
   "new": "新着",
   "library": "ライブラリ",

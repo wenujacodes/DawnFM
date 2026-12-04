@@ -1,4 +1,9 @@
 {
+  "welcome_title": "Willkommen bei Dawn FM",
+  "welcome_description": "Hör direkt mit YouTube Music los oder verbinde dein Konto, um auf deine Mediathek zuzugreifen.",
+  "welcome_search": "Song suchen",
+  "welcome_connect": "Konto verbinden",
+  "welcome_dismiss": "Willkommenskarte schließen",
   "home": "Startseite",
   "new": "Neuheiten",
   "library": "Mediathek",

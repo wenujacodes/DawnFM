@@ -1,4 +1,9 @@
 {
+  "welcome_title": "Te damos la bienvenida a Dawn FM",
+  "welcome_description": "Escucha música con YouTube Music o conecta tu cuenta para acceder a tu biblioteca.",
+  "welcome_search": "Buscar una canción",
+  "welcome_connect": "Conectar una cuenta",
+  "welcome_dismiss": "Cerrar la bienvenida",
   "home": "Inicio",
   "new": "Novedades",
   "library": "Biblioteca",
