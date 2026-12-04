@@ -85,6 +85,8 @@ Most desktop music players force a compromise. Official apps feel like slow, clu
 
 Grab the latest release from **[GitHub Releases](https://github.com/wenujacodes/DawnFM/releases/latest)**:
 
+Dawn FM has applied to the [SignPath Foundation](https://signpath.org/) for free code signing for open-source software and is awaiting approval.
+
 | Platform | Download | Notes |
 |---|---|---|
 | **macOS** (Apple Silicon & Intel) | `DawnFM-*-macos-arm64.dmg` / `x64.dmg` | Drag **Dawn FM** into Applications. On first launch of an ad-hoc build, right-click → **Open** (or click *Open Anyway* in System Settings). |
