@@ -864,7 +864,13 @@ fn without_wikipedia_attribution(description: String) -> String {
         lines.pop();
     }
     if lines.last().is_some_and(|line| {
-        matches!(line.trim().to_ascii_lowercase().as_str(), "from wikipedia" | "source: wikipedia" | "wikipedia")
+        let line = line.trim().trim_end_matches(['.', ',', ':', ';', '!', ')']).trim();
+        let line = line.to_ascii_lowercase();
+        line == "wikipedia"
+            || line.starts_with("from wikipedia")
+            || line.starts_with("source: wikipedia")
+            || line.starts_with("source wikipedia")
+            || line.starts_with("wikipedia source")
     }) {
         lines.pop();
     }

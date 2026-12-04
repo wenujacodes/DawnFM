@@ -193,7 +193,7 @@ fn nav_bg(ui: &Ui, look: NavLook, rect: Rect, h: f32, s: f32) -> Color32 {
 }
 
 /// Sidebar width (points).
-pub const SIDEBAR_W: f32 = 220.0;
+pub const SIDEBAR_W: f32 = 212.0;
 
 /// A button on the sidebar's top line, at `rect`: a rounded rectangle under the
 /// pointer, with `paint` drawing its mark at the centre in the given colour.
@@ -261,6 +261,7 @@ fn sidebar_service_matches(target: &Target, spotify_mode: bool) -> bool {
 
 pub fn sidebar(app: &mut App, ui: &mut Ui) {
     const ICON_X: f32 = 24.0;
+    const LABEL_X: f32 = 42.0;
     // Content width: text keeps its truncation inside it.
     let full_w = ui.available_width();
 
@@ -293,8 +294,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let icon_fg = nav_bg(ui, look, rect, h, s);
         paint(ui, pos2(rect.left() + ICON_X, rect.center().y), icon_fg);
         let fg = theme::label();
-        let font = if selected { theme::semibold(13.0) } else { theme::regular(13.0) };
-        ui.painter().text(pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, label, font, fg);
+        ui.painter().text(pos2(rect.left() + LABEL_X, rect.center().y), Align2::LEFT_CENTER, label, theme::semibold(13.0), fg);
         if resp.clicked() {
             *go_to = Some(page);
         }
@@ -333,8 +333,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let icon_fg = nav_bg(ui, look, rect, h, s);
         glyphs::draw(ui, pos2(rect.left() + ICON_X, rect.center().y), size, glyph, icon_fg);
         let fg = theme::label();
-        let font = if selected { theme::semibold(13.0) } else { theme::regular(13.0) };
-        ui.painter().text(pos2(rect.left() + 44.0, rect.center().y), Align2::LEFT_CENTER, label, font, fg);
+        ui.painter().text(pos2(rect.left() + LABEL_X, rect.center().y), Align2::LEFT_CENTER, label, theme::semibold(13.0), fg);
         if resp.clicked() {
             *go_to = Some(page);
         }
@@ -392,8 +391,8 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     ui.painter().rect_filled(rect, look.radius, theme::glass(0.05 * h + if selected { 0.08 } else { 0.0 }));
                     let img = Rect::from_center_size(pos2(rect.left() + ICON_X, rect.center().y), Vec2::splat(20.0));
                     paint_cover(ui, img, &c.thumbs, if c.round { 10.0 } else { theme::thumb_radius() }, 1.0);
-                    let w = full_w - 54.0;
-                    text_at(ui, pos2(rect.left() + 44.0, rect.center().y - 8.5), &c.title, theme::regular(13.0), theme::label(), w);
+                    let w = full_w - LABEL_X - 10.0;
+                    text_at(ui, pos2(rect.left() + LABEL_X, rect.center().y - 8.5), &c.title, theme::semibold(12.8), theme::label(), w);
                     widgets::context_menu(&resp, |ui| {
                         ui.set_min_width(150.0);
                         if widgets::menu_action(ui, None, "Unpin") {
@@ -447,7 +446,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 let icon_fg = nav_bg(ui, look, rect, hover, 0.0);
                 icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::CIRCLE_USER, 15.0, icon_fg);
                 ui.painter().text(
-                    pos2(rect.left() + 44.0, rect.center().y),
+                    pos2(rect.left() + LABEL_X, rect.center().y),
                     Align2::LEFT_CENTER,
                     "Log in",
                     theme::semibold(13.0),
@@ -530,9 +529,9 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     ui.painter().rect_filled(rect, look.radius, theme::glass(0.05 * h + if selected { 0.08 } else { 0.0 } + lift));
                     let img = Rect::from_center_size(pos2(rect.left() + ICON_X, rect.center().y), Vec2::splat(22.0));
                     paint_cover(ui, img, &c.thumbs, theme::thumb_radius(), 1.0);
-                    let w = full_w - 54.0;
+                    let w = full_w - LABEL_X - 10.0;
                     let fg = theme::label();
-                    text_at(ui, pos2(rect.left() + 44.0, rect.center().y - 8.5), &c.title, theme::regular(13.0), fg, w);
+                    text_at(ui, pos2(rect.left() + LABEL_X, rect.center().y - 8.5), &c.title, theme::semibold(12.8), fg, w);
                     widgets::context_menu(&resp, |ui| {
                         ui.set_min_width(170.0);
                         if widgets::menu_action(ui, None, &t!("hide_from_sidebar")) {
@@ -563,7 +562,15 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     }
     let mut restart = false;
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-        nav(ui, glyphs::SETTINGS, LUCIDE, &t!("settings"), Page::Settings, p == Page::Settings, &mut go_to);
+        let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+        let response = named(response, &t!("my_account")).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let hover = if response.hovered() { 1.0 } else { 0.0 };
+        let icon_fg = nav_bg(ui, look, rect, hover, 0.0);
+        icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::CIRCLE_USER, 15.0, icon_fg);
+        ui.painter().text(pos2(rect.left() + LABEL_X, rect.center().y), Align2::LEFT_CENTER, t!("my_account"), theme::semibold(13.0), theme::label());
+        if response.clicked() {
+            app.go_account_settings();
+        }
         if transferring {
             super::transfer::sidebar_card(app, ui, ICON_X);
         }

@@ -349,6 +349,28 @@ pub fn apply_native_vibrancy() {
     }
 }
 
+/// Match the native window shadow to the app appearance. Transparent light-mode
+/// windows can show AppKit's shadow as an unwanted dark outline.
+#[cfg(target_os = "macos")]
+pub fn set_native_window_shadow(show: bool) {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use objc2::msg_send;
+
+    static LAST: AtomicU8 = AtomicU8::new(2);
+    let wanted = u8::from(show);
+    if LAST.load(Ordering::Relaxed) == wanted {
+        return;
+    }
+    let Some(window) = macos_window("Dawn FM") else { return };
+    unsafe {
+        let () = msg_send![&*window, setHasShadow: show];
+    }
+    LAST.store(wanted, Ordering::Relaxed);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_native_window_shadow(_show: bool) {}
+
 #[cfg(target_os = "macos")]
 pub(crate) fn apply_window_vibrancy(window: &objc2::runtime::AnyObject) {
     use objc2::{msg_send, rc::Retained, runtime::AnyObject};
@@ -358,8 +380,6 @@ pub(crate) fn apply_window_vibrancy(window: &objc2::runtime::AnyObject) {
     unsafe {
         let content_view: Option<Retained<AnyObject>> = msg_send![window, contentView];
         let Some(content_view) = content_view else { return };
-        let () = msg_send![window, setHasShadow: true];
-
         let bounds: NSRect = msg_send![&*content_view, bounds];
         let effect_view: objc2::rc::Allocated<AnyObject> =
             msg_send![objc2::class!(NSVisualEffectView), alloc];

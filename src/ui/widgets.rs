@@ -1075,7 +1075,7 @@ fn menu_row(ui: &mut Ui, label: &str, draw: Option<impl FnOnce(&Ui, Pos2, Color3
     let over = response.hovered();
     if over {
         let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::BLUE);
-        ui.painter().rect_filled(rect, 6.0, accent);
+        ui.painter().rect_filled(rect.shrink2(vec2(5.0, 2.0)), 5.0, accent);
     }
     let color = if over {
         Color32::WHITE

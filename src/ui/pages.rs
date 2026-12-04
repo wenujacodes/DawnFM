@@ -3968,15 +3968,16 @@ fn section_fold(ui: &mut Ui, title: &str) -> bool {
 
 #[cfg(target_os = "macos")]
 pub(super) fn preference_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
-    egui::Frame::new()
-        .fill(theme::glass(0.035))
-        .stroke(egui::Stroke::new(1.0, theme::glass(0.08)))
-        .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(18, 10))
+    egui::Frame::NONE
+        .inner_margin(egui::Margin::symmetric(0, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             body(ui);
         });
+    ui.add_space(8.0);
+    let (divider, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(divider, 0.0, theme::glass(if theme::light() { 0.09 } else { 0.12 }));
+    ui.add_space(8.0);
 }
 
 #[cfg(not(target_os = "macos"))]

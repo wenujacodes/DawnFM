@@ -1774,7 +1774,7 @@ impl App {
             let rad_y = glow_h * 0.55;
             let mut halo = egui::Mesh::default();
             let halo_alpha = (if light {
-                if is_home { 0.16 } else { 0.08 }
+                if is_home { 0.16 } else { 0.12 }
             } else {
                 if is_home { 0.14 } else { 0.17 }
             }) * fade * breath;
@@ -1819,7 +1819,7 @@ fn paint_backdrop_gradient(
     let max_a = match (is_home, light) {
         (true, true) => 0.34f32,
         (true, false) => 0.48f32,
-        (false, true) => 0.20f32,
+        (false, true) => 0.30f32,
         (false, false) => 0.50f32,
     };
     const ROWS: usize = 12;
@@ -2166,6 +2166,19 @@ impl eframe::App for App {
         let np_fullscreen = is_fs && self.np_open;
         let light = self.light_pages(&ctx) && !np_fullscreen;
         theme::set_mode(&ctx, light);
+        #[cfg(target_os = "macos")]
+        let settings_dim = if ctx.viewport_id() == egui::ViewportId::ROOT {
+            theme::set_native_window_shadow(!light);
+            let dim = theme::anim_bool(&ctx, "settings-window-dim", self.settings_window_open, 0.24);
+            if (0.001..0.999).contains(&dim) {
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+            dim
+        } else {
+            0.0
+        };
+        #[cfg(not(target_os = "macos"))]
+        let settings_dim = 0.0;
         if self.chrome_applied.as_deref() != Some(look.id.as_str()) {
             if self.chrome_applied.is_none() {
                 let textures = Arc::new(crate::images::Textures::default());
@@ -2270,7 +2283,9 @@ impl eframe::App for App {
                         };
                         // An integrated sidebar should read as a softly blurred
                         // sidebar material, not as a separate tinted card.
-                        let tint = if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+                        let tint = if light {
+                            Some(Color32::from_white_alpha(40))
+                        } else if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
                             None
                         } else {
                             Some(theme::with_alpha(
@@ -2290,10 +2305,11 @@ impl eframe::App for App {
                         style.material.light_spill = 0.06;
                         style.material.inner_glow = 0.035;
                         if light {
-                            // The stock light preset lifts the glass face close to white.
-                            // Lower it enough for Home's warm gradient to show through.
-                            style.material.light_range = (0.40, 0.78);
-                            style.material.dark_range = (0.22, 0.58);
+                            // Preserve light page colors under a brighter, softer frost.
+                            style.material.blur = 20.0;
+                            style.material.saturation = 0.92;
+                            style.material.light_range = (0.12, 0.92);
+                            style.material.dark_range = (0.12, 0.92);
                         }
                         if app_style.sidebar == SidebarStyle::Floating {
                             style.material.rim = 0.30;
@@ -2438,6 +2454,11 @@ impl eframe::App for App {
             self.theme_tour(&ctx, now);
         } else {
             dev_screenshot(&ctx, now);
+        }
+
+        if settings_dim > 0.001 {
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("settings-window-dim")))
+                .rect_filled(screen, 0.0, theme::with_alpha(theme::shade(0.32), settings_dim));
         }
 
         // In dark mode, separate the transparent window edge from the desktop with
