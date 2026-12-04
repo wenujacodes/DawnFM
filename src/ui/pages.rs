@@ -1087,7 +1087,47 @@ fn home_greeting() -> &'static str {
     }
 }
 
+fn welcome_card(app: &mut App, ui: &mut Ui) {
+    egui::Frame::new()
+        .fill(theme::glass(0.055))
+        .stroke(egui::Stroke::new(1.0, theme::glass(0.10)))
+        .corner_radius(16)
+        .inner_margin(egui::Margin::symmetric(20, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(t!("welcome_title")).font(theme::semibold(22.0)).color(theme::text()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if widgets::icon_button(ui, icon::X, 15.0, &t!("welcome_dismiss"), false).clicked() {
+                        app.show_welcome = false;
+                    }
+                });
+            });
+            ui.label(RichText::new(t!("welcome_description")).font(theme::regular(14.0)).color(theme::text_dim()));
+            ui.add_space(10.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                if pill(ui, &t!("welcome_search"), Some(icon::SEARCH), true).clicked() {
+                    app.show_welcome = false;
+                    app.actions.push(Action::Go(Page::Search(String::new())));
+                }
+                if ui.link(RichText::new(t!("welcome_connect")).font(theme::regular(14.0)).color(theme::text_dim())).clicked() {
+                    app.show_welcome = false;
+                    app.go_account_settings();
+                }
+            });
+        });
+    ui.add_space(18.0);
+}
+
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
+    if app.show_welcome {
+        if app.logged_in || app.spotify_user.is_some() {
+            app.show_welcome = false;
+        } else {
+            welcome_card(app, ui);
+        }
+    }
     if app.spotify_mode && app.spotify_user.is_none() {
         page_title(ui, home_greeting());
         ui.add_space(10.0);
@@ -2104,8 +2144,8 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             .collect()
     };
     let shown: &[Track] = if needle.is_empty() { tracks } else { &filtered };
-    let number = |i: usize, t: &Track| is_album.then(|| t.track_nr.map_or(i + 1, |n| n as usize));
-    let own = app.logged_in && c.owned && !is_album;
+    let number = |i: usize, t: &Track| Some(if is_album { t.track_nr.map_or(i + 1, |n| n as usize) } else { i + 1 });
+    let own = c.owned && !is_album;
     list(ui, &rows, &app.liked, shown, !is_album, number, ListCtx { sel: &mut app.selection, page: &app.page, own, plays: top_songs }, acts);
     if more {
         widgets::skeleton_rows(ui, now, 3);
