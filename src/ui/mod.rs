@@ -2018,7 +2018,12 @@ impl eframe::App for App {
         // smooth). Each egui frame re-lays-out the UI, so frame rate is the main CPU cost.
         let playing = self.playing();
         let (covered, focused) = ctx.input(|i| (i.viewport().occluded == Some(true), i.viewport().focused != Some(false)));
-        let is_covered = self.window_hidden || covered;
+        // The macOS Settings window is a separate, always-on-top viewport. AppKit does
+        // not consistently report the main window as occluded while Settings overlaps
+        // it, so pause its visual frame loop whenever Settings has taken focus. Playback
+        // bookkeeping below still runs at the covered-window cadence.
+        let settings_covers_main = cfg!(target_os = "macos") && self.settings_window_open && !focused;
+        let is_covered = self.window_hidden || covered || settings_covers_main;
         if is_covered && !self.was_covered {
             self.was_covered = true;
             crate::sync::trim_memory();

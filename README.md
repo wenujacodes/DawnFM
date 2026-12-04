@@ -7,7 +7,6 @@
   <p>
     <a href="https://github.com/wenujacodes/DawnFM/releases/latest"><img src="https://img.shields.io/github/v/release/wenujacodes/DawnFM?style=flat-square&color=a855f7&labelColor=0d1117" alt="Latest release"></a>
     <a href="https://github.com/wenujacodes/DawnFM/releases"><img src="https://img.shields.io/github/downloads/wenujacodes/DawnFM/total?style=flat-square&color=a855f7&labelColor=0d1117" alt="All-time Downloads"></a>
-    <a href="https://www.reddit.com/r/MadeByWenuja/"><img src="https://img.shields.io/badge/Reddit-r%2FMadeByWenuja-ff4500?style=flat-square&logo=reddit&logoColor=white&labelColor=0d1117" alt="Reddit: r/MadeByWenuja"></a>
     <img src="https://img.shields.io/badge/platform-macOS%20%7C%20Windows-333?style=flat-square&labelColor=0d1117" alt="macOS | Windows">
     <a href="LICENSE"><img src="https://img.shields.io/github/license/wenujacodes/DawnFM?style=flat-square&color=333&labelColor=0d1117" alt="License: GPL-3.0"></a>
   </p>
@@ -102,10 +101,6 @@ cargo build --release
 sh macos/bundle.sh target/release/dawnfm 2.6.2 out
 open "out/Dawn FM.app"
 ```
-
-## Community
-
-Have feedback, feature requests, bug reports, or setups to share? Join the discussion on Reddit at **[r/MadeByWenuja](https://www.reddit.com/r/MadeByWenuja/)**.
 
 ## Credits
 
