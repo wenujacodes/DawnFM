@@ -241,6 +241,12 @@ fn prepare_native_window() {
         // Keep Settings in the active macOS fullscreen Space as an auxiliary
         // window. This does not change its level during normal windowed use.
         let () = objc2::msg_send![&*window, setCollectionBehavior: 1_usize << 8];
+        // Order Settings above its owner so the main app cannot cover it after
+        // regaining focus; child windows remain scoped to Dawn FM, not other apps.
+        if let Some(owner) = theme::macos_window("Dawn FM") {
+            let () = objc2::msg_send![&*owner, removeChildWindow: &*window];
+            let () = objc2::msg_send![&*owner, addChildWindow: &*window ordered: 1_isize];
+        }
     }
 }
 
