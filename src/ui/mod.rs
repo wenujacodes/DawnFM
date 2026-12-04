@@ -2222,14 +2222,19 @@ impl eframe::App for App {
                         } else {
                             crate::glass::Corner::Circular(0.0)
                         };
-                        // Keep the page colors and blur visible through the sidebar;
-                        // the thicker stock tint made it look cloudy and opaque.
-                        let tint = theme::with_alpha(side_fill, if light { 0.14 } else { 0.17 });
-                        let mut style = crate::glass::Style::thick(corner, Some(tint), if light { 0.08 } else { 0.90 }, 1.0);
-                        style.material.refraction = 12.0;
-                        style.material.depth = 8.0;
-                        style.material.blur = 13.0;
-                        style.material.saturation = 1.15;
+                        // Keep the sidebar translucent so the artwork wash reads
+                        // through it instead of becoming a dark, cloudy slab.
+                        let tint_base = if light {
+                            theme::lerp_color(side_fill, Color32::WHITE, 0.45)
+                        } else {
+                            theme::lerp_color(side_fill, Color32::from_gray(58), 0.42)
+                        };
+                        let tint = theme::with_alpha(tint_base, if light { 0.09 } else { 0.12 });
+                        let mut style = crate::glass::Style::thick(corner, Some(tint), if light { 0.04 } else { 0.66 }, 1.0);
+                        style.material.refraction = 8.0;
+                        style.material.depth = 5.0;
+                        style.material.blur = 18.0;
+                        style.material.saturation = 1.0;
                         // Render frosted sidebar glass without a white specular border or divider line.
                         style.material.rim = 0.0;
                         style.material.rim_base = 0.0;
