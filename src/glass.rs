@@ -285,6 +285,28 @@ pub fn panel(corner: impl Into<Corner>, light: bool, alpha: f32) -> Style {
     Style::thick(corner, Some(tint), if light { 0.08 } else { 0.90 }, alpha)
 }
 
+/// A restrained floating surface for text-heavy panels and menus. It keeps a soft
+/// blur, but removes color pickup, dispersion, and the bright glass rim.
+pub fn quiet_panel(corner: impl Into<Corner>, light: bool, alpha: f32) -> Style {
+    let tint = if light {
+        Color32::from_rgba_unmultiplied(248, 248, 248, 220)
+    } else {
+        Color32::from_rgba_unmultiplied(28, 28, 28, 224)
+    };
+    let mut style = Style::thick(corner, Some(tint), if light { 0.08 } else { 0.90 }, alpha);
+    style.material.refraction = 0.0;
+    style.material.outer_refraction = 0.0;
+    style.material.dispersion = 0.0;
+    style.material.corner_dispersion = 0.0;
+    style.material.saturation = 0.0;
+    style.material.rim *= 0.35;
+    style.material.light_spill = 0.0;
+    style.material.inner_glow = 0.0;
+    style.material.shadow_tint = 0.0;
+    style.material.tint_follow = 0.0;
+    style
+}
+
 /// Keep framebuffer copies on the player. Utility windows use flat controls.
 fn use_framebuffer(ui: &egui::Ui) -> bool {
     ui.ctx().viewport_id() == egui::ViewportId::ROOT

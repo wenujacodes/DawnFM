@@ -24,6 +24,12 @@ impl App {
             return;
         }
         let Some(mut dialog) = self.dialog.take() else { return };
+        let opacity = theme::anim(ctx, "dialog-opacity", if self.dialog_closing { 0.0 } else { 1.0 }, 0.24);
+        if self.dialog_closing && opacity <= 0.01 {
+            self.dialog = None;
+            self.dialog_closing = false;
+            return;
+        }
         let accent = self.accent_color();
         let mut done = false;
         let heading = match &dialog {
@@ -35,13 +41,17 @@ impl App {
             Dialog::Collaborate { .. } => t!("collaborate"),
         };
         // The same modal card as "Delete playlist?" and the update dialog.
-        let modal = egui::Modal::new(egui::Id::unique("playlist-dialog")).frame(notes::surface_frame()).backdrop_color(theme::shade(0.55)).show(ctx, |ui| {
+        let modal = egui::Modal::new(egui::Id::unique("playlist-dialog"))
+            .frame(notes::surface_frame())
+            .backdrop_color(theme::with_alpha(theme::shade(0.42), opacity))
+            .show(ctx, |ui| {
+            ui.set_opacity(opacity);
             ui.set_width(440.0_f32.min(ctx.content_rect().width() - 48.0));
             crate::glass::surface(
                 ui,
                 egui::Id::unique("playlist-dialog-glass"),
                 egui::Margin { left: 26, right: 26, top: 24, bottom: 22 },
-                crate::glass::panel(16.0, theme::light(), 1.0),
+                crate::glass::quiet_panel(16.0, theme::light(), 1.0),
                 egui::Frame::NONE,
                 |ui| {
                     ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
@@ -142,7 +152,15 @@ impl App {
             );
         });
         let dismissed = modal.should_close() || ctx.input(|i| i.key_pressed(egui::Key::Escape));
-        if !done && !dismissed { self.dialog = Some(dialog); }
+        if done || dismissed {
+            self.dialog_closing = true;
+        }
+        if self.dialog_closing && opacity <= 0.01 {
+            self.dialog = None;
+            self.dialog_closing = false;
+        } else {
+            self.dialog = Some(dialog);
+        }
     }
 
     /// The Collaborate dialog's body: the two switches, the invite link and who has
@@ -421,7 +439,7 @@ fn confirm_delete(ctx: &egui::Context, title: &str, _accent: Color32) -> Option<
             ui,
             egui::Id::unique("confirm-delete-glass"),
             egui::Margin { left: 26, right: 26, top: 24, bottom: 22 },
-            crate::glass::panel(16.0, theme::light(), 1.0),
+            crate::glass::quiet_panel(16.0, theme::light(), 1.0),
             egui::Frame::NONE,
             |ui| {
                 ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);

@@ -505,7 +505,7 @@ fn show_glass_popup(popup: egui::Popup<'_>, add_contents: impl FnOnce(&mut Ui)) 
                 ui,
                 ui.scope_id().with("popup-glass"),
                 egui::Margin::symmetric(6, 6),
-                crate::glass::panel(12.0, light, 1.0),
+                crate::glass::quiet_panel(12.0, light, 1.0),
                 egui::Frame::NONE,
                 |ui| {
                     // Zero out item_spacing so rows are flush — each row already
@@ -1800,8 +1800,12 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
 pub fn skeleton_color_at(time: f64, offset: f64) -> Color32 {
     let phase = ((time - offset) * (std::f64::consts::TAU / 1.8)).cos() as f32;
     let pulse = 0.5 - 0.5 * phase;
-    let a = 0.045 + 0.050 * pulse;
-    theme::glass(a)
+    let gray = if theme::light() {
+        (232.0 + 8.0 * pulse) as u8
+    } else {
+        (42.0 + 8.0 * pulse) as u8
+    };
+    Color32::from_gray(gray)
 }
 
 /// The active skeleton color at `time`, smoothly pulsing between min and max opacity.
