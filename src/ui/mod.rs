@@ -712,9 +712,18 @@ impl App {
         backend.set_prefer_atmos(prefer_atmos);
         let spotify_user = if logged_in { None } else { backend.saved_spotify_user() };
         let spotify_mode = !logged_in && (spotify_user.is_some() || get("spotify_mode").is_some_and(|v| v == "1"));
-        let old_home_gradient = get("home_gradient").map(|v| v == "1");
-        let home_gradient_ytm = get("home_gradient_ytm").map(|v| v == "1").or(old_home_gradient).unwrap_or(true);
-        let home_gradient_spotify = get("home_gradient_spotify").map(|v| v == "1").or(old_home_gradient).unwrap_or(false);
+        // The source-specific defaults supersede the former shared preference.
+        // Only values written with the matching marker are deliberate choices.
+        let home_gradient_ytm = if get("home_gradient_ytm_chosen").is_some_and(|v| v == "1") {
+            get("home_gradient_ytm").is_none_or(|v| v == "1")
+        } else {
+            true
+        };
+        let home_gradient_spotify = if get("home_gradient_spotify_chosen").is_some_and(|v| v == "1") {
+            get("home_gradient_spotify").is_some_and(|v| v == "1")
+        } else {
+            false
+        };
         if spotify_mode {
             if spotify_user.is_some() {
                 backend.request(Req::SpotifyHome);
@@ -2528,6 +2537,8 @@ impl eframe::App for App {
         storage.set_string("home_gradient", b(self.home_gradient));
         storage.set_string("home_gradient_ytm", b(self.home_gradient_ytm));
         storage.set_string("home_gradient_spotify", b(self.home_gradient_spotify));
+        storage.set_string("home_gradient_ytm_chosen", "1".to_owned());
+        storage.set_string("home_gradient_spotify_chosen", "1".to_owned());
         storage.set_string("signature_api", self.signature_api.clone());
         storage.set_string("hires_source", self.hires_sources.join("\n"));
         storage.set_string("prefer_atmos", b(self.prefer_atmos));

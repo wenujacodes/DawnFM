@@ -553,9 +553,6 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
     }
     if close {
         app.np_open = false;
-        if app.fullscreen || ui.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
-            app.set_fullscreen(ui.ctx(), false);
-        }
     }
 }
 
