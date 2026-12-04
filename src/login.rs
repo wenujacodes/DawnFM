@@ -12,6 +12,7 @@ use std::path::PathBuf;
 
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
+use tao::keyboard::{Key, NamedKey};
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::WindowBuilder;
 use wry::{WebContext, WebViewBuilder};
@@ -195,10 +196,15 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     #[cfg(target_os = "macos")]
     configure_macos_accessory(&mut event_loop);
 
-    let window = WindowBuilder::new()
+    let builder = WindowBuilder::new()
         .with_title(site.title())
-        .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0))
-        .build(&event_loop)?;
+        .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0));
+    #[cfg(target_os = "macos")]
+    let builder = {
+        use tao::platform::macos::WindowBuilderExtMacOS;
+        builder.with_titlebar_hidden(true).with_fullsize_content_view(true)
+    };
+    let window = builder.build(&event_loop)?;
 
     if let Some(monitor) = window.primary_monitor().or_else(|| window.current_monitor()) {
         let screen_size = monitor.size();
@@ -278,6 +284,9 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
                 }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
+            Event::WindowEvent { event: WindowEvent::KeyboardInput { event, .. }, .. }
+                if event.state == tao::event::ElementState::Pressed
+                    && event.logical_key == Key::Named(NamedKey::Escape) => *flow = ControlFlow::Exit,
             _ => {}
         }
     });

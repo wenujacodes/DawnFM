@@ -3938,7 +3938,7 @@ pub(super) fn preference_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
         .fill(theme::glass(0.035))
         .stroke(egui::Stroke::new(1.0, theme::glass(0.08)))
         .corner_radius(10)
-        .inner_margin(egui::Margin::symmetric(14, 4))
+        .inner_margin(egui::Margin::symmetric(18, 10))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             body(ui);

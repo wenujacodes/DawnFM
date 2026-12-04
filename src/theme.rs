@@ -35,9 +35,14 @@ pub fn light() -> bool {
 /// text) change together. Returns the mode before, to go back to.
 pub fn set_mode(ctx: &egui::Context, light: bool) -> bool {
     let was = LIGHT.swap(light, std::sync::atomic::Ordering::Relaxed);
-    if was != light {
-        ctx.global_style_mut(|s| s.visuals = visuals());
-    }
+    // Each native viewport has its own egui style even though the active appearance
+    // flag is shared. Keep this viewport's popup and widget colors in sync every time.
+    let current = visuals();
+    ctx.global_style_mut(|s| {
+        if s.visuals != current {
+            s.visuals = current;
+        }
+    });
     was
 }
 
@@ -69,9 +74,9 @@ pub fn bg() -> Color32 {
 /// Menus and popups: frosted glass blur style with translucent tint.
 pub fn menu_fill() -> Color32 {
     if light() {
-        Color32::from_rgba_premultiplied(246, 246, 248, 225)
+        Color32::WHITE
     } else {
-        Color32::from_rgba_premultiplied(0x11, 0x11, 0x11, 220)
+        Color32::from_rgb(28, 28, 28)
     }
 }
 

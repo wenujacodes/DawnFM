@@ -477,7 +477,15 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
 
 /// Show a menu popup anchored to `anchor` with Liquid Glass on OpenGL.
 pub fn popup_menu(anchor: &Response, close: Option<egui::PopupCloseBehavior>, add_contents: impl FnOnce(&mut Ui)) {
-    let mut p = egui::Popup::menu(anchor);
+    const ALIGNMENTS: &[egui::RectAlign] = &[
+        egui::RectAlign::BOTTOM_START,
+        egui::RectAlign::TOP_START,
+        egui::RectAlign::BOTTOM_END,
+        egui::RectAlign::TOP_END,
+    ];
+    let mut p = egui::Popup::menu(anchor)
+        .align(egui::RectAlign::BOTTOM_START)
+        .align_alternatives(ALIGNMENTS);
     if let Some(c) = close {
         p = p.close_behavior(c);
     }
