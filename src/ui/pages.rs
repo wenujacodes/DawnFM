@@ -3484,6 +3484,11 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         divider(ui);
         setting_row(ui, "Home gradient", inline_settings_description("Show a soft ambient artwork gradient behind the Home page."), |ui| {
             toggle(ui, &mut app.home_gradient, "Home gradient");
+            if app.spotify_mode {
+                app.home_gradient_spotify = app.home_gradient;
+            } else {
+                app.home_gradient_ytm = app.home_gradient;
+            }
         });
     });
 }

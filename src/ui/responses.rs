@@ -845,6 +845,10 @@ impl App {
             self.spotify_challenge = None;
             self.spotify_library = None;
             self.spotify_artists = None;
+            if self.spotify_mode {
+                self.home_gradient_spotify = self.home_gradient;
+                self.home_gradient = self.home_gradient_ytm;
+            }
             self.spotify_mode = false;
         }
         self.channels = None;

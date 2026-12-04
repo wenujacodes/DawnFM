@@ -493,6 +493,8 @@ pub struct App {
     appearance: theme::Appearance,
     reactive_bg: bool,
     home_gradient: bool,
+    home_gradient_ytm: bool,
+    home_gradient_spotify: bool,
     /// Skip the parts of music videos SponsorBlock marks as not music.
     sponsorblock: bool,
     /// Crossfade between songs, and over how many seconds.
@@ -695,6 +697,9 @@ impl App {
         backend.set_prefer_atmos(prefer_atmos);
         let spotify_user = if logged_in { None } else { backend.saved_spotify_user() };
         let spotify_mode = !logged_in && (spotify_user.is_some() || get("spotify_mode").is_some_and(|v| v == "1"));
+        let old_home_gradient = get("home_gradient").map(|v| v == "1");
+        let home_gradient_ytm = get("home_gradient_ytm").map(|v| v == "1").or(old_home_gradient).unwrap_or(true);
+        let home_gradient_spotify = get("home_gradient_spotify").map(|v| v == "1").or(old_home_gradient).unwrap_or(false);
         if spotify_mode {
             if spotify_user.is_some() {
                 backend.request(Req::SpotifyHome);
@@ -886,7 +891,9 @@ impl App {
             // Dev hook: YTM_APPEARANCE=light|dark|system tries a mode without saving it.
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
-            home_gradient: get("home_gradient").is_some_and(|v| v == "1"),
+            home_gradient: if spotify_mode { home_gradient_spotify } else { home_gradient_ytm },
+            home_gradient_ytm,
+            home_gradient_spotify,
             sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             crossfade: get("crossfade").is_some_and(|v| v == "1"),
             automix: get("automix").is_some_and(|v| v == "1"),
@@ -1293,7 +1300,13 @@ impl App {
         if self.spotify_mode == on {
             return;
         }
+        if self.spotify_mode {
+            self.home_gradient_spotify = self.home_gradient;
+        } else {
+            self.home_gradient_ytm = self.home_gradient;
+        }
         self.spotify_mode = on;
+        self.home_gradient = if on { self.home_gradient_spotify } else { self.home_gradient_ytm };
         self.search = None;
         self.search_pending = false;
         self.suggestions = Default::default();
@@ -2452,6 +2465,8 @@ impl eframe::App for App {
         }
         storage.set_string("reactive_bg", b(self.reactive_bg));
         storage.set_string("home_gradient", b(self.home_gradient));
+        storage.set_string("home_gradient_ytm", b(self.home_gradient_ytm));
+        storage.set_string("home_gradient_spotify", b(self.home_gradient_spotify));
         storage.set_string("signature_api", self.signature_api.clone());
         storage.set_string("hires_source", self.hires_sources.join("\n"));
         storage.set_string("prefer_atmos", b(self.prefer_atmos));
