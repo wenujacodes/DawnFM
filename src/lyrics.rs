@@ -618,16 +618,26 @@ fn parse_ttml_basic(xml: &str, song_ms: i32) -> Vec<Line> {
         let Some(begin) = p.attribute("begin").and_then(parse_ttml_time) else { continue };
         let end = p.attribute("end").and_then(parse_ttml_time);
         let mut parts = Vec::new();
-        for span in p.children().filter(|n| n.is_element() && n.tag_name().name() == "span") {
-            let role = span.attribute("role").unwrap_or("");
-            if role == "x-translation" || role == "x-roman" {
-                continue;
-            }
-            let Some(sb) = span.attribute("begin").and_then(parse_ttml_time) else { continue };
-            let se = span.attribute("end").and_then(parse_ttml_time).unwrap_or(sb);
-            let txt: String = span.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect();
-            if !txt.is_empty() {
-                parts.push(Part { start: sb, dur: (se - sb).max(0), text: txt, bg: role == "x-bg" });
+        for child in p.children() {
+            if child.is_element() && child.tag_name().name() == "span" {
+                let role = child.attribute("role").unwrap_or("");
+                if role == "x-translation" || role == "x-roman" {
+                    continue;
+                }
+                let Some(sb) = child.attribute("begin").and_then(parse_ttml_time) else { continue };
+                let se = child.attribute("end").and_then(parse_ttml_time).unwrap_or(sb);
+                let txt: String = child.descendants().filter(|n| n.is_text()).filter_map(|n| n.text()).collect();
+                if !txt.is_empty() {
+                    parts.push(Part { start: sb, dur: (se - sb).max(0), text: txt, bg: role == "x-bg" });
+                }
+            } else if child.is_text()
+                && child.text().is_some_and(|text| text.chars().all(char::is_whitespace))
+                && let Some(last) = parts.last_mut()
+                && !last.text.chars().last().is_some_and(char::is_whitespace)
+            {
+                // TTML puts spaces between timed spans in text nodes. Keep that
+                // separator in the lyric parts so the karaoke layout can space words.
+                last.text.push(' ');
             }
         }
         let text: String = if !parts.is_empty() {

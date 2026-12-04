@@ -548,17 +548,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         let q_col = theme::lerp_color(theme::with_alpha(fg_base, 0.85 + 0.15 * p_q.hover), inv_fg, q_k);
         super::glyphs::draw(ui, q_rect.center() + br_shift, 15.0 * p_q.scale, super::glyphs::QUEUE, q_col);
         if interactive && q_resp.clicked() {
-            app.np_tab = if q_active {
-                let prev = ui.ctx().data(|d| d.get_temp(egui::Id::unique("np-last-tab-prior"))).unwrap_or(if no_lyrics { NpTab::Art } else { NpTab::Lyrics });
-                if prev == NpTab::UpNext {
-                    if no_lyrics { NpTab::Art } else { NpTab::Lyrics }
-                } else {
-                    prev
-                }
-            } else {
-                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("np-last-tab-prior"), app.np_tab));
-                NpTab::UpNext
-            };
+            app.np_tab = if q_active { NpTab::Art } else { NpTab::UpNext };
         }
     }
     if close {
