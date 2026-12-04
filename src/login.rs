@@ -12,7 +12,7 @@ use std::path::PathBuf;
 
 use tao::event::{Event, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
-use tao::keyboard::{Key, NamedKey};
+use tao::keyboard::Key;
 use tao::platform::run_return::EventLoopExtRunReturn;
 use tao::window::WindowBuilder;
 use wry::{WebContext, WebViewBuilder};
@@ -286,7 +286,7 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => *flow = ControlFlow::Exit,
             Event::WindowEvent { event: WindowEvent::KeyboardInput { event, .. }, .. }
                 if event.state == tao::event::ElementState::Pressed
-                    && event.logical_key == Key::Named(NamedKey::Escape) => *flow = ControlFlow::Exit,
+                    && event.logical_key == Key::Escape => *flow = ControlFlow::Exit,
             _ => {}
         }
     });

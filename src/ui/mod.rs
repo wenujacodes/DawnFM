@@ -1709,13 +1709,13 @@ impl App {
             {
                 let previous_loaded = self.art_loaded_at.get(&previous).copied().unwrap_or(now);
                 let previous_fade = theme::ease_out(((now - previous_loaded) / 0.65).clamp(0.0, 1.0) as f32);
-                paint_backdrop_gradient(&p, area, glow_h, &tex, previous_fade * theme::ease_out(home_vis) * (1.0 - home_transition), light, true, now, false);
+                Self::paint_backdrop_gradient(&p, area, glow_h, &tex, previous_fade * theme::ease_out(home_vis) * (1.0 - home_transition), light, true, now, false);
             }
         } else if is_home {
             self.home_backdrop_previous = None;
         }
         if let Some(tex) = self.blurred_art_tex(ctx, &key) {
-            paint_backdrop_gradient(&p, area, glow_h, &tex, fade, light, is_home, now, self.playing());
+            Self::paint_backdrop_gradient(&p, area, glow_h, &tex, fade, light, is_home, now, self.playing());
         }
 
         // Smooth ambient halo softly blending across the top of the page (never blue on Home).
