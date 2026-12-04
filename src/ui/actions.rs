@@ -420,8 +420,8 @@ impl App {
         // The mini player has no pages or now playing to go to, nor does a window on
         // its way back until it's there.
         let busy = self.mini.busy();
-        let (back, fwd, lyr, queue, full, esc, lyr_panel, settings) =
-            if busy { Default::default() } else { (back, fwd, lyr, queue, full, esc, lyr_panel, settings) };
+        let (back, fwd, lyr, queue, full, esc, lyr_panel) =
+            if busy { Default::default() } else { (back, fwd, lyr, queue, full, esc, lyr_panel) };
         if space {
             self.toggle();
         }
@@ -444,8 +444,7 @@ impl App {
         if lyr_panel {
             self.toggle_lyrics();
         }
-        if settings {
-            self.np_open = false;
+        if settings && (!busy || cfg!(target_os = "macos")) {
             self.go(Page::Settings);
         }
         if queue && self.current().is_some() {

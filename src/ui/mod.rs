@@ -329,6 +329,10 @@ pub struct App {
     scroll_top: bool,
     /// Incremented on each page visit so scroll offset resets to the top instead of persisting.
     page_visit: u64,
+    #[cfg(target_os = "macos")]
+    settings_window_open: bool,
+    #[cfg(target_os = "macos")]
+    settings_window_focus: bool,
     loading: bool,
     /// The current page's request failed with nothing cached: show a retry, not a skeleton.
     load_failed: bool,
@@ -738,6 +742,10 @@ impl App {
             page_changed: 0.0,
             scroll_top: true,
             page_visit: 0,
+            #[cfg(target_os = "macos")]
+            settings_window_open: false,
+            #[cfg(target_os = "macos")]
+            settings_window_focus: false,
             loading: false,
             load_failed: false,
             search_text: String::new(),
@@ -987,6 +995,13 @@ impl App {
     // ---------------------------------------------------------------- navigation
 
     fn go(&mut self, page: Page) {
+        #[cfg(target_os = "macos")]
+        if page == Page::Settings {
+            self.settings_window_open = true;
+            self.settings_window_focus = true;
+            return;
+        }
+
         self.np_open = false;
         self.live_search_due = None;
         if let Page::Search(q) = &page {
@@ -1961,6 +1976,15 @@ impl eframe::App for App {
         self.sync_lastfm();
         self.sync_dock(ctx);
         self.sync_menubar(ctx);
+        #[cfg(target_os = "macos")]
+        if self.settings_window_focus
+            && self.window_hidden
+            && !ctx.input(|i| i.raw.viewports.get(&pages::settings_workspace::viewport_id())
+                .and_then(|viewport| viewport.visible()).unwrap_or(false))
+        {
+            // eframe needs a visible viewport before it can render an immediate child.
+            self.show_window(ctx);
+        }
         self.sync_notify(ctx);
         self.sync_server_queue(ctx, now);
         self.tick_sleep(ctx);
@@ -2044,6 +2068,10 @@ impl eframe::App for App {
                 s.visuals.selection.bg_fill = accent;
             }
         });
+        #[cfg(target_os = "macos")]
+        if self.settings_window_open {
+            pages::settings_workspace::window(self, &ctx);
+        }
         let app_style = &look.app;
         // Once now playing has slid all the way up it hides everything but the player
         // bar, so the pages and the full-screen background under it aren't drawn.
@@ -2086,9 +2114,7 @@ impl eframe::App for App {
             let side = egui::Rect::from_min_max(egui::pos2(screen.left(), screen.top() + titlebar::HEIGHT), egui::pos2(screen.left() + side_w, screen.bottom()));
             titlebar::drag_strip(ui, side, "sidebar");
         }
-        if cfg!(target_os = "macos") && self.page == Page::Settings && !np_fullscreen && !covered {
-            pages::settings(self, ui);
-        } else if !np_fullscreen && !covered {
+        if !np_fullscreen && !covered {
             // Paint the smooth ambient artwork gradient across the window (Home in all themes; Album/Artist in default look).
             if look.id == crate::preset::DEFAULT_ID || matches!(self.page, Page::Home) {
                 self.paint_page_backdrop(&ctx, ui.painter(), screen, now);

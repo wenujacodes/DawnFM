@@ -103,10 +103,7 @@ impl App {
         use crate::menubar::Cmd;
         for cmd in crate::menubar::take() {
             match cmd {
-                Cmd::Settings => {
-                    self.np_open = false;
-                    self.go(Page::Settings);
-                }
+                Cmd::Settings => self.go(Page::Settings),
                 Cmd::Quit => self.quit(ctx),
                 Cmd::Toggle => self.toggle(),
                 Cmd::Next => self.next(),
@@ -228,8 +225,7 @@ impl App {
         crate::dock::stop_activity();
         self.audio.send(crate::audio::AudioCmd::Stop);
         self.exiting = true;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-        ctx.request_repaint();
+        ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
     }
 
     /// On macOS, clicking the window close button hides the window to the background
@@ -254,9 +250,10 @@ impl App {
     /// Bring the window back (from hidden) and to the front.
     pub(super) fn show_window(&mut self, ctx: &egui::Context) {
         self.window_hidden = false;
-        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-        ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        let root = egui::ViewportId::ROOT;
+        ctx.send_viewport_cmd_to(root, egui::ViewportCommand::Visible(true));
+        ctx.send_viewport_cmd_to(root, egui::ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(root, egui::ViewportCommand::Focus);
     }
 
     /// Download the media controls' cover through our own client, into a file.

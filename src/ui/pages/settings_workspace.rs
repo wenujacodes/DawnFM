@@ -1,313 +1,288 @@
-//! The settings workspace shares the app window and platform title bar.
+//! Toolbar tabs and native window for macOS Settings.
 
-use egui::{Color32, Frame, Margin, RichText, ScrollArea, TextEdit, Ui, vec2};
+use egui::{
+    Color32, Frame, Margin, RichText, ScrollArea, Ui, ViewportBuilder, ViewportCommand, ViewportId,
+    pos2, vec2,
+};
 
 use crate::theme::{self, icon};
+use crate::ui::shell;
 
-use super::{App, Page, widgets};
+use super::{App, widgets};
+
+const TITLE: &str = "Dawn FM Settings";
+const SIZE: egui::Vec2 = vec2(640.0, 540.0);
+const TAB_ANIMATION: f32 = 0.14;
 
 #[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
-enum Category {
+enum Tab {
     #[default]
-    General,
-    Accounts,
+    Appearance,
     Playback,
-    Audio,
-    Downloads,
     Connections,
     Shortcuts,
-    Network,
-    Updates,
+    About,
 }
 
-impl Category {
-    const ALL: [Self; 9] = [
-        Self::General,
-        Self::Accounts,
+impl Tab {
+    const ALL: [Self; 5] = [
+        Self::Appearance,
         Self::Playback,
-        Self::Audio,
-        Self::Downloads,
         Self::Connections,
         Self::Shortcuts,
-        Self::Network,
-        Self::Updates,
+        Self::About,
     ];
 
-    fn details(self) -> (&'static str, char, &'static str) {
+    fn details(self) -> (&'static str, Option<char>) {
         match self {
-            Self::General => (
-                "General",
-                icon::SPARKLES,
-                "appearance theme mode light dark system colour color size zoom home gradient desktop notifications window graphics renderer metal dx12 opengl restart",
-            ),
-            Self::Accounts => (
-                "Accounts",
-                icon::CIRCLE_USER,
-                "account sign in sign out login logout google spotify youtube music channel",
-            ),
-            Self::Playback => (
-                "Playback",
-                icon::PLAY,
-                "autoplay output device songs music videos sponsorblock skip automix crossfade queue",
-            ),
-            Self::Audio => (
-                "Audio",
-                icon::HEADPHONES,
-                "hi-res hires lossless dolby atmos quality loudness normalization addon",
-            ),
-            Self::Downloads => (
-                "Downloads",
-                icon::DOWNLOAD,
-                "download storage folder location change open offline m4a",
-            ),
-            Self::Connections => (
-                "Connections",
-                icon::LINK,
-                "discord last.fm lastfm scrobble import transfer spotify playlists liked songs youtube music",
-            ),
-            Self::Shortcuts => (
-                "Shortcuts",
-                icon::LIST_CHECKS,
-                "keyboard keys hotkeys player search lyrics settings back forward",
-            ),
-            Self::Network => (
-                "Network",
-                icon::RADIO,
-                "proxy system custom address connection test internet restart",
-            ),
-            Self::Updates => (
-                "Updates",
-                icon::HISTORY,
-                "version update check download restart",
-            ),
+            Self::Appearance => ("Appearance", Some(icon::SPARKLES)),
+            Self::Playback => ("Playback", Some(icon::PLAY)),
+            Self::Connections => ("Connections", Some(icon::LINK)),
+            Self::Shortcuts => ("Shortcuts", Some(icon::LIST_CHECKS)),
+            Self::About => ("About", None),
         }
-    }
-
-    fn matches(self, query: &str) -> bool {
-        let (title, _, keywords) = self.details();
-        let title = title.to_ascii_lowercase();
-        query
-            .split_whitespace()
-            .all(|word| title.contains(word) || keywords.contains(word))
     }
 
     fn show(self, app: &mut App, ui: &mut Ui) {
         match self {
-            Self::General => {
+            Self::Appearance => {
                 super::settings_appearance(app, ui);
-                #[cfg(target_os = "macos")]
                 super::settings_notifications(app, ui);
                 super::settings_window(app, ui);
             }
-            Self::Accounts => super::settings_account(app, ui),
-            Self::Playback => super::settings_playback(app, ui),
-            Self::Audio => super::settings_audio(app, ui),
-            Self::Downloads => super::settings_downloads(ui),
+            Self::Playback => {
+                super::settings_playback(app, ui);
+                super::settings_audio(app, ui);
+                super::settings_downloads(ui);
+            }
             Self::Connections => {
+                super::settings_account(app, ui);
                 super::settings_connections(app, ui);
                 if !app.spotify_mode {
                     crate::ui::transfer::settings_section(app, ui);
                 }
+                super::settings_network(app, ui);
             }
             Self::Shortcuts => super::settings_shortcuts(ui),
-            Self::Network => super::settings_network(app, ui),
-            Self::Updates => super::settings_updates(app, ui),
+            Self::About => {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(18.0);
+                    ui.add(
+                        egui::Image::new(egui::include_image!("../../../assets/icon/icon.png"))
+                            .fit_to_exact_size(vec2(72.0, 72.0)),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(
+                        RichText::new("Dawn FM")
+                            .font(theme::bold(26.0))
+                            .color(theme::text()),
+                    );
+                    ui.label(
+                        RichText::new(format!("Version {}", crate::update::current_version()))
+                            .monospace()
+                            .color(theme::text_dim()),
+                    );
+                });
+                super::settings_updates(app, ui);
+            }
         }
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Copy, Default)]
 struct Navigation {
-    visit: u64,
-    category: Category,
-    query: String,
+    tab: Tab,
+    changed_at: Option<f64>,
 }
 
-pub(super) fn show(app: &mut App, ui: &mut Ui) {
-    let id = egui::Id::unique("settings-workspace-navigation");
-    let mut nav: Navigation = ui.data(|data| data.get_temp(id)).unwrap_or_default();
-    if nav.visit != app.page_visit {
-        nav = Navigation {
-            visit: app.page_visit,
-            ..Default::default()
-        };
-    }
+pub(in crate::ui) fn window(app: &mut App, ctx: &egui::Context) {
+    let id = viewport_id();
+    let opening = ctx.input(|input| !input.raw.viewports.contains_key(&id));
+    let builder = ViewportBuilder::default()
+        .with_title(TITLE)
+        .with_inner_size(SIZE)
+        .with_resizable(false)
+        .with_minimize_button(false)
+        .with_maximize_button(false)
+        .with_visible(false)
+        .with_fullsize_content_view(true)
+        .with_titlebar_shown(false)
+        .with_title_shown(false)
+        .with_movable_by_background(true);
+    let focus = std::mem::take(&mut app.settings_window_focus);
+    app.settings_window_open = ctx.show_viewport_immediate(id, builder, |ui, _| {
+        let ctx = ui.ctx().clone();
+        let close = ctx.input(|input| {
+            input.viewport().close_requested()
+                || (input.modifiers.command && input.key_pressed(egui::Key::W))
+        });
+        if close {
+            ctx.request_repaint_of(ViewportId::ROOT);
+            return false;
+        }
+        if opening {
+            prepare_native_window();
+            ctx.data_mut(|data| {
+                data.remove::<Navigation>(egui::Id::unique("preferences-navigation"))
+            });
+        }
+        if opening || focus {
+            ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(ViewportCommand::Focus);
+        }
 
-    let (sidebar, content) = if theme::light() {
-        (
-            Color32::from_rgb(238, 240, 244),
-            Color32::from_rgb(249, 250, 252),
-        )
-    } else {
-        (Color32::from_rgb(26, 29, 35), Color32::from_rgb(32, 35, 42))
+        let previous_mode = theme::set_mode(&ctx, app.light_pages(&ctx));
+        show(app, ui);
+        shell::toast(app, &ctx, ctx.input(|input| input.time));
+        theme::set_mode(&ctx, previous_mode);
+        if !app.actions.is_empty() {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
+        true
+    });
+}
+
+pub(in crate::ui) fn viewport_id() -> ViewportId {
+    ViewportId::from_hash_of("settings-window")
+}
+
+fn prepare_native_window() {
+    let Some(window) = theme::macos_window(TITLE) else {
+        return;
     };
-    let width = (ui.available_width() * 0.25).clamp(138.0, 216.0);
-    let side = egui::Panel::left("settings-sidebar")
-        .exact_size(width)
+    // AppKit sizes windows in macOS points, independently of Dawn FM's UI zoom.
+    let size = objc2_foundation::NSSize::new(SIZE.x as f64, SIZE.y as f64);
+    unsafe {
+        for button in [1_usize, 2] {
+            let control: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
+                objc2::msg_send![&*window, standardWindowButton: button];
+            if let Some(control) = control {
+                let () = objc2::msg_send![&*control, setHidden: true];
+            }
+        }
+        let () = objc2::msg_send![&*window, setContentSize: size];
+        let () = objc2::msg_send![&*window, center];
+    }
+}
+
+fn show(app: &mut App, ui: &mut Ui) {
+    let id = egui::Id::unique("preferences-navigation");
+    let mut nav: Navigation = ui.data(|data| data.get_temp(id)).unwrap_or_default();
+    let now = ui.input(|input| input.time);
+    let (pane, toolbar) = if theme::light() {
+        (Color32::WHITE, Color32::from_gray(248))
+    } else {
+        (Color32::from_gray(21), Color32::from_gray(28))
+    };
+
+    let header = egui::Panel::top("preferences-toolbar")
         .resizable(false)
-        .show_separator_line(true)
-        .frame(Frame::new().fill(sidebar).inner_margin(Margin {
-            left: 12,
-            right: 12,
-            top: 48,
-            bottom: 12,
+        .show_separator_line(false)
+        .frame(Frame::new().fill(toolbar).inner_margin(Margin {
+            top: 12,
+            bottom: 10,
+            ..Margin::ZERO
         }))
         .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            egui::Frame::new()
-                .fill(theme::glass(0.07))
-                .corner_radius(8)
-                .inner_margin(Margin::symmetric(8, 3))
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(icon::SEARCH)
-                                .font(theme::icon_font(14.0))
-                                .color(theme::text_dim()),
-                        );
-                        let search = TextEdit::singleline(&mut nav.query)
-                            .frame(Frame::NONE)
-                            .hint_text("Search settings")
-                            .desired_width(ui.available_width());
-                        ui.add(search);
-                    });
-                });
-            ui.add_space(16.0);
-
-            let query = nav.query.trim().to_ascii_lowercase();
-            let visible: Vec<_> = Category::ALL
-                .into_iter()
-                .filter(|category| category.matches(&query))
-                .collect();
-            if !visible.contains(&nav.category)
-                && let Some(first) = visible.first()
-            {
-                nav.category = *first;
-            }
-            ScrollArea::vertical()
-                .id_salt("settings-categories")
-                .auto_shrink(false)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(
-                            egui::Image::new(egui::include_image!("../../../assets/icon/icon.png"))
-                                .fit_to_exact_size(vec2(32.0, 32.0)),
-                        );
-                        ui.vertical(|ui| {
-                            ui.label(
-                                RichText::new("Dawn FM")
-                                    .font(theme::bold(15.0))
-                                    .color(theme::text()),
-                            );
-                            ui.label(
-                                RichText::new(format!("v{}", crate::update::current_version()))
-                                    .font(theme::regular(11.0))
-                                    .color(theme::text_dim()),
-                            );
-                        });
-                    });
-                    ui.add_space(14.0);
-                    ui.spacing_mut().item_spacing.y = 3.0;
-                    for category in visible.iter().copied() {
-                        if category_button(ui, category, nav.category == category).clicked() {
-                            nav.category = category;
-                        }
-                    }
-                    if visible.is_empty() {
-                        ui.label(
-                            RichText::new("No matching sections")
-                                .font(theme::regular(12.0))
-                                .color(theme::text_dim()),
-                        );
-                    }
-                });
-            !visible.is_empty()
-        });
-    app.scroll_panes.push(side.response.rect);
-
-    let good_match = side.inner;
-    let pane = egui::CentralPanel::default()
-        .frame(
-            Frame::new()
-                .fill(content)
-                .inner_margin(Margin::symmetric(18, 0)),
-        )
-        .show(ui, |ui| {
-            ui.add_space(10.0);
+            let width = ui.available_width();
+            let gap = 12.0;
+            let count = Tab::ALL.len() as f32;
+            let tab_width = ((width - (count - 1.0) * gap - 140.0) / count).clamp(56.0, 72.0);
+            let total = tab_width * count + gap * (count - 1.0);
             ui.horizontal(|ui| {
-                let back =
-                    widgets::icon_button(ui, icon::CHEVRON_LEFT, 18.0, "Back to player", false);
-                if back.clicked() {
-                    if app.back.is_empty() {
-                        app.go(Page::Home);
-                    } else {
-                        app.nav_back();
+                ui.spacing_mut().item_spacing.x = gap;
+                ui.add_space(((width - total) * 0.5 - gap).max(0.0));
+                for tab in Tab::ALL {
+                    if tab_button(ui, tab, tab_width, tab == nav.tab).clicked() && tab != nav.tab {
+                        nav.tab = tab;
+                        nav.changed_at = Some(now);
                     }
                 }
-                ui.heading(
-                    RichText::new("Settings")
-                        .font(theme::bold(19.0))
-                        .color(theme::text()),
-                );
-                ui.label(
-                    RichText::new("/")
-                        .font(theme::regular(15.0))
-                        .color(theme::text_faint()),
-                );
-                ui.label(
-                    RichText::new(if good_match {
-                        nav.category.details().0
-                    } else {
-                        "Search"
-                    })
-                    .font(theme::semibold(15.0))
-                    .color(theme::text_dim()),
-                );
             });
-            ui.add_space(8.0);
-            ui.separator();
+        });
+    let header_rect = header.response.rect;
+    ui.painter().hline(
+        header_rect.x_range(),
+        header_rect.bottom(),
+        egui::Stroke::new(1.0, theme::glass(0.12)),
+    );
+
+    let opacity = nav.changed_at.map_or(1.0, |changed| {
+        let t = ((now - changed) as f32 / TAB_ANIMATION).clamp(0.0, 1.0);
+        0.65 + 0.35 * theme::ease_out(t)
+    });
+    if opacity < 1.0 {
+        ui.ctx().request_repaint();
+    }
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(pane))
+        .show(ui, |ui| {
             ScrollArea::vertical()
-                .id_salt(("settings-body", nav.visit, nav.category))
+                .id_salt(("preferences-pane", nav.tab))
                 .auto_shrink(false)
                 .show(ui, |ui| {
-                    if good_match {
-                        nav.category.show(app, ui);
-                    } else {
-                        ui.add_space(22.0);
-                        ui.label(
-                            RichText::new("No settings match your search.")
-                                .font(theme::regular(14.0))
-                                .color(theme::text_dim()),
-                        );
-                    }
-                    ui.add_space(24.0);
-                })
-                .inner_rect
+                    ui.set_opacity(opacity);
+                    Frame::new()
+                        .inner_margin(Margin::symmetric(24, 16))
+                        .show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            nav.tab.show(app, ui);
+                        });
+                });
         });
-    app.scroll_panes.push(pane.inner);
     ui.data_mut(|data| data.insert_temp(id, nav));
 }
 
-fn category_button(ui: &mut Ui, category: Category, selected: bool) -> egui::Response {
-    let (label, glyph, _) = category.details();
-    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), egui::Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, label));
-    if selected || resp.hovered() || resp.has_focus() {
+fn tab_button(ui: &mut Ui, tab: Tab, width: f32, selected: bool) -> egui::Response {
+    let (label, glyph) = tab.details();
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 62.0), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, selected, label));
+    let selection = theme::anim_bool(
+        ui.ctx(),
+        response.id.with("selected"),
+        selected,
+        TAB_ANIMATION,
+    );
+    let hover = theme::anim_bool(
+        ui.ctx(),
+        response.id.with("hover"),
+        response.hovered() || response.has_focus(),
+        TAB_ANIMATION,
+    );
+    ui.painter().rect(
+        rect,
+        12.0,
+        theme::glass(0.04 * hover + 0.08 * selection),
+        egui::Stroke::new(1.0, theme::glass(0.12 * selection)),
+        egui::StrokeKind::Inside,
+    );
+    let (normal, active) = if theme::light() {
+        (Color32::from_gray(90), Color32::from_gray(22))
+    } else {
+        (Color32::from_gray(174), Color32::from_gray(244))
+    };
+    let foreground = theme::lerp_color(normal, active, selection);
+    let center = pos2(rect.center().x, rect.top() + 21.0);
+    if let Some(glyph) = glyph {
+        widgets::icon_at(ui, center, glyph, 20.0, foreground);
+    } else {
+        let stroke = egui::Stroke::new(1.6, foreground);
+        ui.painter().circle_stroke(center, 8.5, stroke);
         ui.painter()
-            .rect_filled(r, 8.0, theme::glass(if selected { 0.14 } else { 0.08 }));
+            .circle_filled(center - vec2(0.0, 3.3), 1.0, foreground);
+        ui.painter()
+            .vline(center.x, center.y..=center.y + 4.0, stroke);
     }
-    let icon_center = egui::pos2(r.left() + 16.0, r.center().y);
-    widgets::icon_at(ui, icon_center, glyph, 15.0, theme::text_dim());
     ui.painter().text(
-        egui::pos2(r.left() + 31.0, r.center().y),
-        egui::Align2::LEFT_CENTER,
+        pos2(rect.center().x, rect.top() + 45.0),
+        egui::Align2::CENTER_CENTER,
         label,
         if selected {
-            theme::semibold(13.0)
+            theme::semibold(11.5)
         } else {
-            theme::regular(13.0)
+            theme::regular(11.5)
         },
-        theme::text(),
+        foreground,
     );
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+    response.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

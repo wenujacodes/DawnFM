@@ -1414,6 +1414,8 @@ pub fn settings_section(app: &mut App, ui: &mut Ui) {
     });
     if open {
         app.actions.push(Action::Go(Page::Transfer));
+        #[cfg(target_os = "macos")]
+        app.show_window(ui.ctx());
     }
 }
 

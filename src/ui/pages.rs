@@ -15,7 +15,7 @@ use crate::model::{Card, ShelfKind, Target, Track};
 use crate::theme::{self, icon};
 
 #[cfg(target_os = "macos")]
-mod settings_workspace;
+pub(super) mod settings_workspace;
 
 const CARD: f32 = 180.0;
 
@@ -80,7 +80,10 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
             Page::Artist(id) => artist(app, ui, id, now),
             Page::Library(tab) => library(app, ui, *tab, now),
             Page::Downloads => downloads(app, ui, now),
+            #[cfg(not(target_os = "macos"))]
             Page::Settings => settings(app, ui),
+            #[cfg(target_os = "macos")]
+            Page::Settings => unreachable!("Settings opens in its own window"),
             Page::Transfer => super::transfer::page(app, ui, now),
             Page::Jam => super::jam::page(app, ui),
         }
@@ -2905,11 +2908,6 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
 
 // ------------------------------------------------------------------ settings
 
-#[cfg(target_os = "macos")]
-pub(super) fn settings(app: &mut App, ui: &mut Ui) {
-    settings_workspace::show(app, ui);
-}
-
 #[cfg(not(target_os = "macos"))]
 pub(super) fn settings(app: &mut App, ui: &mut Ui) {
     // One centred column; every section shares its width.
@@ -3250,7 +3248,7 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         });
         if !app.automix {
             divider(ui);
-            setting_row(ui, "Crossfade songs", Some("Blend the end of each song into the start of the next."), |ui| {
+            setting_row(ui, "Crossfade songs", inline_settings_description("Blend the end of each song into the start of the next."), |ui| {
                 if toggle(ui, &mut app.crossfade, "Crossfade songs").changed() {
                     app.set_crossfade();
                 }
@@ -3381,7 +3379,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Appearance", None);
     preference_card(ui, |ui| {
         #[cfg(target_os = "macos")]
-        setting_row(ui, "Mode", Some("Choose the app’s appearance. System follows your device."), |ui| {
+        setting_row(ui, "Mode", None, |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             for mode in theme::Appearance::ALL.into_iter().rev() {
                 if appearance_choice(ui, mode, mode == app.appearance).clicked() {
@@ -3415,7 +3413,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         divider(ui);
         // The built-in look's colour: its accent, and the tint of every page.
         if app.look().id == crate::preset::DEFAULT_ID {
-            setting_row(ui, "Colour", Some("Follow your system accent colour, or pick one of your own."), |ui| {
+            setting_row(ui, "Colour", inline_settings_description("Follow your system accent colour, or pick one of your own."), |ui| {
                 use crate::preset::COLOURS;
                 const SIDE: f32 = 20.0;
                 const GAP: f32 = 5.0;
@@ -3449,7 +3447,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             divider(ui);
         }
 
-        setting_row(ui, "Size", Some("Change the size of the interface. Select the percentage to return to 100%."), |ui| {
+        setting_row(ui, "Size", inline_settings_description("Change the size of the interface. Select the percentage to return to 100%."), |ui| {
             // Right to left: larger, the size (a click resets it), smaller.
             let ctx = ui.ctx().clone();
             let z = ctx.zoom_factor();
@@ -3485,7 +3483,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Home gradient", Some("Show a soft ambient artwork gradient behind the Home page."), |ui| {
+        setting_row(ui, "Home gradient", inline_settings_description("Show a soft ambient artwork gradient behind the Home page."), |ui| {
             toggle(ui, &mut app.home_gradient, "Home gradient");
         });
     });
@@ -3551,7 +3549,7 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
         if app.wgpu_renderer != (crate::renderer::active() == crate::renderer::Renderer::Wgpu) {
             divider(ui);
             let mut restart = false;
-            setting_row(ui, "Restart to apply", Some("The app draws with the new renderer from the next start."), |ui| {
+            setting_row(ui, "Restart to apply", inline_settings_description("The app draws with the new renderer from the next start."), |ui| {
                 restart = pill(ui, "Restart now", None, true).clicked();
             });
             if restart {
@@ -3856,6 +3854,20 @@ fn option_row(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
 
 /// Small heading above a settings card, with an optional value on the right.
 pub(super) fn section_label(ui: &mut Ui, title: &str, value: Option<&str>) {
+    #[cfg(target_os = "macos")]
+    if ui.ctx().viewport_id() == settings_workspace::viewport_id() {
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(title.to_uppercase()).font(theme::bold(10.0)).color(theme::text_dim()));
+            if let Some(value) = value {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(RichText::new(value).font(theme::semibold(11.0)).color(theme::text_dim()));
+                });
+            }
+        });
+        ui.add_space(6.0);
+        return;
+    }
     ui.add_space(30.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::hover());
     ui.painter().text(pos2(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, title, theme::bold(20.0), theme::text());
@@ -3935,9 +3947,9 @@ fn section_fold(ui: &mut Ui, title: &str) -> bool {
 pub(super) fn preference_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::glass(0.035))
-        .stroke(egui::Stroke::new(1.0, theme::glass(0.13)))
-        .corner_radius(8)
-        .inner_margin(egui::Margin::symmetric(12, 4))
+        .stroke(egui::Stroke::new(1.0, theme::glass(0.08)))
+        .corner_radius(10)
+        .inner_margin(egui::Margin::symmetric(14, 4))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             body(ui);
@@ -3956,6 +3968,11 @@ pub fn settings_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
             ui.set_width(ui.available_width());
             body(ui);
         });
+}
+
+/// Keep the existing row descriptions on the in-app Settings page.
+fn inline_settings_description(description: &str) -> Option<&str> {
+    (!cfg!(target_os = "macos")).then_some(description)
 }
 
 /// A settings row: title and description on the left, the control on the right.

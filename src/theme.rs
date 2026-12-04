@@ -314,76 +314,63 @@ pub mod macos_vibrancy {
     pub const NS_WINDOW_BELOW: isize = -1;
 }
 
-/// On macOS, attaches an AppKit `NSVisualEffectView` using semantic material
-/// `NSVisualEffectMaterialUnderWindowBackground` and blending mode `BehindWindow` via `objc2`.
-/// The effect view is positioned behind the content view and resizes with the window.
+/// Look up one of Dawn FM's windows on the AppKit main thread.
+#[cfg(target_os = "macos")]
+pub(crate) fn macos_window(title: &str) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::{MainThreadMarker, msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::NSString;
+
+    let _main_thread = MainThreadMarker::new()?;
+    let title = NSString::from_str(title);
+    unsafe {
+        let app: Option<Retained<AnyObject>> = msg_send![objc2::class!(NSApplication), sharedApplication];
+        let windows: Option<Retained<AnyObject>> = msg_send![&*app?, windows];
+        let windows = windows?;
+        let count: usize = msg_send![&*windows, count];
+        (0..count).find_map(|index| {
+            let window: Option<Retained<AnyObject>> = msg_send![&*windows, objectAtIndex: index];
+            let window = window?;
+            let window_title: Retained<NSString> = msg_send![&*window, title];
+            window_title.isEqualToString(&title).then_some(window)
+        })
+    }
+}
+
+/// Place AppKit's window-background material behind the renderer.
 #[cfg(target_os = "macos")]
 pub fn apply_native_vibrancy() {
-    use objc2::msg_send;
-    use objc2::rc::Retained;
-    use objc2::runtime::AnyObject;
+    if let Some(window) = macos_window("Dawn FM") {
+        apply_window_vibrancy(&window);
+    }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn apply_window_vibrancy(window: &objc2::runtime::AnyObject) {
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject};
     use objc2_foundation::NSRect;
     use macos_vibrancy::*;
 
     unsafe {
-        let app: Option<Retained<AnyObject>> = msg_send![objc2::class!(NSApplication), sharedApplication];
-        let Some(app) = app else {
-            log::warn!("vibrancy: NSApplication sharedApplication returned nil");
-            return;
-        };
-
-        let windows: Option<Retained<AnyObject>> = msg_send![&*app, windows];
-        let Some(windows) = windows else {
-            log::warn!("vibrancy: NSApplication windows returned nil");
-            return;
-        };
-
-        let count: usize = msg_send![&*windows, count];
-        if count == 0 {
-            log::warn!("vibrancy: no NSWindow instances found");
-            return;
-        }
-
-        let window: Option<Retained<AnyObject>> = msg_send![&*windows, objectAtIndex: 0usize];
-        let Some(window) = window else {
-            log::warn!("vibrancy: primary NSWindow is nil");
-            return;
-        };
-
-        let content_view: Option<Retained<AnyObject>> = msg_send![&*window, contentView];
-        let Some(content_view) = content_view else {
-            log::warn!("vibrancy: window contentView is nil");
-            return;
-        };
-
-        // Ensure native window shadow is active
-        let () = msg_send![&*window, setHasShadow: true];
+        let content_view: Option<Retained<AnyObject>> = msg_send![window, contentView];
+        let Some(content_view) = content_view else { return };
+        let () = msg_send![window, setHasShadow: true];
 
         let bounds: NSRect = msg_send![&*content_view, bounds];
-        let effect_alloc: *mut AnyObject = msg_send![objc2::class!(NSVisualEffectView), alloc];
-        if effect_alloc.is_null() {
-            log::warn!("vibrancy: failed to allocate NSVisualEffectView");
-            return;
-        }
-        let effect_view: *mut AnyObject = msg_send![effect_alloc, initWithFrame: bounds];
-        if effect_view.is_null() {
-            log::warn!("vibrancy: failed to initialize NSVisualEffectView");
-            return;
-        }
-
-        let () = msg_send![effect_view, setMaterial: NS_VISUAL_EFFECT_MATERIAL_UNDER_WINDOW_BACKGROUND];
-        let () = msg_send![effect_view, setBlendingMode: NS_VISUAL_EFFECT_BLENDING_MODE_BEHIND_WINDOW];
-        let () = msg_send![effect_view, setState: NS_VISUAL_EFFECT_STATE_FOLLOWS_WINDOW_ACTIVE_STATE];
-        let () = msg_send![effect_view, setAutoresizingMask: NS_VIEW_AUTORESIZING_MASK];
+        let effect_view: objc2::rc::Allocated<AnyObject> =
+            msg_send![objc2::class!(NSVisualEffectView), alloc];
+        let effect_view: Option<Retained<AnyObject>> = msg_send![effect_view, initWithFrame: bounds];
+        let Some(effect_view) = effect_view else { return };
+        let () = msg_send![&*effect_view, setMaterial: NS_VISUAL_EFFECT_MATERIAL_UNDER_WINDOW_BACKGROUND];
+        let () = msg_send![&*effect_view, setBlendingMode: NS_VISUAL_EFFECT_BLENDING_MODE_BEHIND_WINDOW];
+        let () = msg_send![&*effect_view, setState: NS_VISUAL_EFFECT_STATE_FOLLOWS_WINDOW_ACTIVE_STATE];
+        let () = msg_send![&*effect_view, setAutoresizingMask: NS_VIEW_AUTORESIZING_MASK];
 
         let superview: Option<Retained<AnyObject>> = msg_send![&*content_view, superview];
         if let Some(superview) = superview {
-            let () = msg_send![&*superview, addSubview: effect_view, positioned: NS_WINDOW_BELOW, relativeTo: &*content_view];
-            log::info!("vibrancy: attached NSVisualEffectView behind contentView in superview");
+            let () = msg_send![&*superview, addSubview: &*effect_view, positioned: NS_WINDOW_BELOW, relativeTo: &*content_view];
         } else {
             let nil: *const AnyObject = std::ptr::null();
-            let () = msg_send![&*content_view, addSubview: effect_view, positioned: NS_WINDOW_BELOW, relativeTo: nil];
-            log::info!("vibrancy: attached NSVisualEffectView as backmost subview of contentView");
+            let () = msg_send![&*content_view, addSubview: &*effect_view, positioned: NS_WINDOW_BELOW, relativeTo: nil];
         }
     }
 }
@@ -403,17 +390,8 @@ pub fn align_macos_traffic_lights() {
     const EXTRA_TOP: f64 = 7.0;
     const NS_FULLSCREEN_MASK: usize = 1 << 14;
 
+    let Some(window) = macos_window("Dawn FM") else { return };
     unsafe {
-        let app: Option<Retained<AnyObject>> = msg_send![objc2::class!(NSApplication), sharedApplication];
-        let Some(app) = app else { return };
-        let windows: Option<Retained<AnyObject>> = msg_send![&*app, windows];
-        let Some(windows) = windows else { return };
-        let count: usize = msg_send![&*windows, count];
-        if count == 0 {
-            return;
-        }
-        let window: Option<Retained<AnyObject>> = msg_send![&*windows, objectAtIndex: 0usize];
-        let Some(window) = window else { return };
         let mask: usize = msg_send![&*window, styleMask];
         if (mask & NS_FULLSCREEN_MASK) != 0 {
             return;
