@@ -294,7 +294,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
             rui.set_clip_rect(content.intersect(ui.clip_rect()));
             rui.multiply_opacity(panel_vis * vis);
             match tab {
-                NpTab::Lyrics => lyrics_panel(app, &mut rui, r, now, centered, app.bg_is_light()),
+                NpTab::Lyrics => lyrics_panel(app, &mut rui, r, now, centered, app.bg_is_light(), false),
                 _ => super::shell::queue_list(app, &mut rui, "np"),
             }
         }
@@ -994,7 +994,7 @@ pub(super) fn lyrics_drawer(app: &mut App, ui: &mut Ui, now: f64) {
     ui.set_clip_rect(rect);
     let bg_light = theme::light();
     if !lyrics_wait(app, ui, rect, now) {
-        lyrics_panel(app, ui, rect, now, false, bg_light);
+        lyrics_panel(app, ui, rect, now, false, bg_light, true);
     }
 }
 
@@ -1023,7 +1023,7 @@ fn lyrics_wait(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) -> bool {
     true
 }
 
-fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool, bg_light: bool) {
+fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool, bg_light: bool, show_empty_notice: bool) {
     let Some(shown) = app.shown().cloned() else { return };
     if !app.lyrics.as_ref().is_some_and(|(id, _)| *id == shown.id) {
         let key = egui::Id::unique("lyrics-panel-wait");
@@ -1052,6 +1052,12 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
         } else {
             synced(app, ui, panel, &id, lyrics, now, centered, bg_light);
         }
+    } else if show_empty_notice {
+        ui.add_space(rect.height() * 0.4);
+        let msg_col = if bg_light { Color32::from_black_alpha(160) } else { Color32::from_white_alpha(160) };
+        ui.vertical_centered(|ui| {
+            ui.label(egui::RichText::new(t!("no_lyrics_found")).font(theme::semibold(20.0)).color(msg_col));
+        });
     }
     app.lyrics = Some((id, set));
 }
