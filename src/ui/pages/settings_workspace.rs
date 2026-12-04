@@ -4,7 +4,7 @@ use std::cell::RefCell;
 use std::rc::{Rc, Weak};
 
 use egui::{
-    Color32, Frame, Margin, RichText, ScrollArea, Ui, ViewportBuilder, ViewportCommand, ViewportId,
+    Color32, Frame, Margin, RichText, ScrollArea, Ui, ViewportBuilder, ViewportCommand, ViewportId, WindowLevel,
     pos2, vec2,
 };
 
@@ -156,7 +156,8 @@ impl eframe::App for Host {
 pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
     crate::images::pin_textures(true);
     let id = viewport_id();
-    let builder = ViewportBuilder::default()
+    let fullscreen = app.fullscreen || ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
+    let mut builder = ViewportBuilder::default()
         .with_title(TITLE)
         .with_inner_size(SIZE / ctx.zoom_factor())
         .with_resizable(false)
@@ -166,6 +167,9 @@ pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
         .with_titlebar_shown(false)
         .with_title_shown(false)
         .with_movable_by_background(true);
+    if fullscreen {
+        builder = builder.with_window_level(WindowLevel::AlwaysOnTop);
+    }
 
     ctx.show_viewport_deferred(id, builder, |ui, class| {
         if class == egui::ViewportClass::Deferred
@@ -239,6 +243,9 @@ fn prepare_native_window() {
         }
         let () = objc2::msg_send![&*window, setContentSize: size];
         let () = objc2::msg_send![&*window, center];
+        // Keep Settings in the active macOS fullscreen Space as an auxiliary
+        // window. This does not change its level during normal windowed use.
+        let () = objc2::msg_send![&*window, setCollectionBehavior: 1_usize << 8];
     }
 }
 
