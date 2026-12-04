@@ -12,7 +12,7 @@
   "settings": "設定",
   "search": "検索",
   "sign_in": "ログイン",
-  "sign_in_to_see_playlists": "プレイリストを表示するにはログインしてください",
+  "sign_in_to_see_playlists": "プレイリストを見るには、設定で YouTube Music または Spotify にログインしてください",
   "could_not_load_playlists": "プレイリストを読み込めませんでした",
   "try_again": "再試行",
   "hide_from_sidebar": "サイドバーから非表示",

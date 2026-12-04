@@ -440,18 +440,10 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let pl_h = (ui.available_height() - bottom_h).max(0.0);
         ui.allocate_ui(vec2(ui.available_width(), pl_h), |ui| {
             if !app.active_logged_in() {
-                if app.spotify_mode {
-                    ui.label(egui::RichText::new("Sign in to Spotify to see your playlists.").color(theme::text_dim()));
-                    ui.add_space(8.0);
-                    if widgets::pill(ui, "Open Settings", None, false).clicked() {
-                        go_to = Some(Page::Settings);
-                    }
-                } else {
-                    ui.label(egui::RichText::new(t!("sign_in_to_see_playlists")).color(theme::text_dim()));
-                    ui.add_space(8.0);
-                    if widgets::pill(ui, &t!("sign_in"), None, false).clicked() {
-                        app.start_sign_in(ui.ctx());
-                    }
+                ui.label(egui::RichText::new(t!("sign_in_to_see_playlists")).color(theme::text_dim()));
+                ui.add_space(8.0);
+                if widgets::pill(ui, &t!("settings"), None, false).clicked() {
+                    go_to = Some(Page::Settings);
                 }
                 return;
             }
