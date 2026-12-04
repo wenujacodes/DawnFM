@@ -202,6 +202,15 @@ impl App {
                     }
                 }
             }
+            Action::DownloadAlbum(id) => {
+                if let Some(tracks) = self.opened(&id).map(|opened| opened.c.tracks.clone()).filter(|tracks| !tracks.is_empty()) {
+                    self.actions.push(Action::DownloadMany(tracks));
+                } else {
+                    self.pending_album_download = Some(id.clone());
+                    self.toast("Loading album for download…");
+                    self.load_list(&id, true, false);
+                }
+            }
             Action::AddToPlaylist(tracks) => {
                 let Some(first) = tracks.first() else { return };
                 let spotify = crate::spotify::is_spotify_id(&first.id);
@@ -384,7 +393,7 @@ impl App {
         let editing = ctx.text_edit_focused();
         let i = ctx.input(|i| {
             // Plain keys only: ⌘L and ⌘F are their own shortcuts, ⌘Q quits.
-            let k = |key| !typing && !i.modifiers.command && i.key_pressed(key);
+            let k = |key| !typing && i.modifiers == egui::Modifiers::NONE && i.key_pressed(key);
             // ⌘ on macOS (`command` is Ctrl elsewhere).
             let cmd = |key| !editing && i.modifiers.command && i.key_pressed(key);
             (

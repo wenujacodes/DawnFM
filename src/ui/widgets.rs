@@ -914,7 +914,7 @@ fn cover_xfade(ui: &Ui, site: egui::Id, rect: Rect, radius: f32, url: &str, uv: 
 }
 
 /// Album/playlist/artist/song card with hover zoom, scrim and a play button.
-pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, acts: &mut Vec<Action>) {
+pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pinned: Option<bool>, acts: &mut Vec<Action>) {
     let height = width + 58.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     if !ui.is_rect_visible(rect) {
@@ -987,7 +987,7 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, acts: &mut Vec<Actio
         }
     }
     // Right-click anywhere on the tile opens its menu.
-    context_menu(&resp, |ui| card_menu_contents(ui, c, liked, acts));
+    context_menu(&resp, |ui| card_menu_contents(ui, c, liked, pinned, acts));
 
     if play_hit {
         match &c.target {
@@ -1012,7 +1012,7 @@ pub fn card_subtitle(s: &str) -> String {
     parts.join(" • ")
 }
 
-fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, acts: &mut Vec<Action>) {
+fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pinned: Option<bool>, acts: &mut Vec<Action>) {
     match &c.target {
         Target::Song(t) => song_menu(ui, t, liked, None, None, acts),
         t => {
@@ -1026,6 +1026,24 @@ fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, acts: &mut Vec<Action>
             }
             if menu_action(ui, None, "Open") {
                 acts.push(Action::Open(t.clone()));
+            }
+            if let Some(pinned) = pinned
+                && matches!(t, Target::Album(_) | Target::Playlist(_))
+            {
+                menu_separator(ui);
+                if menu_action(ui, None, match (t, pinned) {
+                    (Target::Album(_), true) => "Unpin album",
+                    (Target::Album(_), false) => "Pin album",
+                    (_, true) => "Unpin playlist",
+                    (_, false) => "Pin playlist",
+                }) {
+                    acts.push(Action::TogglePin(c.clone()));
+                }
+            }
+            if let Target::Album(id) = t {
+                if menu_action(ui, Some(icon::DOWNLOAD), "Download album") {
+                    acts.push(Action::DownloadAlbum(id.clone()));
+                }
             }
             menu_separator(ui);
             if menu_action(ui, None, "Copy link") {

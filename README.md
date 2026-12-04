@@ -47,7 +47,7 @@ Most desktop music players force a compromise. Official apps feel like slow, clu
 ### Sound That Stock Clients Can't Give You
 - **Lossless Hi-Res & Dolby Atmos**: Connect a compatible Hi-Res audio addon for `LOSSLESS` playback (with seamless YouTube fallback), and decode DASH Dolby Atmos tracks natively on both macOS and Windows.
 - **DJ Automix & Smart Crossfade**: Dawn FM reads track tempo (BPM) and musical key to blend songs together with beat-aware Automix transitions, repeat/flanger transition effects, loudness normalization, and smooth logarithmic volume control.
-- **Skip the Filler Automatically**: Built-in **SponsorBlock** jumps straight past non-music intros, skits, and sponsor breaks in music videos while leaving studio tracks untouched.
+- **Audio Only**: Music-video uploads play through their matching song recording when available. Video-only uploads are skipped.
 - **Keep Songs Offline**: Download tracks as tagged `.m4a` audio with artwork so your music keeps playing without an internet connection.
 
 ### Lyrics & Visuals That React to Every Song

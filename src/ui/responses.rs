@@ -397,12 +397,6 @@ impl App {
                     self.lyrics = Some((video_id, lyrics));
                 }
             }
-            Resp::Segments { video_id, segments } => {
-                if self.playing_id() == Some(video_id.as_str()) {
-                    log::info!("sponsorblock: {} segment(s) for {video_id}", segments.len());
-                    self.segments = Some((video_id, segments));
-                }
-            }
             Resp::LyricsExtras { video_id, source, target, extras } => {
                 if self.shown().is_some_and(|t| t.id == video_id) {
                     self.lyrics_extras = Some((video_id, source, target, extras));
@@ -582,10 +576,6 @@ impl App {
                     if self.mix_hold().is_none() {
                         self.show_in_media(&shown);
                         self.refresh_lyrics(shown);
-                    }
-                    // A jam began while it was being looked up: everyone plays the host's upload.
-                    if self.jam.active() {
-                        self.play_listed_upload();
                     }
                 }
             }

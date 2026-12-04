@@ -855,7 +855,7 @@ fn card_row(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &mut Vec<A
     h_scroll(ui, id, nudge, cards.len(), tile, 20.0, |ui| {
         ui.spacing_mut().item_spacing.x = 20.0;
         for c in cards {
-            card(ui, c, tile, false, acts);
+            card(ui, c, tile, false, None, acts);
         }
     });
 }
@@ -1168,13 +1168,15 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 let tile = if i == 0 { (feed_tile(ui, true) * 1.12).min(240.0) } else { feed_tile(ui, true) };
                 let acts = &mut app.actions;
                 let liked = &app.liked;
+                let pinned = &app.pinned;
                 h_scroll(ui, &id, nudge, cards.len(), tile, 20.0, |ui| {
                     ui.spacing_mut().item_spacing.x = 20.0;
                     for c in &cards {
                         let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
+                        let is_pinned = pinned.iter().any(|saved| saved.target == c.target);
                         // Home shows no play or view counts.
                         let c = Card { subtitle: without_counts(&c.subtitle), ..(*c).clone() };
-                        card(ui, &c, tile, is_liked, acts);
+                        card(ui, &c, tile, is_liked, Some(is_pinned), acts);
                     }
                 });
             }
@@ -2750,7 +2752,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(20.0, 22.0);
             for c in cards {
-                card(ui, c, CARD, false, acts);
+                card(ui, c, CARD, false, None, acts);
             }
         });
     };
@@ -3225,16 +3227,6 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         divider(ui);
         setting_row(ui, "Output device", Some("Where the music plays. If your chosen device disconnects, playback uses the system default until it returns."), |ui| {
             output_device_picker(app, ui);
-        });
-        divider(ui);
-        setting_row(ui, "Play songs, not music videos", Some("An official music video plays as its song, the album recording, when YouTube Music has one: no intros, skits or video-only edits. Lists still show what they hold."), |ui| {
-            toggle(ui, &mut app.play_songs, "Play songs, not music videos");
-        });
-        divider(ui);
-        setting_row(ui, "Skip non-music parts", Some("Jump over talking, skits and sponsor breaks in music videos, as marked by the SponsorBlock community. Album songs don't have any."), |ui| {
-            if toggle(ui, &mut app.sponsorblock, "Skip non-music parts").changed() {
-                app.request_segments();
-            }
         });
         divider(ui);
         setting_row(ui, "Automix", Some("Slide from one song into the next the way a DJ would: both hold their level for a moment, then swap in one smooth move, instead of a straight fade. The mix picks its own length, in phrases of 8 or 16 bars (16 on long songs), following the beat it hears."), |ui| {

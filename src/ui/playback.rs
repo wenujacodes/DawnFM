@@ -1,5 +1,5 @@
 //! Playing the queue: starting songs, Next and Back, pausing and seeking, picking up
-//! after a dropped download, SponsorBlock, the art and lyrics that follow a song, and
+//! after a dropped download, the art and lyrics that follow a song, and
 //! the session kept across launches and devices.
 
 use std::sync::atomic::Ordering;
@@ -11,7 +11,7 @@ use crate::lyrics::Lyrics;
 use crate::model::Track;
 
 use super::queue::QueueFill;
-use super::{App, MixFrom, PlayingAs, Repeat, Session, jam, lyric_prefs};
+use super::{App, MixFrom, PlayingAs, Session, jam, lyric_prefs};
 
 /// Where in the blend the two songs trade places: the outgoing one holds its level for
 /// the first 30% (see `audio::mix_handoff`) and the curves are mirrors, so the next song
@@ -81,7 +81,7 @@ impl App {
     }
 
     /// What actually plays: the current track, or the song version standing in for it.
-    /// Lyrics, SponsorBlock, Last.fm, Discord, media controls and Now playing's actions go
+    /// Lyrics, Last.fm, Discord, media controls and Now playing's actions go
     /// by this (timing, length and title are the upload's own); lists and the queue keep
     /// the track as listed.
     pub(super) fn playing_track(&self) -> Option<&Track> {
@@ -144,25 +144,9 @@ impl App {
         }
     }
 
-    /// Play the current music video as itself again, from where its song is now: a jam
-    /// plays everyone the host's exact upload.
-    pub(super) fn play_listed_upload(&mut self) {
-        if self.playing_as().is_none() {
-            return;
-        }
-        let at = self.audio.status.position();
-        self.playing_as = None;
-        if self.playing() || self.buffering {
-            self.play_current_at(at, false);
-        } else {
-            self.resume_at = Some(at);
-        }
-    }
-
-    /// `t`, when it's a music video to play as its song version. Not in a jam: everyone
-    /// there plays the host's exact upload at the host's position.
+    /// A music video is only playable as its matching song version.
     pub(super) fn song_of(&self, t: &Track) -> Option<Track> {
-        (self.play_songs && t.music_video && !self.jam.active()).then(|| t.clone())
+        t.music_video.then(|| t.clone())
     }
 
     pub fn playing(&self) -> bool {
@@ -314,8 +298,8 @@ impl App {
         if !mixing {
             self.mix_from = None;
         }
-        // Picking up mid-song (a resume, a download that broke off): the position is the
-        // song version's when one was playing, so that goes on; a music video stays one.
+        // Picking up mid-song (a resume, a download that broke off): keep the matching
+        // song version and its position.
         let carried = if at.is_zero() || self.jam.active() { None } else { self.playing_as().cloned() };
         self.queue.started();
         self.resume_at = None;
@@ -330,8 +314,8 @@ impl App {
         self.audio.send(if self.handoff && at.is_zero() { AudioCmd::Handoff } else { AudioCmd::Stop });
         self.buffering = true;
         self.seek_drag = None;
-        // A carried song version goes with its music video, which plays if the song won't.
-        let song_of = if carried.is_none() && at.is_zero() { self.song_of(&track) } else { None };
+        // A carried song version goes with its listed music-video track.
+        let song_of = if carried.is_none() { self.song_of(&track) } else { None };
         self.playing_as = carried.clone().map(|song| PlayingAs { generation: self.generation, listed: track.id.clone(), song });
         self.backend.request(Req::Play {
             video_id: track.id.clone(),
@@ -372,15 +356,13 @@ impl App {
         }
     }
 
-    /// Lyrics and SponsorBlock segments for `playing`, which timing is its own.
+    /// Lyrics for `playing`.
     pub(super) fn refresh_lyrics(&mut self, playing: Track) {
         self.lyrics = None;
         self.lyrics_extras = None;
         self.extras_asked = None;
         self.lyric_view.reset();
         self.backend.request(Req::Lyrics(Box::new(playing)));
-        self.segments = None;
-        self.request_segments();
     }
 
     /// Keep the queue topped up so autoplay never stalls at the end; a playlist still
@@ -398,52 +380,6 @@ impl App {
         // Automix is a crossfade with its own shape, so it needs the length too.
         self.audio.set_automix(self.automix);
         self.audio.set_crossfade(if self.crossfade || self.automix { self.crossfade_secs } else { 0 });
-    }
-
-    /// Ask SponsorBlock about the playing song, when that's switched on.
-    pub(super) fn request_segments(&mut self) {
-        if !self.sponsorblock || self.segments.is_some() {
-            return;
-        }
-        // What plays: a song version's segments are its own.
-        let Some(video_id) = self.playing_id().map(str::to_owned) else { return };
-        self.backend.request(Req::Segments { video_id });
-    }
-
-    /// Jump over a SponsorBlock segment once playback is inside it; one that runs to the
-    /// end finishes the song. A guest in a jam follows the host, who does the skipping.
-    pub(super) fn skip_segments(&mut self, ctx: &egui::Context, now: f64) {
-        if !self.sponsorblock || self.jam.guest() || self.resume_at.is_some() || self.buffering || !self.playing() {
-            return;
-        }
-        let Some((id, segs)) = &self.segments else { return };
-        // A seek takes a moment to show in the position: don't send it twice.
-        if self.playing_id() != Some(id.as_str()) || now - self.segment_skipped < 1.5 {
-            return;
-        }
-        // The stream's own length: the song row's can be another cut's (the song's,
-        // where the video plays), and a segment marked on another cut skips wrong.
-        let Some(duration) = self.audio.status.duration().map(|d| d.as_secs_f64()) else { return };
-        let pos = self.audio.status.position().as_secs_f64();
-        let mut segs = segs.iter().filter(|s| s.fits(duration));
-        let Some(seg) = segs.clone().find(|s| pos >= s.start && pos < s.end - 0.3).copied() else {
-            // Wake up for the next one even when nothing else repaints.
-            if let Some(next) = segs.find(|s| s.start > pos) {
-                ctx.request_repaint_after(Duration::from_secs_f64(next.start - pos + 0.05));
-            }
-            return;
-        };
-        self.segment_skipped = now;
-        log::info!("sponsorblock: skipping {:.1}–{:.1} s", seg.start, seg.end);
-        if seg.end >= duration - 1.0 {
-            if self.queue.repeat == Repeat::One {
-                self.play_current();
-            } else {
-                self.next();
-            }
-        } else {
-            self.audio.send(AudioCmd::Seek(Duration::from_secs_f64(seg.end)));
-        }
     }
 
     /// Fetch whatever plays after the current track so skipping is instant.

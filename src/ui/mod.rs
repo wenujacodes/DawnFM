@@ -131,6 +131,7 @@ pub enum Action {
     ViewCredits(Track),
     Download(Track),
     DownloadMany(Vec<Track>),
+    DownloadAlbum(String),
     NewPlaylist(Vec<Track>),
     EditPlaylist,
     /// The open playlist's collaboration settings.
@@ -423,8 +424,6 @@ pub struct App {
     normalize: bool,
     log_volume: bool,
     high_quality: bool,
-    /// Play an official music video as its song version when one is found.
-    play_songs: bool,
     /// The song version playing in place of the current music video.
     playing_as: Option<PlayingAs>,
     /// The output device picked in settings (cpal's id and its name, for when it's not
@@ -506,8 +505,6 @@ pub struct App {
     home_gradient: bool,
     home_gradient_ytm: bool,
     home_gradient_spotify: bool,
-    /// Skip the parts of music videos SponsorBlock marks as not music.
-    sponsorblock: bool,
     /// Crossfade between songs, and over how many seconds.
     crossfade: bool,
     /// DJ-style handoff: the next song eases in under the last one (see `audio::Ramp`).
@@ -521,9 +518,6 @@ pub struct App {
     mix_from: Option<MixFrom>,
     /// Now playing's sleep timer; off at every launch.
     sleep: sleep::Sleep,
-    /// SponsorBlock segments for a video, and when one was last skipped.
-    segments: Option<(String, Vec<crate::sponsorblock::Segment>)>,
-    segment_skipped: f64,
     /// Background animation clock: advances only while music plays, so pausing
     /// freezes the motion instead of jumping when resumed.
     bg_time: f64,
@@ -638,6 +632,7 @@ pub struct App {
     pub actions: Vec<Action>,
     dialog: Option<Dialog>,
     dialog_closing: bool,
+    pending_album_download: Option<String>,
     share_pending: Option<String>,
     share_sheet_pending: Option<(String, egui::Rect)>,
     smoke: Option<String>,
@@ -850,7 +845,6 @@ impl App {
             normalize: get("normalize").is_none_or(|v| v == "1"),
             log_volume: get("log_volume").is_none_or(|v| v == "1"),
             high_quality: get("high_quality").is_none_or(|v| v == "1"),
-            play_songs: get("play_songs").is_none_or(|v| v == "1"),
             playing_as: None,
             output_device: get("output_device").filter(|d| !d.is_empty()).map(|id| (id, get("output_device_name").unwrap_or_default())),
             output_devices: Vec::new(),
@@ -929,7 +923,6 @@ impl App {
             home_gradient: if spotify_mode { home_gradient_spotify } else { home_gradient_ytm },
             home_gradient_ytm,
             home_gradient_spotify,
-            sponsorblock: get("sponsorblock").is_some_and(|v| v == "1"),
             crossfade: get("crossfade").is_some_and(|v| v == "1"),
             automix: get("automix").is_some_and(|v| v == "1"),
             handoff: false,
@@ -937,8 +930,6 @@ impl App {
             mix_from: None,
             sleep: sleep::Sleep::Off,
             crossfade_secs: get("crossfade_secs").and_then(|v| v.parse().ok()).unwrap_or(5).clamp(1, CROSSFADE_MAX),
-            segments: None,
-            segment_skipped: f64::NEG_INFINITY,
             bg_time: 0.0,
             last_frame: 0.0,
             search_rect: None,
@@ -975,6 +966,7 @@ impl App {
             actions: Vec::new(),
             dialog: None,
             dialog_closing: false,
+            pending_album_download: None,
             share_pending: None,
             share_sheet_pending: None,
             smoke: None,
@@ -2012,7 +2004,6 @@ impl eframe::App for App {
         } else if let Some(at) = self.page_retry_at {
             ctx.request_repaint_after(Duration::from_secs_f64((at - now).max(0.05)));
         }
-        self.skip_segments(ctx, now);
         // System media controls and taskbar buttons follow the player however it changed.
         let playing = self.playing() || self.buffering;
         if let Some(m) = &mut self.media {
@@ -2486,7 +2477,6 @@ impl eframe::App for App {
         storage.set_string("normalize", b(self.normalize));
         storage.set_string("log_volume", b(self.log_volume));
         storage.set_string("high_quality", b(self.high_quality));
-        storage.set_string("play_songs", b(self.play_songs));
         let folder = crate::downloads::folder();
         storage.set_string("download_dir", if folder == crate::downloads::default_folder() { String::new() } else { folder.display().to_string() });
         let (device, device_name) = self.output_device.clone().unzip();
@@ -2550,7 +2540,6 @@ impl eframe::App for App {
         storage.set_string("signature_api", self.signature_api.clone());
         storage.set_string("hires_source", self.hires_sources.join("\n"));
         storage.set_string("prefer_atmos", b(self.prefer_atmos));
-        storage.set_string("sponsorblock", b(self.sponsorblock));
         storage.set_string("crossfade", b(self.crossfade));
         storage.set_string("automix", b(self.automix));
         storage.set_string("crossfade_secs", self.crossfade_secs.to_string());

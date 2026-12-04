@@ -109,9 +109,6 @@ fn start_with(app: &mut App, code: String) {
     leave(app);
     fresh(app, true);
     app.jam.conn = Some(Jam::start(&app.backend, code, true, my_name(app)));
-    // Guests get the host's exact upload: a song version standing in for a music video
-    // goes back to the video, from the same point.
-    app.play_listed_upload();
 }
 
 pub fn join(app: &mut App, code: &str) {
@@ -125,7 +122,6 @@ pub fn join(app: &mut App, code: &str) {
     leave(app);
     fresh(app, false);
     app.jam.conn = Some(Jam::start(&app.backend, code, false, my_name(app)));
-    app.play_listed_upload();
 }
 
 /// Leave the room (the host ends it for everyone). Playback carries on locally.

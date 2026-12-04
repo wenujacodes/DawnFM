@@ -68,8 +68,6 @@ pub enum Req {
     /// song version of, which then plays it from the file (offline too).
     Download { track: Box<Track>, for_video: Option<String> },
     Lyrics(Box<Track>),
-    /// SponsorBlock's parts of a video to skip.
-    Segments { video_id: String },
     /// Romanization and translation for the lyric lines of one source.
     LyricsExtras { video_id: String, source: String, lines: Vec<String>, lang: Option<String>, target: String },
     /// Process cover art for the background; `key` is echoed back.
@@ -145,7 +143,6 @@ impl Req {
             Req::ServerQueue => "Queue from other devices",
             Req::Download { .. } => "Download",
             Req::Lyrics(_) => "Lyrics",
-            Req::Segments { .. } => "SponsorBlock",
             Req::LyricsExtras { .. } => "Translation",
             Req::Art { .. } => "Art",
             Req::ArtistPhoto(_) => "Artist photo",
@@ -183,7 +180,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::Prefetch { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::Segments { .. } | Req::LyricsExtras { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::Prefetch { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::LyricsExtras { .. })
     }
 }
 
@@ -353,7 +350,6 @@ pub enum Resp {
     Downloaded { title: String, path: PathBuf },
     /// Every source's lyrics for a song (empty when nobody has them).
     Lyrics { video_id: String, lyrics: LyricsSet },
-    Segments { video_id: String, segments: Vec<crate::sponsorblock::Segment> },
     /// Romanization/translation for one source's lines, arriving after them.
     LyricsExtras { video_id: String, source: String, target: String, extras: crate::translate::Extras },
     Art { key: String, art: Art },
@@ -381,7 +377,7 @@ pub enum Resp {
     /// What `generation` is playing from a hi-res source (codec, rate, depth, size).
     AudioInfo { generation: u64, info: crate::hires::Info },
     /// Play `generation` is the song version of the music video that was asked for
-    /// (`None`: that song wouldn't start, and the music video plays after all).
+    /// (`None` when YouTube Music didn't provide a matching song version).
     PlayingAs { generation: u64, listed: String, song: Option<Track> },
     LoggedIn(bool),
     SpotifyAuth {
@@ -537,8 +533,8 @@ pub async fn like_many(api: &ytmapi::Api, ids: Vec<String>, like: bool, mut prog
 type StreamSlot = Arc<std::sync::Mutex<Option<(String, Arc<Shared>)>>>;
 type SongCell = Arc<tokio::sync::OnceCell<Option<Track>>>;
 
-/// How long a play waits for a music video's song version before playing the video.
-const PLAY_SONG_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+/// How long playback waits for a music video's matching song version.
+const PLAY_SONG_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 /// A prefetch has until the song before it ends.
 const PREFETCH_SONG_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// How long playback waits for the hi-res sources before falling back to YouTube. A cold
@@ -871,10 +867,6 @@ impl Backend {
                     self.handle_lyrics(&track).await;
                     return Ok(None);
                 }
-                Req::Segments { video_id } => {
-                    let segments = crate::sponsorblock::segments(&self.http(), &video_id).await?;
-                    Resp::Segments { video_id, segments }
-                }
                 Req::LyricsExtras { video_id, source, lines, lang, target } => {
                     let key = format!("{video_id}_{source}");
                     let Some(extras) = self.translate.extras(&key, &lines, lang.as_deref(), &target).await else { return Ok(None) };
@@ -925,6 +917,9 @@ impl Backend {
                     // A music video's radio is music videos; its song's is songs, as from the
                     // song itself. The lookup is shared with its play's (one per video).
                     let song = self.song_version(&seed, song_of.as_deref(), PREFETCH_SONG_WAIT).await;
+                    if song_of.is_some() && song.is_none() {
+                        return Ok(Some(Resp::Radio { seed, tracks: Vec::new() }));
+                    }
                     let from = song.as_ref().map_or(&seed, |s| &s.id);
                     let mut tracks = ytm::radio(api, from, false, 50).await?;
                     // The radio starts with its seed, which is playing already.
@@ -1247,13 +1242,17 @@ impl Backend {
     }
 
     /// Open the next song's stream ahead of time, once the playing one has downloaded.
-    /// `song_of`: the music video it stands for, whose song version is what will play.
+    /// `song_of`: the music video it stands for, whose matching song version is required.
     /// `track`: the song as listed, for a hi-res source's search.
     async fn prefetch(&self, video_id: String, song_of: Option<Track>, track: Option<Track>) -> anyhow::Result<()> {
         // For the play it was asked during: a skip in the meantime makes it moot.
         let generation = self.audio.status.wanted_gen.load(Ordering::Relaxed);
         // Looked up now, so the play doesn't wait for it.
         let song = self.song_version(&video_id, song_of.as_ref(), PREFETCH_SONG_WAIT).await;
+        if song_of.is_some() && song.is_none() {
+            log::debug!("prefetch skipped: no song version found for music video {video_id}");
+            return Ok(());
+        }
         let meta = song.clone().or_else(|| song_of.clone()).or(track);
         let video_id = song.map_or(video_id, |s| s.id);
         // Let the playing song finish downloading first: it gets the whole bandwidth.
@@ -1374,16 +1373,17 @@ impl Backend {
         // one it was). From here on, everything (prefetch, replay, history) goes by what
         // actually plays.
         let was_carried = carried.is_some();
-        let mut song = match carried {
+        let song = match carried {
             Some(song) => Some(song),
             None => self.song_version(listed, song_of, PLAY_SONG_WAIT).await,
         };
+        anyhow::ensure!(song_of.is_none() || song.is_some(), "no matching song version is available; music videos aren't supported");
         // What a hi-res source is asked for: the song that will play, or the video itself.
         let meta = song.clone().or_else(|| song_of.cloned()).or_else(|| track.cloned());
         if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation {
             return Ok(());
         }
-        let mut video_id = song.as_ref().map_or(listed, |s| s.id.as_str()).to_owned();
+        let video_id = song.as_ref().map_or(listed, |s| s.id.as_str()).to_owned();
         let prefetched = self.prefetched.lock_unpoisoned().take();
         // A reverted song must not replay its buffered hi-res copy: it re-resolves to YouTube.
         let reverted = self.reverted.lock_unpoisoned().contains(&video_id);
@@ -1414,22 +1414,10 @@ impl Backend {
                 }
                 match self.open_stream(&video_id, false, meta.as_ref()).await {
                     Ok(s) => s,
-                    // The song won't play: the music video still does.
-                    Err(e) if song.is_some() => {
-                        log::warn!("{listed}'s song {video_id} won't play ({e:#}); playing the music video");
-                        (song, video_id) = (None, listed.to_owned());
-                        // The UI took the song as playing already.
-                        if was_carried {
-                            let _ = self.tx.send(Resp::PlayingAs { generation, listed: listed.to_owned(), song: None });
-                        }
-                        self.open_stream(listed, false, None).await?
-                    }
                     Err(e) => return Err(e),
                 }
             }
         };
-        // If the song's audio won't start after all, the music video plays instead.
-        let fallback = song.is_some().then(|| (self.clone(), listed.to_owned(), report));
         if let Some(song) = song {
             log::info!("play {listed} as its song {video_id}");
             // Carried over, the UI has it already.
@@ -1503,18 +1491,10 @@ impl Backend {
                         });
                     }
                 }
-                Err(e) => match fallback {
-                    Some((this, listed, report)) => {
-                        log::warn!("{listed}'s song won't start ({e}); playing the music video");
-                        let _ = tx.send(Resp::PlayingAs { generation, listed: listed.clone(), song: None });
-                        this.request(Req::Play { video_id: listed, generation, at, report, extra: Box::default() });
-                        wake();
-                    }
-                    None => {
-                        let _ = tx.send(Resp::PlayError { generation, msg: format!("decode: {e}") });
-                        wake();
-                    }
-                },
+                Err(e) => {
+                    let _ = tx.send(Resp::PlayError { generation, msg: format!("decode: {e}") });
+                    wake();
+                }
             }
         });
         Ok(())
@@ -1569,10 +1549,10 @@ impl Backend {
     /// Resolve a stream URL and start downloading it into a new buffer (just its start,
     /// for a prefetch, until playback opens it).
     /// A downloaded song opens from its file.
-    /// The song version of the music video `listed`, when `song_of` asks for one: from
-    /// this session's lookups, YouTube's own pair (Premium), or a sure signed-out search
-    /// match. `None` when there's none, it isn't found within `wait`, or the music video
-    /// is downloaded (that file plays, offline too). A failed lookup isn't remembered,
+    /// The matching song version of the music video `listed`, when `song_of` asks for one:
+    /// from this session's lookups, YouTube's own pair (Premium), or a sure search match.
+    /// `None` when there's no match, it isn't found within `wait`, or the video is downloaded.
+    /// A failed lookup isn't remembered,
     /// so the next play tries again.
     async fn song_version(&self, listed: &str, song_of: Option<&Track>, wait: std::time::Duration) -> Option<Track> {
         if crate::spotify::is_spotify_id(listed) {
@@ -1641,7 +1621,7 @@ impl Backend {
                 None
             }
             Err(_) => {
-                log::debug!("song version of {listed}: not found in {wait:?}, playing the music video");
+                log::debug!("song version of {listed}: not found in {wait:?}");
                 None
             }
         }
@@ -1650,8 +1630,8 @@ impl Backend {
     async fn look_up_song(&self, video: &Track, premium: bool) -> anyhow::Result<Option<Track>> {
         if premium {
             match ytm::paired_song(&self.api, &video.id).await {
-                // YouTube pairs every music video that has a song; trust it when it says none.
-                Ok(found) => return Ok(found),
+                Ok(Some(found)) => return Ok(Some(found)),
+                Ok(None) => {}
                 Err(e) => log::debug!("song pair of {}: {e:#}; searching instead", video.id),
             }
         }

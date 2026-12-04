@@ -137,7 +137,13 @@ impl App {
             let shuffled = *shuffled;
             self.play_pending = None;
             if !self.jam.guest() {
-                self.play_opened(id, shuffled);
+                self.play_opened(id.clone(), shuffled);
+            }
+        }
+        if !more && self.pending_album_download.as_deref() == Some(id.as_str()) {
+            self.pending_album_download = None;
+            if let Some(tracks) = self.opened(&id).map(|opened| opened.c.tracks.clone()).filter(|tracks| !tracks.is_empty()) {
+                self.actions.push(super::Action::DownloadMany(tracks));
             }
         }
     }
@@ -170,6 +176,10 @@ impl App {
                 if matches!(&self.play_pending, Some((Target::Playlist(p), _)) if p == id) {
                     self.play_pending = None;
                 }
+                if self.pending_album_download.as_deref() == Some(id) {
+                    self.pending_album_download = None;
+                    self.toast("Couldn't load album for download");
+                }
                 if self.page_list() == Some(id) {
                     self.loading = false;
                     self.load_failed = true;
@@ -184,7 +194,7 @@ impl App {
             Some(Target::Album(id) | Target::Playlist(id)) => Some(id.clone()),
             _ => None,
         };
-        self.page_list().map(str::to_owned).into_iter().chain(playing).collect()
+        self.page_list().map(str::to_owned).into_iter().chain(playing).chain(self.pending_album_download.clone()).collect()
     }
 
     /// The next songs of a playlist played before all of it was in join the queue.
