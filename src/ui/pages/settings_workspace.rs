@@ -82,8 +82,26 @@ impl Tab {
                     );
                     ui.label(
                         RichText::new(format!("Version {}", crate::update::current_version()))
-                            .monospace()
+                            .font(theme::regular(13.0))
                             .color(theme::text_dim()),
+                    );
+                    ui.add_space(10.0);
+                    ui.label(
+                        RichText::new("Created by Wenuja Liyanamana")
+                            .font(theme::regular(13.0))
+                            .color(theme::text()),
+                    );
+                    ui.label(
+                        RichText::new(concat!("Open source · ", env!("CARGO_PKG_LICENSE")))
+                            .font(theme::regular(13.0))
+                            .color(theme::text_dim()),
+                    );
+                    ui.add_space(6.0);
+                    ui.hyperlink_to(
+                        RichText::new("View on GitHub")
+                            .font(theme::semibold(13.0))
+                            .color(theme::text()),
+                        env!("CARGO_PKG_REPOSITORY"),
                     );
                 });
                 super::settings_updates(app, ui);
