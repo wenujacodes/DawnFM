@@ -86,11 +86,6 @@ impl Tab {
                     );
                     ui.add_space(10.0);
                     ui.label(
-                        RichText::new("Created by Wenuja Liyanamana")
-                            .font(theme::regular(13.0))
-                            .color(theme::text()),
-                    );
-                    ui.label(
                         RichText::new(concat!("Open source · ", env!("CARGO_PKG_LICENSE")))
                             .font(theme::regular(13.0))
                             .color(theme::text_dim()),
