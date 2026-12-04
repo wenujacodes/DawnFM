@@ -760,7 +760,23 @@ fn parse_artist(v: &Value, id: &str) -> Option<ArtistPage> {
             }
         }
     }
+    page.description = page.description.take().map(without_wikipedia_attribution);
     Some(page)
+}
+
+/// YouTube Music appends its source credit as a separate final line in artist bios.
+/// Keep the biography while omitting that standalone attribution in Dawn FM's About view.
+fn without_wikipedia_attribution(description: String) -> String {
+    let mut lines: Vec<_> = description.lines().collect();
+    while lines.last().is_some_and(|line| line.trim().is_empty()) {
+        lines.pop();
+    }
+    if lines.last().is_some_and(|line| {
+        matches!(line.trim().to_ascii_lowercase().as_str(), "from wikipedia" | "source: wikipedia" | "wikipedia")
+    }) {
+        lines.pop();
+    }
+    lines.join("\n").trim_end().to_owned()
 }
 
 /// The artist header's subscription button: whether the account is subscribed, and what
