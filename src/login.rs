@@ -202,7 +202,12 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     #[cfg(target_os = "macos")]
     let builder = {
         use tao::platform::macos::WindowBuilderExtMacOS;
-        builder.with_titlebar_hidden(true).with_fullsize_content_view(true)
+        // Keep the native traffic lights and title, with the web view extending
+        // into a transparent titlebar for a more integrated modern macOS window.
+        builder
+            .with_titlebar_hidden(false)
+            .with_titlebar_transparent(true)
+            .with_fullsize_content_view(true)
     };
     let window = builder.build(&event_loop)?;
 

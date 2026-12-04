@@ -2218,28 +2218,30 @@ impl eframe::App for App {
                 .show(ui, |ui| {
                     if glass_sidebar {
                         let corner = if app_style.sidebar == SidebarStyle::Floating {
-                            crate::glass::Corner::Radius(theme::panel_radius().max(14) as f32)
+                            crate::glass::Corner::Radius(theme::panel_radius().max(26) as f32)
                         } else {
                             crate::glass::Corner::Circular(0.0)
                         };
-                        // Keep the sidebar translucent so the artwork wash reads
-                        // through it instead of becoming a dark, cloudy slab.
-                        let tint_base = if light {
-                            theme::lerp_color(side_fill, Color32::WHITE, 0.45)
+                        // An integrated sidebar should read as a softly blurred
+                        // sidebar material, not as a separate tinted card.
+                        let tint = if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+                            None
                         } else {
-                            theme::lerp_color(side_fill, Color32::from_gray(58), 0.42)
+                            Some(theme::with_alpha(
+                                if light { Color32::WHITE } else { Color32::from_gray(42) },
+                                0.14,
+                            ))
                         };
-                        let tint = theme::with_alpha(tint_base, if light { 0.09 } else { 0.12 });
-                        let mut style = crate::glass::Style::thick(corner, Some(tint), if light { 0.04 } else { 0.66 }, 1.0);
-                        style.material.refraction = 8.0;
-                        style.material.depth = 5.0;
-                        style.material.blur = 18.0;
-                        style.material.saturation = 1.0;
-                        // Render frosted sidebar glass without a white specular border or divider line.
-                        style.material.rim = 0.0;
-                        style.material.rim_base = 0.0;
-                        style.material.inner_glow = 0.0;
-                        style.material.light_spill = 0.0;
+                        let mut style = crate::glass::Style::thick(corner, tint, if light { 0.08 } else { 0.90 }, 1.0);
+                        if app_style.sidebar == SidebarStyle::Floating {
+                            style.material.rim = 0.30;
+                            style.material.rim_base = 0.16;
+                            style.material.inner_glow = 0.06;
+                            style.material.light_spill = 0.10;
+                            style.material.shadow = 0.20;
+                            style.material.shadow_radius = 22.0;
+                            style.material.shadow_y = 8.0;
+                        }
                         crate::glass::paint(ui, egui::Id::unique("sidebar-liquid-glass"), ui.max_rect(), style);
                         egui::Frame::NONE.inner_margin(inner_side_margin).show(ui, |ui| shell::sidebar(self, ui));
                     } else {
@@ -2374,6 +2376,19 @@ impl eframe::App for App {
             self.theme_tour(&ctx, now);
         } else {
             dev_screenshot(&ctx, now);
+        }
+
+        // The transparent macOS window can otherwise read as a black edge in dark
+        // mode. Give the app's outer frame a restrained light-gray outline.
+        if !is_fs && layout != mini::Layout::Mini {
+            let stroke_color = if light { Color32::from_black_alpha(38) } else { Color32::from_white_alpha(76) };
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("app-window-outline")))
+                .rect_stroke(
+                    screen.shrink(0.5),
+                    look.chrome.radius.clamp(2.0, 28.0),
+                    egui::Stroke::new(1.0, stroke_color),
+                    egui::StrokeKind::Inside,
+                );
         }
     }
 

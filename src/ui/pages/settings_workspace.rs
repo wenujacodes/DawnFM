@@ -245,7 +245,7 @@ fn prepare_native_window() {
         // regaining focus; child windows remain scoped to Dawn FM, not other apps.
         if let Some(owner) = theme::macos_window("Dawn FM") {
             let () = objc2::msg_send![&*owner, removeChildWindow: &*window];
-            let () = objc2::msg_send![&*owner, addChildWindow: &*window ordered: 1_isize];
+            let () = objc2::msg_send![&*owner, addChildWindow: &*window, ordered: 1_isize];
         }
     }
 }

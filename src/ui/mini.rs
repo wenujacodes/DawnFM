@@ -38,7 +38,7 @@ const MARGIN: f32 = 16.0;
 #[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq)]
 enum CloseButton {
-    /// What the full window's × does: quit, or hide to the tray with "Close to tray".
+    /// Close the app when the mini player's × is pressed.
     LikeFullWindow,
     /// Back to the full window (the expand button's job too).
     Expand,

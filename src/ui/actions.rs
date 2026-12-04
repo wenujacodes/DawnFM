@@ -485,8 +485,7 @@ impl App {
             }
         }
         if close_w {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.window_hidden = true;
+            self.quit(ctx);
         }
     if vol_up || vol_down {
             let v = (self.audio.volume() + if vol_up { 0.05 } else { -0.05 }).clamp(0.0, 1.0);

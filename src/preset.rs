@@ -333,7 +333,7 @@ impl Default for AppStyle {
             page_bg: PageBg::Same,
             page_dim: None,
             sidebar: SidebarStyle::Glass,
-            sidebar_alpha: 0.28,
+            sidebar_alpha: 0.30,
             bar_alpha: 0.55,
             bar_border: false,
             nav: NavStyle::Pill,
@@ -385,7 +385,7 @@ impl Preset {
             app: AppStyle {
                 page_bg: PageBg::Accent,
                 sidebar: SidebarStyle::Glass,
-                sidebar_alpha: 0.3,
+                sidebar_alpha: 0.30,
                 bar_alpha: 0.8,
                 nav: NavStyle::Accent,
                 chip: ChipStyle::Accent,

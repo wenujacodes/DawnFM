@@ -210,7 +210,7 @@ impl App {
         self.quit(ctx);
     }
 
-    /// Close the app for real, even with "Close to tray" on.
+    /// Stop playback and close the app.
     pub(super) fn quit(&mut self, ctx: &egui::Context) {
         crate::dock::stop_activity();
         self.audio.send(crate::audio::AudioCmd::Stop);
@@ -218,22 +218,11 @@ impl App {
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
     }
 
-    /// On macOS, clicking the window close button hides the window to the background
-    /// like native apps (e.g. Apple Music / Spotify), keeping playback alive.
-    /// On Windows and other non-macOS platforms, closing the window quits the application.
+    /// Closing the main window exits the app, so it cannot remain running invisibly.
     pub(super) fn tray_window(&mut self, ctx: &egui::Context) {
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested && !self.exiting {
-            #[cfg(target_os = "macos")]
-            {
-                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-                self.window_hidden = true;
-            }
-            #[cfg(not(target_os = "macos"))]
-            {
-                self.quit(ctx);
-            }
+            self.quit(ctx);
         }
     }
 
