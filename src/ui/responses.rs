@@ -657,7 +657,17 @@ impl App {
                 if let Some(Dialog::Credits { track, result }) = &mut self.dialog
                     && track.id == id
                 {
-                    *result = Some(credits);
+                    *result = Some(credits.map(|credits| super::SongCredits {
+                        sections: credits.role_credits.into_iter().map(|group| (group.role_title, group.artists.into_iter().map(|artist| artist.name).collect())).collect(),
+                        sources: credits.source_names,
+                    }));
+                }
+            }
+            Resp::YtmCredits { id, credits } => {
+                if let Some(Dialog::Credits { track, result }) = &mut self.dialog
+                    && track.id == id
+                {
+                    *result = Some(credits.map(|credits| super::SongCredits { sections: credits.sections, sources: vec!["YouTube Music".into()] }));
                 }
             }
             Resp::SpotifyArtists(artists) => {

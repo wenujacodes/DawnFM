@@ -137,6 +137,60 @@ pub async fn album(api: &Api, id: &str) -> anyhow::Result<Collection> {
     Ok(a)
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct SongCredits {
+    pub sections: Vec<(String, Vec<String>)>,
+}
+
+/// Credits are exposed through a `MPTC…` browse id included in album track metadata.
+/// Not every label sends this metadata, so an absent id is a normal empty result.
+pub async fn song_credits(api: &Api, track: &Track) -> anyhow::Result<Option<SongCredits>> {
+    let Some(album_id) = track.album.as_ref().and_then(|album| album.id.as_deref()) else {
+        return Ok(None);
+    };
+    let album = api.call("browse", json!({ "browseId": album_id }), false).await?;
+    let Some(credits_id) = credit_browse_id(&album, &track.id) else {
+        return Ok(None);
+    };
+    let response = api.call("browse", json!({ "browseId": credits_id }), false).await?;
+    Ok(Some(parse_song_credits(&response)))
+}
+
+fn credit_browse_id(value: &Value, video_id: &str) -> Option<String> {
+    fn visit(value: &Value, video_id: &str) -> Option<String> {
+        match value {
+            Value::Object(map) => {
+                let same_track = map.get("videoId").and_then(Value::as_str) == Some(video_id)
+                    || map.get("playlistItemData").and_then(|v| v.get("videoId")).and_then(Value::as_str) == Some(video_id);
+                if same_track {
+                    if let Some(id) = map.get("creditsBrowseId").and_then(Value::as_str).filter(|id| id.starts_with("MPTC")) {
+                        return Some(id.to_owned());
+                    }
+                }
+                map.values().find_map(|child| visit(child, video_id))
+            }
+            Value::Array(items) => items.iter().find_map(|child| visit(child, video_id)),
+            _ => None,
+        }
+    }
+    visit(value, video_id)
+}
+
+fn parse_song_credits(value: &Value) -> SongCredits {
+    let Some(dialog) = find_key(value, "dismissableDialogRenderer") else { return SongCredits::default() };
+    let sections = arr(&dialog["sections"])
+        .iter()
+        .filter_map(|section| {
+            let content = &section["dismissableDialogContentSectionRenderer"];
+            let title = text(&content["title"])?;
+            let runs = arr(&content["subtitle"]["runs"]);
+            let names: Vec<String> = runs.iter().step_by(2).filter_map(|run| run["text"].as_str().map(str::to_owned)).filter(|name| !name.trim().is_empty()).collect();
+            (!names.is_empty()).then_some((title, names))
+        })
+        .collect();
+    SongCredits { sections }
+}
+
 // ------------------------------------------------------------- song versions
 
 /// The song version of a music video from YouTube's own pair: for Premium accounts, the

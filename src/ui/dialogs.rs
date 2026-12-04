@@ -54,26 +54,26 @@ impl App {
                             ui.add_space(16.0);
                             match result {
                                 None => { ui.spinner(); }
-                                Some(None) => { ui.label("Couldn't load Spotify credits."); }
+                                Some(None) => { ui.label("Couldn't load song credits."); }
                                 Some(Some(credits)) => {
                                     egui::ScrollArea::vertical()
                                         .max_height((ctx.content_rect().height() - 230.0).clamp(80.0, 360.0))
                                         .show(ui, |ui| {
                                             let mut has_credits = false;
-                                            for group in credits.role_credits.iter().filter(|group| !group.artists.is_empty()) {
+                                            for (role, names) in credits.sections.iter().filter(|(_, names)| !names.is_empty()) {
                                                 has_credits = true;
-                                                field_label(ui, &group.role_title);
-                                                for artist in &group.artists {
-                                                    ui.label(&artist.name);
+                                                field_label(ui, role);
+                                                for name in names {
+                                                    ui.label(name);
                                                 }
                                                 ui.add_space(12.0);
                                             }
                                             if !has_credits {
-                                                ui.label("Spotify has no credits for this track.");
+                                                ui.label("No credits are available for this track.");
                                             }
-                                            if !credits.source_names.is_empty() {
+                                            if !credits.sources.is_empty() {
                                                 field_label(ui, "Source");
-                                                ui.label(credits.source_names.join(", "));
+                                                ui.label(credits.sources.join(", "));
                                             }
                                         });
                                 }

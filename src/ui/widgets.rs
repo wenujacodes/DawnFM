@@ -1137,7 +1137,7 @@ pub fn song_actions(ui: &mut Ui, t: &Track, liked: bool, remove: Option<usize>, 
     if menu_action(ui, Some(icon::SHARE), "Share") {
         acts.push(Action::Share(Target::Song(t.clone())));
     }
-    if crate::spotify::is_spotify_id(&t.id) && menu_action(ui, None, "View credits") {
+    if menu_action(ui, None, "View credits") {
         acts.push(Action::ViewCredits(t.clone()));
     }
     if let Some(i) = remove
@@ -1523,10 +1523,10 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     }
     if let Some(n) = o.number {
         let slot = Rect::from_center_size(pos2(x + 12.0, cy), vec2(24.0, 24.0));
-        if h > 0.5 && o.selected.is_none() && !o.pick {
-            favourite_star(ui, slot, base.id.with("favourite"), t, o.liked, acts);
-        } else if o.current {
+        if o.current {
             equalizer(ui, slot.shrink(4.0), o.time, o.playing, o.accent);
+        } else if h > 0.5 && o.selected.is_none() && !o.pick {
+            favourite_star(ui, slot, base.id.with("favourite"), t, o.liked, acts);
         } else if h > 0.5 {
             play_triangle(ui, slot.center(), 6.0, theme::text());
         } else {
@@ -1543,12 +1543,12 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
                 acts.push(Action::Play(vec![t.clone()], 0));
             }
         }
-        if h > 0.5 && o.selected.is_none() && !o.pick {
-            ui.painter().rect_filled(img, tr, theme::shade(0.5));
-            favourite_star(ui, img, base.id.with("favourite"), t, o.liked, acts);
-        } else if o.current {
+        if o.current {
             ui.painter().rect_filled(img, tr, theme::shade(0.45));
             equalizer(ui, img.shrink(10.0), o.time, o.playing, Color32::WHITE);
+        } else if h > 0.5 && o.selected.is_none() && !o.pick {
+            ui.painter().rect_filled(img, tr, theme::shade(0.5));
+            favourite_star(ui, img, base.id.with("favourite"), t, o.liked, acts);
         }
         x += 54.0;
     }

@@ -78,6 +78,12 @@ pub enum Page {
     Jam,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct SongCredits {
+    pub sections: Vec<(String, Vec<String>)>,
+    pub sources: Vec<String>,
+}
+
 #[derive(Clone, Copy, PartialEq, Hash, Debug)]
 pub enum LibTab {
     Playlists,
@@ -151,7 +157,7 @@ pub enum Action {
 }
 
 enum Dialog {
-    Credits { track: Track, result: Option<Option<crate::spotify::client::TrackCredits>> },
+    Credits { track: Track, result: Option<Option<SongCredits>> },
     PickPlaylist(Vec<Track>),
     NewPlaylist { title: String, tracks: Vec<Track>, spotify: bool },
     EditPlaylist { id: String, title: String, description: String, privacy: Option<String> },

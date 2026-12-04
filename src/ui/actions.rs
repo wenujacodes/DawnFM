@@ -165,8 +165,11 @@ impl App {
                 self.share_sheet_pending = Some((share_url(&target), rect));
             }
             Action::ViewCredits(track) => {
-                if self.signed_in_for(&track.id) {
+                if crate::spotify::is_spotify_id(&track.id) && self.signed_in_for(&track.id) {
                     self.backend.request(Req::SpotifyCredits(track.id.clone()));
+                    self.dialog = Some(Dialog::Credits { track, result: None });
+                } else if !crate::spotify::is_spotify_id(&track.id) {
+                    self.backend.request(Req::YtmCredits(Box::new(track.clone())));
                     self.dialog = Some(Dialog::Credits { track, result: None });
                 } else {
                     self.toast("Sign in to Spotify to view song credits");
