@@ -1313,7 +1313,11 @@ impl Backend {
             }
         }
 
-        if source.is_none() {
+        // Official APIs commonly return line-timed lyrics without word timings. When
+        // that happens, check the community sources too and prefer a more precise
+        // word-synced match, while keeping the official lyrics if precision is equal
+        // or worse.
+        if source.as_ref().is_none_or(|l| l.sync < lyrics::Sync::Word) {
             let dur = t.duration.or_else(|| {
                 self.current
                     .lock_unpoisoned()
@@ -1322,10 +1326,11 @@ impl Backend {
                     .map(|(_, s)| (s.duration_ms / 1000) as u32)
                     .filter(|&d| d > 0)
             });
-            if let Some(fb) = self.lyrics.fetch_fallback(ytm_id.as_deref(), &t.title, &artist, dur).await
-                && !blocked(fb.provider)
-            {
-                source = Some(fb);
+            if let Some(fb) = self.lyrics.fetch_fallback(ytm_id.as_deref(), &t.title, &artist, dur).await {
+                let improves_sync = source.as_ref().is_none_or(|current| fb.sync > current.sync);
+                if !blocked(fb.provider) && improves_sync {
+                    source = Some(fb);
+                }
             }
         }
 

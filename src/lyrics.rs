@@ -2,9 +2,9 @@
 //!
 //! Primary lyrics always come from the active playback platform's official API
 //! (`ytm::lyrics` for YouTube Music, `SpotifyClient::lyrics` for Spotify). When
-//! neither platform has lyrics for a track (common for regional/Sinhala songs and
-//! some catalog tracks), `Client::fetch_fallback` checks Unison, LRCLib, and lrc.red
-//! silently without adding platform-picker clutter to the UI.
+//! a platform has no lyrics or only less precise line timing, `Client::fetch_fallback`
+//! checks Unison, LRCLib, and lrc.red for a better timed match, without adding
+//! platform-picker clutter to the UI.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -169,7 +169,8 @@ impl Client {
         recent.push_back((video_id, set));
     }
 
-    /// Fetch fallback lyrics from Unison, lrc.red, and LRCLib when official platform sources have none.
+    /// Fetch fallback lyrics from Unison, lrc.red, and LRCLib when official lyrics are
+    /// missing or have less precise timing.
     pub async fn fetch_fallback(&self, video_id: Option<&str>, song: &str, artist: &str, duration: Option<u32>) -> Option<Lyrics> {
         let clean_artist = strip_topic(artist);
         let (unison, lrcred, lrclib) = tokio::join!(

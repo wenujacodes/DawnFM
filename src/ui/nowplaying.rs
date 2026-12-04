@@ -993,7 +993,7 @@ pub(super) fn lyrics_drawer(app: &mut App, ui: &mut Ui, now: f64) {
     }
     ui.set_clip_rect(rect);
     let bg_light = theme::light();
-    if !lyrics_wait(app, ui, rect, now, bg_light) {
+    if !lyrics_wait(app, ui, rect, now) {
         lyrics_panel(app, ui, rect, now, false, bg_light);
     }
 }
@@ -1001,7 +1001,7 @@ pub(super) fn lyrics_drawer(app: &mut App, ui: &mut Ui, now: f64) {
 /// A song whose lyrics nobody asked for (restored, or picked up from another device)
 /// or whose answer never came: ask immediately, then stop spinning after timeout.
 /// False when there are lyrics for the song to draw.
-fn lyrics_wait(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, bg_light: bool) -> bool {
+fn lyrics_wait(app: &mut App, ui: &mut Ui, rect: Rect, now: f64) -> bool {
     let Some(shown) = app.shown().cloned() else { return false };
     if app.lyrics.as_ref().is_some_and(|(id, _)| *id == shown.id) {
         return false;
@@ -1014,13 +1014,10 @@ fn lyrics_wait(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, bg_light: bool)
     }
     ui.ctx().data_mut(|d| d.insert_temp(key, (shown.id.clone(), since, asked)));
     ui.add_space(rect.height() * 0.35);
-    let msg_col = if bg_light { Color32::from_black_alpha(160) } else { Color32::from_white_alpha(160) };
     ui.vertical_centered(|ui| {
         if now - since < 20.0 {
             ui.spinner();
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-        } else {
-            ui.label(egui::RichText::new(t!("no_lyrics_yet")).font(theme::semibold(16.0)).color(msg_col));
         }
     });
     true
@@ -1028,7 +1025,6 @@ fn lyrics_wait(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, bg_light: bool)
 
 fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool, bg_light: bool) {
     let Some(shown) = app.shown().cloned() else { return };
-    let msg_col = if bg_light { Color32::from_black_alpha(160) } else { Color32::from_white_alpha(160) };
     if !app.lyrics.as_ref().is_some_and(|(id, _)| *id == shown.id) {
         let key = egui::Id::unique("lyrics-panel-wait");
         let (since, mut asked) = ui.ctx().data(|d| d.get_temp::<(String, f64, bool)>(key)).filter(|(id, ..)| *id == shown.id).map_or((now, false), |(_, t, a)| (t, a));
@@ -1042,8 +1038,6 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
             if now - since < 20.0 {
                 ui.spinner();
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
-            } else {
-                ui.label(egui::RichText::new(t!("no_lyrics_yet")).font(theme::semibold(16.0)).color(msg_col));
             }
         });
         return;
@@ -1058,11 +1052,6 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
         } else {
             synced(app, ui, panel, &id, lyrics, now, centered, bg_light);
         }
-    } else {
-        ui.add_space(rect.height() * 0.4);
-        ui.vertical_centered(|ui| {
-            ui.label(egui::RichText::new(t!("no_lyrics_found")).font(theme::semibold(20.0)).color(msg_col));
-        });
     }
     app.lyrics = Some((id, set));
 }
@@ -1202,10 +1191,7 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
 fn plain_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, lyrics: &Lyrics, bg_light: bool) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let default_text = if bg_light { Color32::BLACK } else { Color32::WHITE };
-    let faint_text = if bg_light { Color32::from_black_alpha(210) } else { Color32::from_white_alpha(210) };
     egui::ScrollArea::vertical().id_salt("plain-lyrics").auto_shrink(false).show(&mut child, |ui| {
-        ui.label(egui::RichText::new(t!("lyrics_not_synced")).font(theme::regular(13.0)).color(faint_text));
-        ui.add_space(14.0);
         let style = &app.look().lyrics;
         let size = (32.0 * style.size.clamp(0.6, 1.6)).min(rect.width() / 12.5).max(18.0);
         for l in &lyrics.lines {
