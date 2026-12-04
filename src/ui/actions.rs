@@ -395,7 +395,14 @@ impl App {
                 k(egui::Key::L),
                 k(egui::Key::Q),
                 k(egui::Key::F),
-                i.key_pressed(egui::Key::Escape),
+                if cfg!(target_os = "macos") {
+                    // Holding Escape must not dismiss two layers.
+                    i.events.iter().any(|e| matches!(e, egui::Event::Key {
+                        key: egui::Key::Escape, pressed: true, repeat: false, ..
+                    }))
+                } else {
+                    i.key_pressed(egui::Key::Escape)
+                },
                 cmd(egui::Key::ArrowUp),
                 cmd(egui::Key::ArrowDown),
                 // Once per press: holding it doesn't flip back and forth.
@@ -458,7 +465,9 @@ impl App {
         }
         let in_search = self.search_focused || !self.search_text.is_empty();
         if esc {
-            if in_search {
+            if cfg!(target_os = "macos") && is_fullscreen && self.np_open && self.np_tab == NpTab::Lyrics {
+                self.np_open = false;
+            } else if in_search && !(cfg!(target_os = "macos") && is_fullscreen && !self.np_open) {
                 self.search_focused = false;
                 self.search_text.clear();
                 self.search_synced.clear();
