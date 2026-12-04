@@ -2440,10 +2440,10 @@ impl eframe::App for App {
             dev_screenshot(&ctx, now);
         }
 
-        // The transparent macOS window can otherwise read as a black edge in dark
-        // mode. Give the app's outer frame a restrained light-gray outline.
-        if !is_fs && layout != mini::Layout::Mini {
-            let stroke_color = if light { Color32::from_black_alpha(38) } else { Color32::from_gray(58) };
+        // In dark mode, separate the transparent window edge from the desktop with
+        // a restrained charcoal outline. Light mode has no forced dark border.
+        if !is_fs && layout != mini::Layout::Mini && !light {
+            let stroke_color = Color32::from_gray(58);
             ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("app-window-outline")))
                 .rect_stroke(
                     screen.shrink(0.5),

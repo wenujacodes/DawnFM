@@ -440,7 +440,20 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let pl_h = (ui.available_height() - bottom_h).max(0.0);
         ui.allocate_ui(vec2(ui.available_width(), pl_h), |ui| {
             if !app.active_logged_in() {
-                if widgets::pill(ui, "Log in", Some(icon::CIRCLE_USER), true).clicked() {
+                let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
+                let response = named(response, "Log in")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let hover = if response.hovered() { 1.0 } else { 0.0 };
+                let icon_fg = nav_bg(ui, look, rect, hover, 0.0);
+                icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::CIRCLE_USER, 15.0, icon_fg);
+                ui.painter().text(
+                    pos2(rect.left() + 44.0, rect.center().y),
+                    Align2::LEFT_CENTER,
+                    "Log in",
+                    theme::semibold(13.0),
+                    theme::label(),
+                );
+                if response.clicked() {
                     app.go_account_settings();
                 }
                 return;
