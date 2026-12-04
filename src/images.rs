@@ -24,6 +24,11 @@ const DISK_BUDGET: u64 = 256 * 1024 * 1024;
 pub const HTTP_CACHE_MAX_ENTRIES: usize = 40;
 /// Maximum bytes of raw image data kept in memory cache.
 pub const HTTP_CACHE_MAX_BYTES: usize = 16 * 1024 * 1024;
+/// Keep textures warm across brief periods when a different native viewport is active.
+/// Egui's pass index advances for every viewport, so it is not a reliable measure of
+/// how recently an image was used by the main window.
+const TEXTURE_EVICTION_GRACE: Duration = Duration::from_secs(5);
+const TEXTURE_IDLE_TTL: Duration = Duration::from_secs(30);
 
 enum Entry {
     Pending,
@@ -295,13 +300,13 @@ struct Texture {
     handle: TextureHandle,
     options: TextureOptions,
     size: Vec2,
-    last_used: u64,
+    last_used: Instant,
 }
 
 #[derive(Default)]
 struct TextureState {
-    pass: u64,
     cache: HashMap<String, Texture>,
+    pinned: bool,
 }
 
 /// Texture loader for `https://` images (and bundled previews). Unlike egui's default one it drops the
@@ -327,9 +332,8 @@ impl TextureLoader for Textures {
         }
         {
             let mut state = self.state.lock_unpoisoned();
-            let pass = state.pass;
             if let Some(t) = state.cache.get_mut(uri).filter(|t| t.options == options) {
-                t.last_used = pass;
+                t.last_used = Instant::now();
                 return Ok(TexturePoll::Ready { texture: SizedTexture::new(t.handle.id(), t.size) });
             }
         }
@@ -347,7 +351,7 @@ impl TextureLoader for Textures {
                     l.forget(uri);
                 }
                 let mut state = self.state.lock_unpoisoned();
-                let last_used = state.pass;
+                let last_used = Instant::now();
                 state.cache.insert(uri.to_owned(), Texture { handle, options, size, last_used });
                 Ok(TexturePoll::Ready { texture })
             }
@@ -362,15 +366,23 @@ impl TextureLoader for Textures {
         self.state.lock_unpoisoned().cache.clear();
     }
 
-    fn end_pass(&self, pass_index: u64) {
+    fn end_pass(&self, _pass_index: u64) {
         let mut state = self.state.lock_unpoisoned();
-        state.pass = pass_index;
+        if state.pinned {
+            return;
+        }
         let mut total = state.cache.values().map(|t| t.handle.byte_size()).sum::<usize>();
         if total <= TEXTURE_BUDGET {
             return;
         }
-        // Oldest first; anything drawn in the last couple of frames stays.
-        let mut old: Vec<(u64, String)> = state.cache.iter().filter(|(_, t)| t.last_used + 2 < pass_index).map(|(k, t)| (t.last_used, k.clone())).collect();
+        // Viewport passes share this cache but not their visible content. Use elapsed
+        // time rather than egui's pass count so an open Settings window cannot age out
+        // album covers that remain visible in the main window behind it.
+        let now = Instant::now();
+        let mut old: Vec<(Instant, String)> = state.cache.iter()
+            .filter(|(_, t)| now.duration_since(t.last_used) >= TEXTURE_EVICTION_GRACE)
+            .map(|(k, t)| (t.last_used, k.clone()))
+            .collect();
         old.sort_unstable();
         for (_, uri) in old {
             if total <= TEXTURE_BUDGET * 3 / 4 {
@@ -388,11 +400,18 @@ impl TextureLoader for Textures {
 }
 
 impl Textures {
-    /// Prunes GPU textures that have not been drawn in recent passes.
+    /// Prunes GPU textures that have not been used recently.
     pub fn prune_unseen(&self) {
         let mut state = self.state.lock_unpoisoned();
-        let pass = state.pass;
-        state.cache.retain(|_, t| t.last_used + 2 >= pass);
+        if state.pinned {
+            return;
+        }
+        let now = Instant::now();
+        state.cache.retain(|_, t| now.duration_since(t.last_used) < TEXTURE_IDLE_TTL);
+    }
+
+    fn set_pinned(&self, pinned: bool) {
+        self.state.lock_unpoisoned().pinned = pinned;
     }
 }
 
@@ -401,6 +420,15 @@ static HTTP_IMAGES: std::sync::OnceLock<Arc<HttpImages>> = std::sync::OnceLock::
 
 pub fn register_textures(t: Arc<Textures>) {
     let _ = TEXTURES.set(t);
+}
+
+/// Keep artwork in the main window's last rendered frame alive while the separate
+/// Settings viewport is open. Its frame loop may outpace the main window and never
+/// request those same covers itself.
+pub fn pin_textures(pinned: bool) {
+    if let Some(textures) = TEXTURES.get() {
+        textures.set_pinned(pinned);
+    }
 }
 
 pub fn register_http_images(h: Arc<HttpImages>) {

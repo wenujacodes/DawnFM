@@ -154,6 +154,7 @@ impl eframe::App for Host {
 }
 
 pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
+    crate::images::pin_textures(true);
     let id = viewport_id();
     let builder = ViewportBuilder::default()
         .with_title(TITLE)
@@ -186,6 +187,7 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
             || (input.modifiers.command && input.key_pressed(egui::Key::W))
     });
     if close {
+        crate::images::pin_textures(false);
         app.settings_window_open = false;
         app.settings_window_focus = false;
         ctx.request_repaint_of(ViewportId::ROOT);
