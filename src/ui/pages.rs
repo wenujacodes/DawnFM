@@ -2691,7 +2691,7 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
 
 // ------------------------------------------------------------------ library
 
-pub(crate) const HISTORY_ARTISTS_LIMIT: usize = 10;
+pub(crate) const HISTORY_ARTISTS_LIMIT: usize = 16;
 
 /// The artists behind the songs in recently played, newest first, each once.
 pub(crate) fn played_artists(history: &[Track]) -> Vec<crate::model::Link> {
