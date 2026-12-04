@@ -286,19 +286,19 @@ pub fn panel(corner: impl Into<Corner>, light: bool, alpha: f32) -> Style {
 }
 
 /// A restrained floating surface for text-heavy panels and menus. It keeps a soft
-/// blur, but removes color pickup, dispersion, and the bright glass rim.
+/// blur and mild edge refraction without splitting colors around text.
 pub fn quiet_panel(corner: impl Into<Corner>, light: bool, alpha: f32) -> Style {
     let tint = if light {
-        Color32::from_rgba_unmultiplied(248, 248, 248, 220)
+        Color32::from_rgba_unmultiplied(248, 248, 248, 100)
     } else {
-        Color32::from_rgba_unmultiplied(28, 28, 28, 224)
+        Color32::from_rgba_unmultiplied(28, 28, 28, 116)
     };
     let mut style = Style::thick(corner, Some(tint), if light { 0.08 } else { 0.90 }, alpha);
-    style.material.refraction = 0.0;
-    style.material.outer_refraction = 0.0;
+    style.material.refraction = 12.0;
+    style.material.outer_refraction = 2.0;
     style.material.dispersion = 0.0;
     style.material.corner_dispersion = 0.0;
-    style.material.saturation = 0.0;
+    style.material.saturation = 0.72;
     style.material.rim *= 0.35;
     style.material.light_spill = 0.0;
     style.material.inner_glow = 0.0;

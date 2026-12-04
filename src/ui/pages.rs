@@ -1112,8 +1112,9 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         let mut clicked_chip = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
+            let shadow_strength = if app.spotify_mode { 1.0 } else { 0.25 };
             for c in &h.chips {
-                if chip(ui, &c.title, c.selected).clicked() {
+                if widgets::chip_with_shadow(ui, &c.title, c.selected, shadow_strength).clicked() {
                     let new_selected = !c.selected;
                     let param = if new_selected { c.params.clone() } else { None };
                     clicked_chip = Some((c.title.clone(), param, new_selected));

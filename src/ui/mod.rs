@@ -1699,10 +1699,10 @@ impl App {
     }
 
     /// Paint the window-wide backdrop with warm blurred artwork and alive ambient glow.
-    fn paint_page_backdrop(&mut self, ctx: &egui::Context, painter: &egui::Painter, area: egui::Rect, now: f64) {
+    fn paint_page_backdrop(&mut self, ctx: &egui::Context, painter: &egui::Painter, area: egui::Rect, page_area: egui::Rect, now: f64) {
         let base = self.page_color(ctx);
         if self.look().id == crate::preset::DEFAULT_ID {
-            painter.rect_filled(area, 0.0, base);
+            painter.rect_filled(page_area, 0.0, base);
         }
 
         let is_home = matches!(self.page, Page::Home);
@@ -2161,9 +2161,15 @@ impl eframe::App for App {
         self.sync_look();
         let look = self.look();
         // Now playing is dark; once it's most of the way up, so is the player bar under it.
-        let np = theme::anim_bool(&ctx, "np-open", self.np_open && self.current().is_some(), 0.42);
+        let slide = ctx.animate_bool_with_time(
+            egui::Id::unique("np-open"),
+            self.np_open && self.current().is_some(),
+            0.46,
+        );
+        // Ease both ends so lowering the lyrics settles as gently as raising them.
+        let np = slide * slide * (3.0 - 2.0 * slide);
         let is_fs = self.fullscreen || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
-        let np_fullscreen = is_fs && self.np_open;
+        let np_fullscreen = is_fs && slide >= 1.0;
         let light = self.light_pages(&ctx) && !np_fullscreen;
         theme::set_mode(&ctx, light);
         #[cfg(target_os = "macos")]
@@ -2229,7 +2235,16 @@ impl eframe::App for App {
             }
             return;
         }
-        shell::background(self, ui, screen, now, (covered || np_fullscreen).then_some(bar_strip));
+        // AppKit supplies the blurred desktop behind the integrated sidebar.
+        // Keep opaque page paint on the content side, but let artwork gradients span both.
+        let native_sidebar = cfg!(target_os = "macos")
+            && app_style.sidebar == crate::preset::SidebarStyle::Glass;
+        let mut page_area = screen;
+        if native_sidebar {
+            page_area.min.x = (ui.available_rect_before_wrap().left() + shell::SIDEBAR_W).min(screen.right());
+        }
+        let background_clip = if covered || np_fullscreen { bar_strip } else { page_area };
+        shell::background(self, ui, screen, now, Some(background_clip));
         // Set again by the sidebar's search box when it's drawn this frame.
         self.search_rect = None;
         if !is_fs && !covered {
@@ -2244,7 +2259,7 @@ impl eframe::App for App {
         if !np_fullscreen && !covered {
             // Paint the smooth ambient artwork gradient across the window (Home in all themes; Album/Artist in default look).
             if look.id == crate::preset::DEFAULT_ID || matches!(self.page, Page::Home) {
-                self.paint_page_backdrop(&ctx, ui.painter(), screen, now);
+                self.paint_page_backdrop(&ctx, ui.painter(), screen, page_area, now);
             }
             use crate::preset::SidebarStyle;
             let side_alpha = app_style.sidebar_alpha.clamp(0.0, 1.0);
@@ -2275,7 +2290,11 @@ impl eframe::App for App {
                 .frame(side_frame)
                 .show_separator_line(false)
                 .show(ui, |ui| {
-                    if glass_sidebar {
+                    if native_sidebar {
+                        let tint = if light { Color32::WHITE } else { Color32::from_gray(20) };
+                        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(tint, side_alpha));
+                        egui::Frame::NONE.inner_margin(inner_side_margin).show(ui, |ui| shell::sidebar(self, ui));
+                    } else if glass_sidebar {
                         let corner = if app_style.sidebar == SidebarStyle::Floating {
                             crate::glass::Corner::Radius(theme::panel_radius().max(26) as f32)
                         } else {
@@ -2294,31 +2313,28 @@ impl eframe::App for App {
                             ))
                         };
                         let mut style = crate::glass::Style::thick(corner, tint, if light { 0.08 } else { 0.90 }, 1.0);
-                        // Keep the live backdrop soft and recognizable through the panel,
-                        // with a quiet bevel instead of the stronger liquid-color pickup.
+                        // Flat frosted glass: sample the backdrop without bending or
+                        // highlighting it where the four edges meet.
                         style.material.blur = 15.0;
                         style.material.saturation = 0.82;
-                        style.material.dispersion = 0.045;
+                        style.material.refraction = 0.0;
+                        style.material.outer_refraction = 0.0;
+                        style.material.pinch = 0.0;
+                        style.material.sideways = 0.0;
+                        style.material.dispersion = 0.0;
                         style.material.corner_dispersion = 0.0;
-                        style.material.rim = 0.44;
-                        style.material.rim_base = 0.18;
-                        style.material.light_spill = 0.06;
-                        style.material.inner_glow = 0.035;
+                        style.material.rim = 0.0;
+                        style.material.dark_edge = 0.0;
+                        style.material.light_spill = 0.0;
+                        style.material.inner_glow = 0.0;
+                        style.material.inner_shadow = 0.0;
+                        style.material.shadow = 0.0;
                         if light {
                             // Preserve light page colors under a brighter, softer frost.
                             style.material.blur = 20.0;
                             style.material.saturation = 0.92;
                             style.material.light_range = (0.12, 0.92);
                             style.material.dark_range = (0.12, 0.92);
-                        }
-                        if app_style.sidebar == SidebarStyle::Floating {
-                            style.material.rim = 0.30;
-                            style.material.rim_base = 0.16;
-                            style.material.inner_glow = 0.06;
-                            style.material.light_spill = 0.10;
-                            style.material.shadow = 0.20;
-                            style.material.shadow_radius = 22.0;
-                            style.material.shadow_y = 8.0;
                         }
                         crate::glass::paint(ui, egui::Id::unique("sidebar-liquid-glass"), ui.max_rect(), style);
                         egui::Frame::NONE.inner_margin(inner_side_margin).show(ui, |ui| shell::sidebar(self, ui));
@@ -2419,7 +2435,7 @@ impl eframe::App for App {
         }
         if np > 0.001 {
             let pages = theme::set_mode(&ctx, false);
-            nowplaying::overlay(self, &ctx, now, screen);
+            nowplaying::overlay(self, &ctx, now, screen, np);
             theme::set_mode(&ctx, pages);
         }
         self.draw_dialog(&ctx);

@@ -108,6 +108,7 @@ impl Tab {
 struct Navigation {
     tab: Tab,
     changed_at: Option<f64>,
+    reset_scroll: bool,
 }
 
 // Eframe runs both native viewport callbacks on its event-loop thread. The
@@ -127,6 +128,10 @@ impl Host {
 }
 
 impl eframe::App for Host {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.0.borrow_mut().logic(ctx, frame);
     }
@@ -154,6 +159,7 @@ pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
     let fullscreen = app.fullscreen || ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
     let mut builder = ViewportBuilder::default()
         .with_title(TITLE)
+        .with_visible(false)
         .with_inner_size(SIZE / ctx.zoom_factor())
         .with_resizable(false)
         .with_minimize_button(false)
@@ -173,6 +179,14 @@ pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
             draw_window(&mut app.borrow_mut(), ui);
         }
     });
+    // A hidden viewport may not receive a draw callback until its owner shows it.
+    if app.settings_window_first_frame {
+        if let Some(window) = theme::macos_window(TITLE) {
+            unsafe { let () = objc2::msg_send![&*window, setAlphaValue: 0.0_f64]; }
+            ctx.send_viewport_cmd_to(id, ViewportCommand::Visible(true));
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(16));
+    }
     if app.settings_window_focus {
         ctx.request_repaint_of(id);
     }
@@ -194,15 +208,18 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
     let open_connections = std::mem::take(&mut app.settings_connections_pending);
     if std::mem::take(&mut app.settings_window_first_frame) {
         prepare_native_window();
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
         let navigation = Navigation {
             tab: if open_connections { Tab::Connections } else { Tab::Appearance },
             changed_at: None,
+            reset_scroll: true,
         };
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique("preferences-navigation"), navigation));
     } else if open_connections {
         let id = egui::Id::unique("preferences-navigation");
         let mut navigation: Navigation = ctx.data(|data| data.get_temp(id)).unwrap_or_default();
         navigation.tab = Tab::Connections;
+        navigation.reset_scroll = true;
         navigation.changed_at = Some(ctx.input(|input| input.time));
         ctx.data_mut(|data| data.insert_temp(id, navigation));
     }
@@ -240,6 +257,7 @@ fn prepare_native_window() {
     // AppKit sizes windows in macOS points, independently of Dawn FM's UI zoom.
     let size = objc2_foundation::NSSize::new(SIZE.x as f64, SIZE.y as f64);
     unsafe {
+        let () = objc2::msg_send![&*window, setAlphaValue: 0.0_f64];
         for button in [1_usize, 2] {
             let control: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
                 objc2::msg_send![&*window, standardWindowButton: button];
@@ -258,6 +276,16 @@ fn prepare_native_window() {
             let () = objc2::msg_send![&*owner, removeChildWindow: &*window];
             let () = objc2::msg_send![&*owner, addChildWindow: &*window, ordered: 1_isize];
         }
+        // Fade the positioned window as one surface, including its native controls.
+        let animation = objc2::class!(NSAnimationContext);
+        let () = objc2::msg_send![animation, beginGrouping];
+        let context: objc2::rc::Retained<objc2::runtime::AnyObject> =
+            objc2::msg_send![animation, currentContext];
+        let () = objc2::msg_send![&*context, setDuration: 0.24_f64];
+        let animator: objc2::rc::Retained<objc2::runtime::AnyObject> =
+            objc2::msg_send![&*window, animator];
+        let () = objc2::msg_send![&*animator, setAlphaValue: 1.0_f64];
+        let () = objc2::msg_send![animation, endGrouping];
     }
 }
 
@@ -291,6 +319,7 @@ fn show(app: &mut App, ui: &mut Ui) {
                 for tab in Tab::ALL {
                     if tab_button(ui, tab, tab_width, tab == nav.tab).clicked() && tab != nav.tab {
                         nav.tab = tab;
+                        nav.reset_scroll = true;
                         nav.changed_at = Some(now);
                     }
                 }
@@ -313,8 +342,12 @@ fn show(app: &mut App, ui: &mut Ui) {
     egui::CentralPanel::default()
         .frame(Frame::new().fill(pane))
         .show(ui, |ui| {
+            let salt = ("preferences-pane", nav.tab, app.settings_window_visit);
+            if std::mem::take(&mut nav.reset_scroll) {
+                egui::scroll_area::State::default().store(ui.ctx(), ui.make_persistent_id(egui::IdSalt::new(salt)));
+            }
             ScrollArea::vertical()
-                .id_salt(("preferences-pane", nav.tab, app.settings_window_visit))
+                .id_salt(salt)
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     ui.set_opacity(opacity);

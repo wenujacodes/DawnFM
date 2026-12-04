@@ -74,9 +74,9 @@ pub fn bg() -> Color32 {
 /// Menus and popups: frosted glass blur style with translucent tint.
 pub fn menu_fill() -> Color32 {
     if light() {
-        Color32::WHITE
+        Color32::from_white_alpha(218)
     } else {
-        Color32::from_rgb(28, 28, 28)
+        Color32::from_rgba_unmultiplied(28, 28, 28, 224)
     }
 }
 

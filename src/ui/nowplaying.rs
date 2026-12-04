@@ -11,9 +11,8 @@ use crate::lyrics::{Lyrics, Sync};
 use crate::shader::Params;
 use crate::theme::{self, icon};
 
-pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect) {
+pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f32) {
     use crate::preset::BgMode;
-    let t = theme::anim_bool(ctx, "np-open", app.np_open && app.current().is_some(), 0.42);
     if t <= 0.001 {
         let no_lyrics = app.no_lyrics();
         reset_overlay_panel_state(ctx, &mut app.np_tab, app.np_open, no_lyrics);
@@ -27,6 +26,7 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect) {
     let b = &look.background;
     egui::Area::new(egui::Id::unique("now-playing"))
         .order(egui::Order::Foreground)
+        .constrain(false)
         .fixed_pos(rect.min)
         .show(ctx, |ui| {
             // Swallow input so the page underneath doesn't react.

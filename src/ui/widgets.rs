@@ -421,6 +421,10 @@ pub fn pill_destructive(ui: &mut Ui, label: &str, glyph: Option<char>) -> Respon
 
 /// Selectable chip (home moods, library tabs).
 pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    chip_with_shadow(ui, label, selected, 1.0)
+}
+
+pub fn chip_with_shadow(ui: &mut Ui, label: &str, selected: bool, shadow_strength: f32) -> Response {
     let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 28.0, 34.0), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -446,29 +450,35 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
         (fill, on_fill, text_c)
     };
 
+    let shadow_offset = vec2(0.0, 1.2 * shadow_strength);
+    let accent_shadow = theme::with_alpha(accent, shadow_strength * if light { 0.18 } else { 0.25 });
     if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
         if s < 0.99 {
             let mut style = crate::glass::control(crate::glass::Corner::Capsule, light, h, 1.0 - s);
             press.apply(&mut style);
+            style.material.shadow *= shadow_strength;
+            style.material.shadow_y *= shadow_strength;
+            style.material.inner_shadow *= shadow_strength;
+            style.material.dark_edge *= shadow_strength;
             crate::glass::paint(ui, resp.id.with("chip-glass"), draw_r, style);
         }
         if s > 0.01 {
             ui.painter().rect_filled(
-                draw_r.translate(vec2(0.0, 1.2)),
+                draw_r.translate(shadow_offset),
                 radius,
-                theme::with_alpha(accent, if light { 0.18 * s } else { 0.25 * s }),
+                accent_shadow.gamma_multiply(s),
             );
             ui.painter().rect_filled(draw_r, radius, theme::with_alpha(on_fill, s));
         }
     } else {
         // Soft drop shadow (subtle accent glow when selected)
-        let shadow_alpha = if light { 20 } else { 38 };
+        let shadow_alpha = (shadow_strength * if light { 20.0 } else { 38.0 }) as u8;
         let shadow_color = if s > 0.01 {
-            theme::lerp_color(Color32::from_black_alpha(shadow_alpha), theme::with_alpha(accent, if light { 0.18 } else { 0.25 }), s)
+            theme::lerp_color(Color32::from_black_alpha(shadow_alpha), accent_shadow, s)
         } else {
             Color32::from_black_alpha(shadow_alpha)
         };
-        ui.painter().rect_filled(draw_r.translate(vec2(0.0, 1.2)), radius, shadow_color);
+        ui.painter().rect_filled(draw_r.translate(shadow_offset), radius, shadow_color);
         ui.painter().rect_filled(draw_r, radius, fill);
     }
     ui.painter().galley(draw_r.center() - text.size() / 2.0, text, fg);
@@ -498,29 +508,20 @@ pub fn context_menu(anchor: &Response, add_contents: impl FnOnce(&mut Ui)) {
 }
 
 fn show_glass_popup(popup: egui::Popup<'_>, add_contents: impl FnOnce(&mut Ui)) {
-    if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-        let light = theme::light();
-        popup.frame(egui::Frame::NONE).show(|ui| {
-            crate::glass::surface(
-                ui,
-                ui.scope_id().with("popup-glass"),
-                egui::Margin::symmetric(6, 6),
-                crate::glass::quiet_panel(12.0, light, 1.0),
-                egui::Frame::NONE,
-                |ui| {
-                    // Zero out item_spacing so rows are flush — each row already
-                    // has the right height; gaps between them leave unlit slivers.
-                    ui.spacing_mut().item_spacing.y = 0.0;
-                    add_contents(ui);
-                },
-            );
-        });
-    } else {
-        popup.show(|ui| {
-            ui.spacing_mut().item_spacing.y = 0.0;
-            add_contents(ui);
-        });
-    }
+    let light = theme::light();
+    popup.frame(egui::Frame::NONE).show(|ui| {
+        crate::glass::surface(
+            ui,
+            ui.scope_id().with("popup-glass"),
+            egui::Margin::symmetric(6, 6),
+            crate::glass::quiet_panel(12.0, light, 1.0),
+            egui::Frame::new().fill(theme::menu_fill()).corner_radius(12),
+            |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                add_contents(ui);
+            },
+        );
+    });
 }
 
 /// Fluid spring-animated circular indicator inside a multi-button pill (`rest_pill` -> `draw_pill`).
@@ -940,29 +941,24 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pinned: Option<bool>
         let p = named(p, &format!("{} {}", if playing { "Pause" } else { "Play" }, c.title)).on_hover_cursor(egui::CursorIcon::PointingHand);
         let press = crate::glass::press(ui, &p, prect, 1.0);
         let ph = press.hover;
-        let r = 18.0 + 1.5 * ph;
-        let base_rect = Rect::from_center_size(center, Vec2::splat(r * 2.0));
         let button_rect = Rect::from_center_size(press.rect.center(), press.rect.size() + Vec2::splat(3.0 * ph));
         let light = theme::light();
+        let (surface, symbol) = if light {
+            (Color32::from_rgb(250, 249, 252), Color32::from_gray(22))
+        } else {
+            (Color32::from_rgb(27, 28, 34), Color32::WHITE)
+        };
+        let tint = theme::with_alpha(surface, 0.60 + 0.08 * ph);
         if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-            let tint = if light {
-                Color32::from_white_alpha((48.0 + 28.0 * ph) as u8)
-            } else {
-                Color32::from_rgba_unmultiplied(26, 28, 34, (44.0 + 28.0 * ph) as u8)
-            };
             let mut style = crate::glass::Style::clear(crate::glass::Corner::Capsule, Some(tint), if light { 0.10 } else { 0.88 }, h);
             press.apply(&mut style);
             crate::glass::paint(ui, resp.id.with("card-hover-play-blur"), button_rect, style);
         } else {
-            let _ = base_rect;
-            ui.painter().circle_filled(press.rect.center() + vec2(0.0, 1.5), r, Color32::from_black_alpha((36.0 * h) as u8));
-            ui.painter().circle_filled(press.rect.center(), r, theme::shade((0.62 + 0.10 * ph) * h));
+            let radius = button_rect.width() * 0.5;
+            ui.painter().circle_filled(button_rect.center() + vec2(0.0, 1.5), radius, Color32::from_black_alpha((36.0 * h) as u8));
+            ui.painter().circle_filled(button_rect.center(), radius, tint.gamma_multiply(h));
         }
-        let glyph_col = if light {
-            theme::with_alpha(Color32::from_rgb(0x18, 0x14, 0x1c), h)
-        } else {
-            theme::with_alpha(Color32::WHITE, h)
-        };
+        let glyph_col = theme::with_alpha(symbol, h);
         play_pause_glyph(ui, press.rect.center(), 8.5 * press.scale, glyph_col, playing);
         play_hit = p.clicked();
     }

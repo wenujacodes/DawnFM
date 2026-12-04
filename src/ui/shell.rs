@@ -611,22 +611,14 @@ pub fn search_field(app: &mut App, ui: &mut Ui, width: f32) {
     let radius = 18.0;
     if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
         crate::glass::paint(ui, egui::Id::unique("page-search-glass"), rect, crate::glass::control(crate::glass::Corner::Capsule, theme::light(), focus * 0.65, 1.0));
-        if focus > 0.01 {
-            let stroke_color = theme::with_alpha(app.accent_color(), focus);
-            ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.5, stroke_color), egui::StrokeKind::Inside);
-        }
     } else if theme::light() {
         ui.painter().rect_filled(rect, radius, theme::glass(0.08));
-        if focus > 0.0 {
-            let stroke_color = theme::with_alpha(app.accent_color(), focus);
-            ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.5, stroke_color), egui::StrokeKind::Inside);
-        }
     } else {
         ui.painter().rect_filled(rect, radius, Color32::from_rgba_unmultiplied(255, 255, 255, 18));
-        if focus > 0.0 {
-            let stroke_color = theme::with_alpha(app.accent_color(), focus);
-            ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.5, stroke_color), egui::StrokeKind::Inside);
-        }
+    }
+    if focus > 0.0 {
+        let stroke = egui::Stroke::new(1.5, theme::glass(0.42 * focus));
+        ui.painter().rect_stroke(rect, radius, stroke, egui::StrokeKind::Inside);
     }
     icon_at(ui, pos2(rect.left() + 18.0, rect.center().y), icon::SEARCH, 15.0, theme::text_dim());
     let clearable = !app.search_text.is_empty();
@@ -652,7 +644,11 @@ pub fn search_field(app: &mut App, ui: &mut Ui, width: f32) {
             }
         });
     }
-    let edit = ui.put(
+    let mut edit_ui = ui.new_child(egui::UiBuilder::new().max_rect(inner));
+    edit_ui.visuals_mut().selection.bg_fill = theme::glass(0.25);
+    edit_ui.visuals_mut().selection.stroke.color = theme::text();
+    edit_ui.visuals_mut().text_cursor.stroke.color = theme::text();
+    let edit = edit_ui.put(
         inner,
         egui::TextEdit::singleline(&mut app.search_text)
             .hint_text(egui::RichText::new("Artists, Songs, Albums and Playlists").color(theme::text_faint()))
