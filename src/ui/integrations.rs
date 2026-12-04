@@ -140,25 +140,6 @@ impl App {
         }
     }
 
-    /// "Notify on song change": when a new song starts and the window isn't in front,
-    /// show it as a macOS notification.
-    pub(super) fn sync_notify(&mut self, ctx: &egui::Context) {
-        let Some(t) = self.playing_track().filter(|_| self.playing() && !self.buffering).cloned() else { return };
-        if self.notified.as_deref() == Some(t.id.as_str()) {
-            return;
-        }
-        // The song a launch picks up (or the first one played after it) isn't a change:
-        // the player bar says what's playing already.
-        let first = self.notified.is_none();
-        self.notified = Some(t.id.clone());
-        if first {
-            return;
-        }
-        if self.notify_songs && !ctx.input(|i| i.focused) {
-            crate::notify::post(crate::notify::text(&t.title, &t.artist_line()));
-        }
-    }
-
     pub(super) fn lastfm_sign_in(&mut self) {
         if self.lastfm_busy.swap(true, Ordering::Relaxed) {
             return;

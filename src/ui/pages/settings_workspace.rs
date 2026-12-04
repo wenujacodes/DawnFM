@@ -51,7 +51,6 @@ impl Tab {
         match self {
             Self::Appearance => {
                 super::settings_appearance(app, ui);
-                super::settings_notifications(app, ui);
                 super::settings_window(app, ui);
             }
             Self::Playback => {

@@ -28,7 +28,6 @@ pub mod media;
 pub mod menubar;
 pub mod model;
 pub mod motion;
-pub mod notify;
 pub mod opus;
 pub mod preset;
 pub mod proxy;

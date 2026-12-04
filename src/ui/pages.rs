@@ -2931,7 +2931,6 @@ fn settings_body(app: &mut App, ui: &mut Ui) {
     settings_playback(app, ui);
     settings_audio(app, ui);
     settings_downloads(ui);
-    settings_notifications(app, ui);
     settings_window(app, ui);
     settings_connections(app, ui);
     if !app.spotify_mode {
@@ -3518,16 +3517,6 @@ fn appearance_choice(ui: &mut Ui, mode: theme::Appearance, selected: bool) -> eg
     p.text(pos2(rect.center().x, rect.bottom() - 11.0), Align2::CENTER_CENTER, mode.label(),
         if selected { theme::semibold(11.0) } else { theme::regular(11.0) }, theme::text());
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
-}
-
-/// Settings › Notifications: what a song change says on the desktop.
-fn settings_notifications(app: &mut App, ui: &mut Ui) {
-    section_label(ui, "Notifications", None);
-    preference_card(ui, |ui| {
-        setting_row(ui, "Desktop notifications", Some("Show a macOS notification when a new song starts while the window isn't in front."), |ui| {
-            toggle(ui, &mut app.notify_songs, "Desktop notifications");
-        });
-    });
 }
 
 /// Settings › Window.

@@ -597,10 +597,6 @@ pub struct App {
     media_cover: Arc<std::sync::Mutex<Option<(String, String)>>>,
 
     // window
-    /// Settings › Window: a notification when a new song starts while the window isn't focused.
-    pub(super) notify_songs: bool,
-    /// The last song `sync_notify` saw start, so each one is announced once.
-    notified: Option<String>,
     /// Settings › Window: draw with wgpu (Vulkan) from the next start (renderer.rs).
     pub(super) wgpu_renderer: bool,
     /// The app icon (`appicon::ALL` id) shown on the window.
@@ -812,8 +808,6 @@ impl App {
             output_device: get("output_device").filter(|d| !d.is_empty()).map(|id| (id, get("output_device_name").unwrap_or_default())),
             output_devices: Vec::new(),
             updater: None,
-            notify_songs: get("notify_songs").is_some_and(|v| v == "1"),
-            notified: None,
             wgpu_renderer,
             exiting: false,
             window_hidden: false,
@@ -2001,7 +1995,6 @@ impl eframe::App for App {
             // eframe needs a visible viewport before it can create a child.
             self.show_window(ctx);
         }
-        self.sync_notify(ctx);
         self.sync_server_queue(ctx, now);
         self.tick_sleep(ctx);
         self.tick_updates(ctx, now);
@@ -2394,7 +2387,6 @@ impl eframe::App for App {
             storage.set_string("window", w.clone());
             self.good_window = Some(w);
         }
-        storage.set_string("notify_songs", b(self.notify_songs));
         storage.set_string("lyrics_drawer", b(self.lyrics_drawer));
         // The sidebar's playlist order, completed with any playlist that appeared since
         // it was last changed (so a drag can place them all).
