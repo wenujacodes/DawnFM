@@ -295,7 +295,7 @@ fn show(app: &mut App, ui: &mut Ui) {
         .frame(Frame::new().fill(pane))
         .show(ui, |ui| {
             ScrollArea::vertical()
-                .id_salt(("preferences-pane", nav.tab))
+                .id_salt(("preferences-pane", nav.tab, app.settings_window_visit))
                 .auto_shrink(false)
                 .show(ui, |ui| {
                     ui.set_opacity(opacity);

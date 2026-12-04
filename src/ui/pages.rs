@@ -1377,7 +1377,7 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
     let mut remove = None;
     let liked = app.liked.clone();
     let acts = &mut app.actions;
-    egui::ScrollArea::horizontal().id_salt("recent-searches-hscroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+    egui::ScrollArea::horizontal().id_salt(("recent-searches-hscroll", app.page_visit)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 14.0;
             for (i, r) in recents.iter().enumerate().filter(|(_, recent)| recent.is_spotify() == spotify) {

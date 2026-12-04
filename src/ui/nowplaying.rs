@@ -1197,7 +1197,7 @@ fn synced(app: &mut App, ui: &mut Ui, rect: Rect, id: &str, lyrics: &Lyrics, now
 fn plain_lyrics(app: &mut App, ui: &mut Ui, rect: Rect, lyrics: &Lyrics, bg_light: bool) {
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
     let default_text = if bg_light { Color32::BLACK } else { Color32::WHITE };
-    egui::ScrollArea::vertical().id_salt("plain-lyrics").auto_shrink(false).show(&mut child, |ui| {
+    egui::ScrollArea::vertical().id_salt(("plain-lyrics", app.lyrics_view_visit)).auto_shrink(false).show(&mut child, |ui| {
         let style = &app.look().lyrics;
         let size = (32.0 * style.size.clamp(0.6, 1.6)).min(rect.width() / 12.5).max(18.0);
         for l in &lyrics.lines {

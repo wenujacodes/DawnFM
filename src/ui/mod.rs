@@ -329,8 +329,13 @@ pub struct App {
     scroll_top: bool,
     /// Incremented on each page visit so scroll offset resets to the top instead of persisting.
     page_visit: u64,
+    /// Changes on each fresh presentation of a lyrics view.
+    lyrics_view_visit: u64,
+    lyrics_view_visible: bool,
     #[cfg(target_os = "macos")]
     settings_window_open: bool,
+    #[cfg(target_os = "macos")]
+    settings_window_visit: u64,
     #[cfg(target_os = "macos")]
     settings_window_focus: bool,
     #[cfg(target_os = "macos")]
@@ -740,8 +745,12 @@ impl App {
             page_changed: 0.0,
             scroll_top: true,
             page_visit: 0,
+            lyrics_view_visit: 0,
+            lyrics_view_visible: false,
             #[cfg(target_os = "macos")]
             settings_window_open: false,
+            #[cfg(target_os = "macos")]
+            settings_window_visit: 0,
             #[cfg(target_os = "macos")]
             settings_window_focus: false,
             #[cfg(target_os = "macos")]
@@ -1002,6 +1011,9 @@ impl App {
     fn go(&mut self, page: Page) {
         #[cfg(target_os = "macos")]
         if page == Page::Settings {
+            if !self.settings_window_open {
+                self.settings_window_visit = self.settings_window_visit.wrapping_add(1);
+            }
             self.settings_window_first_frame |= !self.settings_window_open;
             self.settings_window_open = true;
             self.settings_window_focus = true;
@@ -1884,6 +1896,13 @@ impl eframe::App for App {
         theme::watch_system_appearance(ctx);
         theme::align_macos_traffic_lights();
         self.lyric_view.release_hidden(ctx.cumulative_pass_nr());
+        let lyrics_visible = (self.np_open && self.np_tab == NpTab::Lyrics)
+            || (!self.np_open && self.lyrics_drawer && !self.queue_open);
+        if lyrics_visible && !self.lyrics_view_visible {
+            self.lyric_view.reset();
+            self.lyrics_view_visit = self.lyrics_view_visit.wrapping_add(1);
+        }
+        self.lyrics_view_visible = lyrics_visible;
         let now = ctx.input(|i| i.time);
 
         // Mouse visibility in full-screen player: hides after 3.5 seconds of inactivity.
