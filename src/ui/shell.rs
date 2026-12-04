@@ -440,10 +440,8 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let pl_h = (ui.available_height() - bottom_h).max(0.0);
         ui.allocate_ui(vec2(ui.available_width(), pl_h), |ui| {
             if !app.active_logged_in() {
-                ui.label(egui::RichText::new(t!("sign_in_to_see_playlists")).color(theme::text_dim()));
-                ui.add_space(8.0);
-                if widgets::pill(ui, &t!("settings"), None, false).clicked() {
-                    go_to = Some(Page::Settings);
+                if widgets::pill(ui, "Log in", Some(icon::CIRCLE_USER), true).clicked() {
+                    app.go_account_settings();
                 }
                 return;
             }
@@ -784,12 +782,26 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         let light = theme::light();
         let p_col = app.page_color(&ctx);
         if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+            // Match the sidebar's restrained glass: blur and refract the live page,
+            // while keeping the material neutral instead of picking up album colors.
             let tint = if light {
-                theme::with_alpha(theme::lerp_color(p_col, Color32::WHITE, 0.78), 0.22)
+                Color32::from_white_alpha(24)
             } else {
-                theme::with_alpha(theme::lerp_color(p_col, Color32::from_rgb(0x16, 0x16, 0x18), 0.55), 0.22)
+                Color32::from_rgba_unmultiplied(28, 28, 30, 42)
             };
-            let style = crate::glass::Style::regular(crate::glass::Corner::Capsule, Some(tint), if light { 0.08 } else { 0.90 }, 1.0);
+            let mut style = crate::glass::Style::thick(crate::glass::Corner::Capsule, Some(tint), if light { 0.08 } else { 0.90 }, 1.0);
+            style.material.blur = 14.0;
+            style.material.refraction = 18.0;
+            style.material.depth = 12.0;
+            style.material.outer_refraction = 3.0;
+            style.material.outer_depth = 3.0;
+            style.material.dispersion = 0.04;
+            style.material.corner_dispersion = 0.0;
+            style.material.saturation = 0.82;
+            style.material.rim = 0.46;
+            style.material.rim_base = 0.18;
+            style.material.light_spill = 0.06;
+            style.material.inner_glow = 0.035;
             crate::glass::paint(ui, egui::Id::unique("player-bar-liquid-glass"), cap, style);
         } else {
             let fill = if light {

@@ -347,6 +347,8 @@ pub struct App {
     settings_window_focus: bool,
     #[cfg(target_os = "macos")]
     settings_window_first_frame: bool,
+    #[cfg(target_os = "macos")]
+    settings_connections_pending: bool,
     loading: bool,
     /// The current page's request failed with nothing cached: show a retry, not a skeleton.
     load_failed: bool,
@@ -786,6 +788,8 @@ impl App {
             settings_window_focus: false,
             #[cfg(target_os = "macos")]
             settings_window_first_frame: false,
+            #[cfg(target_os = "macos")]
+            settings_connections_pending: false,
             loading: false,
             load_failed: false,
             page_retry_at: None,
@@ -1091,6 +1095,22 @@ impl App {
         self.back.push(prev);
         self.forward.clear();
         self.page_loaded();
+    }
+
+    /// Open Settings directly at the account sign-in controls.
+    pub(super) fn go_account_settings(&mut self) {
+        #[cfg(target_os = "macos")]
+        {
+            if !self.settings_window_open {
+                self.settings_window_visit = self.settings_window_visit.wrapping_add(1);
+            }
+            self.settings_window_first_frame |= !self.settings_window_open;
+            self.settings_window_open = true;
+            self.settings_window_focus = true;
+            self.settings_connections_pending = true;
+        }
+        #[cfg(not(target_os = "macos"))]
+        self.go(Page::Settings);
     }
 
     fn nav_back(&mut self) {
@@ -2217,7 +2237,12 @@ impl eframe::App for App {
             let side_alpha = app_style.sidebar_alpha.clamp(0.0, 1.0);
             // The logo's row is 32 points tall.
             // The macOS window buttons sit over the sidebar's top-left: start below them.
-            let side_margin = egui::Margin { left: 14, right: 14, top: titlebar::top_margin(16, 32.0).max(titlebar::MAC_BUTTONS_CLEAR), bottom: 16 };
+            let side_margin = egui::Margin {
+                left: 14,
+                right: 14,
+                top: titlebar::top_margin(16, 32.0).max(titlebar::MAC_BUTTONS_CLEAR),
+                bottom: 16,
+            };
             let side_fill = self.sidebar_fill(&ctx, side_alpha);
             let glass_sidebar = matches!(app_style.sidebar, SidebarStyle::Glass | SidebarStyle::Floating);
             let side_frame = match app_style.sidebar {
@@ -2254,6 +2279,22 @@ impl eframe::App for App {
                             ))
                         };
                         let mut style = crate::glass::Style::thick(corner, tint, if light { 0.08 } else { 0.90 }, 1.0);
+                        // Keep the live backdrop soft and recognizable through the panel,
+                        // with a quiet bevel instead of the stronger liquid-color pickup.
+                        style.material.blur = 15.0;
+                        style.material.saturation = 0.82;
+                        style.material.dispersion = 0.045;
+                        style.material.corner_dispersion = 0.0;
+                        style.material.rim = 0.44;
+                        style.material.rim_base = 0.18;
+                        style.material.light_spill = 0.06;
+                        style.material.inner_glow = 0.035;
+                        if light {
+                            // The stock light preset lifts the glass face close to white.
+                            // Lower it enough for Home's warm gradient to show through.
+                            style.material.light_range = (0.40, 0.78);
+                            style.material.dark_range = (0.22, 0.58);
+                        }
                         if app_style.sidebar == SidebarStyle::Floating {
                             style.material.rim = 0.30;
                             style.material.rim_base = 0.16;
@@ -2402,7 +2443,7 @@ impl eframe::App for App {
         // The transparent macOS window can otherwise read as a black edge in dark
         // mode. Give the app's outer frame a restrained light-gray outline.
         if !is_fs && layout != mini::Layout::Mini {
-            let stroke_color = if light { Color32::from_black_alpha(38) } else { Color32::from_white_alpha(76) };
+            let stroke_color = if light { Color32::from_black_alpha(38) } else { Color32::from_gray(58) };
             ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("app-window-outline")))
                 .rect_stroke(
                     screen.shrink(0.5),

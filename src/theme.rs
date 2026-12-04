@@ -383,8 +383,8 @@ pub(crate) fn apply_window_vibrancy(window: &objc2::runtime::AnyObject) {
 #[cfg(not(target_os = "macos"))]
 pub fn apply_native_vibrancy() {}
 
-/// Lowers the macOS `NSTitlebarContainerView` slightly so the window's traffic light buttons
-/// sit on the same ~22 pt vertical centerline as the floating header capsules.
+/// Aligns macOS traffic lights with the sidebar icon column and lowers them slightly to
+/// share the header controls' vertical centerline.
 #[cfg(target_os = "macos")]
 pub fn align_macos_traffic_lights() {
     use objc2::msg_send;
@@ -393,6 +393,7 @@ pub fn align_macos_traffic_lights() {
     use objc2_foundation::{NSPoint, NSRect};
 
     const EXTRA_TOP: f64 = 7.0;
+    const SIDEBAR_ICON_LEADING_X: f64 = 30.5;
     const NS_FULLSCREEN_MASK: usize = 1 << 14;
 
     let Some(window) = macos_window("Dawn FM") else { return };
@@ -412,6 +413,8 @@ pub fn align_macos_traffic_lights() {
 
         let theme_bounds: NSRect = msg_send![&*theme_frame, bounds];
         let container_frame: NSRect = msg_send![&*container, frame];
+        let titlebar_frame: NSRect = msg_send![&*titlebar_view, frame];
+        let close_frame: NSRect = msg_send![&*close_btn, frame];
         let flipped: Bool = msg_send![&*theme_frame, isFlipped];
         let target_y = if flipped.as_bool() {
             EXTRA_TOP
@@ -421,6 +424,22 @@ pub fn align_macos_traffic_lights() {
         if (container_frame.origin.y - target_y).abs() > 0.5 {
             let origin = NSPoint::new(container_frame.origin.x, target_y);
             let () = msg_send![&*container, setFrameOrigin: origin];
+        }
+
+        // Move the controls themselves; shifting NSTitlebarContainerView would also
+        // move/clip the full-width titlebar. Compute from the current frames so repeated
+        // calls stay idempotent and AppKit can still lay them out after a resize.
+        let current_close_x = container_frame.origin.x + titlebar_frame.origin.x + close_frame.origin.x;
+        let shift_x = theme_bounds.origin.x + SIDEBAR_ICON_LEADING_X - current_close_x;
+        if shift_x.abs() > 0.5 {
+            for index in 0usize..3 {
+                let button: Option<Retained<AnyObject>> = msg_send![&*window, standardWindowButton: index];
+                if let Some(button) = button {
+                    let frame: NSRect = msg_send![&*button, frame];
+                    let origin = NSPoint::new(frame.origin.x + shift_x, frame.origin.y);
+                    let () = msg_send![&*button, setFrameOrigin: origin];
+                }
+            }
         }
     }
 }

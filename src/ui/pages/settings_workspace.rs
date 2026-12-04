@@ -191,9 +191,20 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
         ctx.request_repaint_of(ViewportId::ROOT);
         return;
     }
+    let open_connections = std::mem::take(&mut app.settings_connections_pending);
     if std::mem::take(&mut app.settings_window_first_frame) {
         prepare_native_window();
-        ctx.data_mut(|data| data.remove::<Navigation>(egui::Id::unique("preferences-navigation")));
+        let navigation = Navigation {
+            tab: if open_connections { Tab::Connections } else { Tab::Appearance },
+            changed_at: None,
+        };
+        ctx.data_mut(|data| data.insert_temp(egui::Id::unique("preferences-navigation"), navigation));
+    } else if open_connections {
+        let id = egui::Id::unique("preferences-navigation");
+        let mut navigation: Navigation = ctx.data(|data| data.get_temp(id)).unwrap_or_default();
+        navigation.tab = Tab::Connections;
+        navigation.changed_at = Some(ctx.input(|input| input.time));
+        ctx.data_mut(|data| data.insert_temp(id, navigation));
     }
     if std::mem::take(&mut app.settings_window_focus) {
         ctx.send_viewport_cmd(ViewportCommand::Focus);
