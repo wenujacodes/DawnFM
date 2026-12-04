@@ -3244,7 +3244,7 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
         });
         if !app.automix {
             divider(ui);
-            setting_row(ui, "Crossfade songs", inline_settings_description("Blend the end of each song into the start of the next."), |ui| {
+            setting_row(ui, "Crossfade songs", None, |ui| {
                 if toggle(ui, &mut app.crossfade, "Crossfade songs").changed() {
                     app.set_crossfade();
                 }
@@ -3374,6 +3374,46 @@ fn settings_downloads(ui: &mut Ui) {
 fn settings_appearance(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Appearance", None);
     preference_card(ui, |ui| {
+        let language_label = match app.language.as_str() {
+            "en" => "English",
+            "fr" => "Français",
+            "de" => "Deutsch",
+            "es" => "Español",
+            "ja" => "日本語",
+            _ => "System Default",
+        };
+        let mut language_pick = None;
+        setting_row(ui, "Language", None, |ui| {
+            let btn = dropdown_button(ui, language_label, 190.0, "Language");
+            widgets::popup_menu(&btn, None, |ui| {
+                ui.set_width(190.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(4.0);
+                for (code, label) in [
+                    ("system", "System Default"),
+                    ("en", "English"),
+                    ("fr", "Français"),
+                    ("de", "Deutsch"),
+                    ("es", "Español"),
+                    ("ja", "日本語"),
+                ] {
+                    if option_row(ui, label, app.language == code).clicked() {
+                        language_pick = Some(code.to_owned());
+                        ui.close();
+                    }
+                }
+                ui.add_space(4.0);
+            });
+        });
+        if let Some(language) = language_pick {
+            app.language = language;
+            if app.language == "system" {
+                crate::i18n::detect_and_set_locale();
+            } else {
+                crate::i18n::set_locale(&app.language);
+            }
+        }
+        divider(ui);
         #[cfg(target_os = "macos")]
         setting_row(ui, "Mode", None, |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
@@ -3409,7 +3449,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
         divider(ui);
         // The built-in look's colour: its accent, and the tint of every page.
         if app.look().id == crate::preset::DEFAULT_ID {
-            setting_row(ui, "Colour", inline_settings_description("Follow your system accent colour, or pick one of your own."), |ui| {
+            setting_row(ui, "Colour", None, |ui| {
                 use crate::preset::COLOURS;
                 const SIDE: f32 = 20.0;
                 const GAP: f32 = 5.0;
@@ -3443,7 +3483,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             divider(ui);
         }
 
-        setting_row(ui, "Size", inline_settings_description("Change the size of the interface. Select the percentage to return to 100%."), |ui| {
+        setting_row(ui, "Size", None, |ui| {
             // Right to left: larger, the size (a click resets it), smaller.
             let ctx = ui.ctx().clone();
             let z = ctx.zoom_factor();
@@ -3479,7 +3519,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Home gradient", inline_settings_description("Show a soft ambient artwork gradient behind the Home page."), |ui| {
+        setting_row(ui, "Home gradient", None, |ui| {
             toggle(ui, &mut app.home_gradient, "Home gradient");
             if app.spotify_mode {
                 app.home_gradient_spotify = app.home_gradient;
@@ -3540,7 +3580,7 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
         if app.wgpu_renderer != (crate::renderer::active() == crate::renderer::Renderer::Wgpu) {
             divider(ui);
             let mut restart = false;
-            setting_row(ui, "Restart to apply", inline_settings_description("The app draws with the new renderer from the next start."), |ui| {
+            setting_row(ui, "Restart to apply", None, |ui| {
                 restart = pill(ui, "Restart now", None, true).clicked();
             });
             if restart {
@@ -3959,11 +3999,6 @@ pub fn settings_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
             ui.set_width(ui.available_width());
             body(ui);
         });
-}
-
-/// Keep the existing row descriptions on the in-app Settings page.
-fn inline_settings_description(description: &str) -> Option<&str> {
-    (!cfg!(target_os = "macos")).then_some(description)
 }
 
 /// A settings row: title and description on the left, the control on the right.

@@ -61,7 +61,8 @@ Most desktop music players force a compromise. Official apps feel like slow, clu
 
 ### Designed to Live Beside Your Work
 - **Always-on-Top Mini Player (`⌥⌘M`)**: Collapse the app into a slim floating strip that remembers where you put it.
-- **Native OS Touches Everywhere**: macOS vibrancy, Dock playback controls, native macOS Share sheets, Windows frameless window controls & system tray minimize, Sleep Timer, Discord Rich Presence, Last.fm scrobbling (with offline queue), 5 UI languages, and automatic GitHub updates.
+- **Native OS Touches Everywhere**: macOS vibrancy, Dock playback controls, native macOS Share sheets, Windows frameless window controls & system tray minimize, Sleep Timer, Discord Rich Presence, Last.fm scrobbling (with offline queue), and automatic GitHub updates.
+- **Localized Interface**: By default, Dawn FM follows your macOS or Windows system language at startup. Choose English, French, German, Spanish, or Japanese in Settings to override it; the choice applies immediately and is remembered. Unsupported system languages fall back to English.
 
 ---
 

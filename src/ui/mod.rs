@@ -494,6 +494,8 @@ pub struct App {
     chrome_applied: Option<String>,
     /// Light or dark pages (the ytm-rs theme's; see `light_pages`).
     appearance: theme::Appearance,
+    /// `system` follows the OS language; otherwise this is a supported locale code.
+    language: String,
     reactive_bg: bool,
     home_gradient: bool,
     home_gradient_ytm: bool,
@@ -679,6 +681,16 @@ impl App {
         storage: Option<&dyn eframe::Storage>,
     ) -> Self {
         let get = |k: &str| storage.and_then(|s| s.get_string(k));
+        let language = get("language")
+            .filter(|value| value == "system" || crate::i18n::SUPPORTED_LOCALES.contains(&value.as_str()))
+            .unwrap_or_else(|| "system".to_owned());
+        if language == "system" {
+            crate::i18n::detect_and_set_locale();
+        } else if crate::i18n::SUPPORTED_LOCALES.contains(&language.as_str()) {
+            crate::i18n::set_locale(&language);
+        } else {
+            crate::i18n::detect_and_set_locale();
+        }
         // Dev hook: YTM_FONT=<font name> tries a font without saving it.
         theme::set_font_choice(&dev_var("YTM_FONT").map(str::to_owned).or_else(|| get("font")).unwrap_or_default());
         let discord_enabled = get("discord_enabled").is_none_or(|v| v == "1");
@@ -896,6 +908,7 @@ impl App {
             chrome_applied: None,
             // Dev hook: YTM_APPEARANCE=light|dark|system tries a mode without saving it.
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
+            language,
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
             home_gradient: if spotify_mode { home_gradient_spotify } else { home_gradient_ytm },
             home_gradient_ytm,
@@ -2499,6 +2512,7 @@ impl eframe::App for App {
             storage.set_string("last_version", crate::update::current_version());
         }
         storage.set_string("discord_enabled", b(self.discord_enabled));
+        storage.set_string("language", self.language.clone());
         if dev_var("YTM_APPEARANCE").is_none() {
             storage.set_string("appearance", self.appearance.key().to_owned());
         }

@@ -255,6 +255,12 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
         })
         .build_in(&window)?;
 
+    // On Windows, a sign-in window in its own process can be created behind its
+    // launcher even though it was opened from a foreground click. Activate it once
+    // the WebView is ready so it reliably comes in front of Dawn FM.
+    #[cfg(target_os = "windows")]
+    window.set_focus();
+
     let mut outcome = Outcome::Cancelled;
     event_loop.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
