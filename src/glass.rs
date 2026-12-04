@@ -264,6 +264,17 @@ pub fn control(corner: impl Into<Corner>, light: bool, hover: f32, alpha: f32) -
     Style::regular(corner, Some(tint), if light { 0.08 } else { 0.90 }, alpha)
 }
 
+/// Glass preset for text inputs: a restrained edge and shadow keep hint text easy
+/// to read without making the field look like a raised capsule.
+pub fn input(corner: impl Into<Corner>, light: bool, hover: f32, alpha: f32) -> Style {
+    let mut style = control(corner, light, hover, alpha);
+    style.material.shadow = 0.035;
+    style.material.shadow_radius = 8.0;
+    style.material.shadow_y = 2.0;
+    style.material.dark_edge *= 0.55;
+    style
+}
+
 /// Liquid Glass preset for floating surfaces (menus, modals, drag previews, floating bars).
 pub fn panel(corner: impl Into<Corner>, light: bool, alpha: f32) -> Style {
     let tint = if light {

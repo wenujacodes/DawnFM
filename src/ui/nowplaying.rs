@@ -4,7 +4,7 @@
 
 use egui::{Color32, Rect, Sense, Ui, Vec2, pos2, vec2};
 
-use super::widgets::{self, icon_at, named, text_at};
+use super::widgets::{self, icon_at, named};
 use super::{Action, App, NpTab, Repeat, karaoke};
 use crate::i18n::t;
 use crate::lyrics::{Lyrics, Sync};
@@ -951,19 +951,6 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
         };
     }
 
-    if no_lyrics && app.np_tab == NpTab::Lyrics {
-        // A brief note, faded out after a few seconds.
-        let since = ui.ctx().memory_mut(|m| *m.data.get_temp_mut_or_insert_with(egui::Id::unique(("no-lyrics", &track.id)), || now));
-        let a = (1.0 - ((now - since - 3.0) / 1.0) as f32).clamp(0.0, 1.0);
-        if a > 0.0 {
-            let base = if bg_light { Color32::BLACK } else { Color32::WHITE };
-            let c = theme::with_alpha(base, a * 0.90);
-            text_at(ui, pos2(x0, ty + 40.0), &t!("no_lyrics_for_this_song"), theme::regular(14.0), c, w);
-            // Frames only for the fade-out.
-            let wait = (since + 3.0 - now).max(0.0);
-            ui.ctx().request_repaint_after(std::time::Duration::from_secs_f64(if wait > 0.0 { wait } else { 0.033 }));
-        }
-    }
 }
 
 // ------------------------------------------------------------------ lyrics

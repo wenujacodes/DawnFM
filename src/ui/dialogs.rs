@@ -243,7 +243,8 @@ fn text_field_styled(ui: &mut Ui, label: &str, text: &mut String, multiline: boo
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), if multiline { 96.0 } else { 42.0 }), Sense::hover());
     // Painted first, so the text box draws over it.
     let bg = ui.painter().add(egui::Shape::Noop);
-    let inner = rect.shrink2(vec2(14.0, if multiline { 10.0 } else { 4.0 }));
+    let radius = 8.0;
+    let inner = rect.shrink2(vec2(18.0, if multiline { 10.0 } else { 7.0 }));
     let edit = if multiline {
         egui::TextEdit::multiline(text).desired_rows(4)
     } else {
@@ -255,14 +256,14 @@ fn text_field_styled(ui: &mut Ui, label: &str, text: &mut String, multiline: boo
     );
     let focus = theme::anim_bool(ui.ctx(), resp.id.with("focus"), resp.has_focus(), 0.15);
     if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-        crate::glass::paint_at(ui, bg, resp.id.with("glass"), rect, crate::glass::control(10.0, theme::light(), focus * 0.65, 1.0));
+        crate::glass::paint_at(ui, bg, resp.id.with("glass"), rect, crate::glass::input(radius, theme::light(), focus * 0.65, 1.0));
         if focus > 0.01 {
-            ui.painter().rect_stroke(rect, 10.0, egui::Stroke::new(1.5, theme::glass(0.24 * focus)), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, radius, egui::Stroke::new(1.5, theme::glass(0.24 * focus)), egui::StrokeKind::Inside);
         }
     } else {
         ui.painter().set(bg, egui::Shape::Vec(vec![
-            egui::Shape::rect_filled(rect, 10.0, theme::glass(0.08 + 0.03 * focus)),
-            egui::Shape::rect_stroke(rect, 10.0, egui::Stroke::new(1.0, theme::glass(0.06 + 0.18 * focus)), egui::StrokeKind::Inside),
+            egui::Shape::rect_filled(rect, radius, theme::glass(0.08 + 0.03 * focus)),
+            egui::Shape::rect_stroke(rect, radius, egui::Stroke::new(1.0, theme::glass(0.06 + 0.18 * focus)), egui::StrokeKind::Inside),
         ]));
     }
     resp

@@ -305,8 +305,8 @@ fn setup(app: &mut App, ui: &mut Ui) {
                 dim(ui, "Or paste any playlist link");
                 ui.add_space(6.0);
                 let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
-                ui.painter().rect_filled(rect, 10.0, theme::glass(0.08));
-                let inner = rect.shrink2(vec2(14.0, 4.0));
+                ui.painter().rect_filled(rect, 8.0, theme::glass(0.08));
+                let inner = rect.shrink2(vec2(18.0, 7.0));
                 let edit = ui.put(
                     inner,
                     egui::TextEdit::singleline(&mut app.xfer.link)
@@ -539,8 +539,8 @@ fn destination(app: &mut App, ui: &mut Ui, chosen: Option<&Entry>, accent: Color
     dim(ui, "Name");
     ui.add_space(6.0);
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), Sense::hover());
-    ui.painter().rect_filled(rect, 10.0, theme::glass(0.08));
-    let inner = rect.shrink2(vec2(14.0, 4.0));
+    ui.painter().rect_filled(rect, 8.0, theme::glass(0.08));
+    let inner = rect.shrink2(vec2(18.0, 7.0));
     ui.put(
         inner,
         egui::TextEdit::singleline(&mut app.xfer.name)
