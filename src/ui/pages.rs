@@ -14,6 +14,7 @@ use crate::i18n::t;
 use crate::model::{Card, ShelfKind, Target, Track};
 use crate::theme::{self, icon};
 
+#[cfg(target_os = "macos")]
 mod settings_workspace;
 
 const CARD: f32 = 180.0;
@@ -2904,8 +2905,43 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
 
 // ------------------------------------------------------------------ settings
 
+#[cfg(target_os = "macos")]
 pub(super) fn settings(app: &mut App, ui: &mut Ui) {
     settings_workspace::show(app, ui);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn settings(app: &mut App, ui: &mut Ui) {
+    // One centred column; every section shares its width.
+    let avail = ui.available_width();
+    let w = avail.min(920.0);
+    ui.horizontal(|ui| {
+        ui.add_space(((avail - w) / 2.0).max(0.0));
+        ui.vertical(|ui| {
+            ui.set_width(w);
+            settings_body(app, ui);
+            ui.add_space(40.0);
+        });
+    });
+}
+
+#[cfg(not(target_os = "macos"))]
+fn settings_body(app: &mut App, ui: &mut Ui) {
+    page_title(ui, "Settings");
+    settings_account(app, ui);
+    settings_appearance(app, ui);
+    settings_playback(app, ui);
+    settings_audio(app, ui);
+    settings_downloads(ui);
+    settings_notifications(app, ui);
+    settings_window(app, ui);
+    settings_connections(app, ui);
+    if !app.spotify_mode {
+        super::transfer::settings_section(app, ui);
+    }
+    settings_network(app, ui);
+    settings_shortcuts(ui);
+    settings_updates(app, ui);
 }
 
 /// Settings › Updates: the version, what the updater is doing, and a button to check
@@ -3344,6 +3380,7 @@ fn settings_downloads(ui: &mut Ui) {
 fn settings_appearance(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Appearance", None);
     preference_card(ui, |ui| {
+        #[cfg(target_os = "macos")]
         setting_row(ui, "Mode", Some("Choose the app’s appearance. System follows your device."), |ui| {
             ui.spacing_mut().item_spacing.x = 5.0;
             for mode in theme::Appearance::ALL.into_iter().rev() {
@@ -3352,6 +3389,29 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 }
             }
         });
+        #[cfg(not(target_os = "macos"))]
+        {
+            let desc = "Light or dark pages. System follows your system's setting. Now playing stays dark, over the album art.";
+            let mut pick = None;
+            setting_row(ui, "Mode", Some(desc), |ui| {
+                let btn = dropdown_button(ui, app.appearance.label(), 160.0, "Mode");
+                widgets::popup_menu(&btn, None, |ui| {
+                    ui.set_width(160.0);
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    ui.add_space(4.0);
+                    for a in theme::Appearance::ALL {
+                        if option_row(ui, a.label(), a == app.appearance).clicked() {
+                            pick = Some(a);
+                            ui.close();
+                        }
+                    }
+                    ui.add_space(4.0);
+                });
+            });
+            if let Some(a) = pick {
+                app.appearance = a;
+            }
+        }
         divider(ui);
         // The built-in look's colour: its accent, and the tint of every page.
         if app.look().id == crate::preset::DEFAULT_ID {
@@ -3431,6 +3491,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
     });
 }
 
+#[cfg(target_os = "macos")]
 fn appearance_choice(ui: &mut Ui, mode: theme::Appearance, selected: bool) -> egui::Response {
     let (rect, response) = ui.allocate_exact_size(vec2(59.0, 60.0), Sense::click());
     response.widget_info(|| egui::WidgetInfo::selected(egui::Role::RadioButton, true, selected, mode.label()));
@@ -3462,7 +3523,6 @@ fn appearance_choice(ui: &mut Ui, mode: theme::Appearance, selected: bool) -> eg
 }
 
 /// Settings › Notifications: what a song change says on the desktop.
-#[cfg(target_os = "macos")]
 fn settings_notifications(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Notifications", None);
     preference_card(ui, |ui| {
@@ -3540,48 +3600,66 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
 
 /// Settings › Keyboard shortcuts.
 fn settings_shortcuts(ui: &mut Ui) {
-    section_label(ui, "Keyboard shortcuts", None);
-    preference_card(ui, |ui| {
-        let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
-        let option = if cfg!(target_os = "macos") { "⌥" } else { "Alt" };
-        let keys: &[(&str, &[&str])] = &[
-            ("Play / pause", &["Space"]),
-            ("Next / previous song", &[command, "→ / ←"]),
-            ("Volume up / down", &[command, "↑ / ↓"]),
-            ("Search", &[command, "F"]),
-            ("Lyrics panel", &[command, "L"]),
-            ("Settings", &[command, ","]),
-            ("Larger / smaller", &[command, "+ / −"]),
-            ("Actual size", &[command, "0"]),
-            ("Mini player", &[option, command, "M"]),
-            ("Lyrics in now playing", &["L"]),
-            ("Queue", &["Q"]),
-            ("Full-screen lyrics (in now playing)", &["F"]),
-            ("Back / forward", &[option, "← / →"]),
-            ("Close now playing", &["Esc"]),
-        ];
-        for (i, (what, combo)) in keys.iter().enumerate() {
-            if i > 0 {
-                divider(ui);
-            }
-            let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-            ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, *what, theme::regular(14.0), theme::text());
-            let mut x = rect.right();
-            for (j, k) in combo.iter().enumerate().rev() {
-                x = keycap(ui, pos2(x, rect.center().y), k) - 6.0;
-                if j > 0 {
-                    let plus = ui.painter().text(pos2(x, rect.center().y), Align2::RIGHT_CENTER, "+", theme::regular(13.0), theme::text_dim());
-                    x = plus.left() - 6.0;
-                }
+    #[cfg(target_os = "macos")]
+    {
+        section_label(ui, "Keyboard shortcuts", None);
+        preference_card(ui, shortcut_rows);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let open = section_fold(ui, "Keyboard shortcuts");
+        fold_body(ui, fold_state(ui, "Keyboard shortcuts").0, open, |ui| settings_card(ui, shortcut_rows));
+    }
+}
+
+fn shortcut_rows(ui: &mut Ui) {
+    let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
+    let option = if cfg!(target_os = "macos") { "⌥" } else { "Alt" };
+    let keys: &[(&str, &[&str])] = &[
+        ("Play / pause", &["Space"]),
+        ("Next / previous song", &[command, "→ / ←"]),
+        ("Volume up / down", &[command, "↑ / ↓"]),
+        ("Search", &[command, "F"]),
+        ("Lyrics panel", &[command, "L"]),
+        ("Settings", &[command, ","]),
+        ("Larger / smaller", &[command, "+ / −"]),
+        ("Actual size", &[command, "0"]),
+        ("Mini player", &[option, command, "M"]),
+        ("Lyrics in now playing", &["L"]),
+        ("Queue", &["Q"]),
+        ("Full-screen lyrics (in now playing)", &["F"]),
+        ("Back / forward", &[option, "← / →"]),
+        ("Close now playing", &["Esc"]),
+    ];
+    for (i, (what, combo)) in keys.iter().enumerate() {
+        if i > 0 {
+            divider(ui);
+        }
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+        ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, *what, theme::regular(14.0), theme::text());
+        let mut x = rect.right();
+        for (j, k) in combo.iter().enumerate().rev() {
+            x = keycap(ui, pos2(x, rect.center().y), k) - 6.0;
+            if j > 0 {
+                let plus = ui.painter().text(pos2(x, rect.center().y), Align2::RIGHT_CENTER, "+", theme::regular(13.0), theme::text_dim());
+                x = plus.left() - 6.0;
             }
         }
-    });
+    }
 }
 
 /// Settings › Network: proxy configuration and connection testing.
 fn settings_network(app: &mut App, ui: &mut Ui) {
-    section_label(ui, "Network", None);
-    preference_card(ui, |ui| network(app, ui));
+    #[cfg(target_os = "macos")]
+    {
+        section_label(ui, "Network", None);
+        preference_card(ui, |ui| network(app, ui));
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let open = section_fold(ui, "Network");
+        fold_body(ui, fold_state(ui, "Network").0, open, |ui| settings_card(ui, |ui| network(app, ui)));
+    }
 }
 
 /// Settings › Network: the proxy everything goes through, a connection test, and a
@@ -3787,6 +3865,73 @@ pub(super) fn section_label(ui: &mut Ui, title: &str, value: Option<&str>) {
     ui.add_space(10.0);
 }
 
+/// Whether a folding part of Settings is open (remembered; closed at first).
+#[cfg(not(target_os = "macos"))]
+fn fold_state(ui: &Ui, key: &str) -> (egui::Id, bool) {
+    let id = egui::Id::unique(("settings-fold", key));
+    (id, ui.data_mut(|d| *d.get_persisted_mut_or_default::<bool>(id)))
+}
+
+/// A chevron that turns as `open` animates.
+#[cfg(not(target_os = "macos"))]
+fn chevron(ui: &Ui, at: egui::Pos2, id: egui::Id, open: bool, color: Color32) {
+    let k = theme::anim_bool(ui.ctx(), id.with("turn"), open, 0.2);
+    // Drawn, not the font's two glyphs: it turns through the quarter between them.
+    let (sin, cos) = (k * std::f32::consts::FRAC_PI_2).sin_cos();
+    let turn = |x: f32, y: f32| at + vec2(x * cos - y * sin, x * sin + y * cos);
+    let points = vec![turn(-2.0, -4.5), turn(2.5, 0.0), turn(-2.0, 4.5)];
+    ui.painter().add(egui::Shape::line(points, egui::Stroke::new(1.7, color)));
+}
+
+/// A fold's body, opening and closing over a fifth of a second rather than all at once:
+/// laid out at its full height and clipped to the part that's open, fading as it goes.
+/// The height is the one measured the frame before.
+#[cfg(not(target_os = "macos"))]
+fn fold_body(ui: &mut Ui, id: egui::Id, open: bool, body: impl FnOnce(&mut Ui)) {
+    let t = theme::anim_bool(ui.ctx(), id.with("body"), open, 0.22);
+    if t <= 0.0 {
+        return;
+    }
+    let height_id = id.with("body-h");
+    let full: f32 = ui.data(|d| d.get_temp(height_id)).unwrap_or(0.0);
+    let at = ui.cursor().min;
+    let w = ui.available_width();
+    let shown = Rect::from_min_size(at, vec2(w, if t >= 1.0 { full } else { full * t }));
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(height_id).max_rect(Rect::from_min_size(at, vec2(w, full.max(1.0)))));
+    if t < 1.0 {
+        child.set_clip_rect(shown.intersect(ui.clip_rect()));
+        child.multiply_opacity(t);
+        super::animate(ui.ctx());
+    }
+    body(&mut child);
+    let measured = child.min_rect().height();
+    if (measured - full).abs() > 0.5 {
+        // First shown, or its content changed: the room it takes follows next frame.
+        ui.data_mut(|d| d.insert_temp(height_id, measured));
+        ui.ctx().request_repaint();
+    }
+    ui.allocate_rect(Rect::from_min_size(at, vec2(w, if t >= 1.0 { measured } else { full * t })), Sense::hover());
+}
+
+/// A section heading that folds its section away; a click toggles it. True when open.
+#[cfg(not(target_os = "macos"))]
+fn section_fold(ui: &mut Ui, title: &str) -> bool {
+    let (id, mut open) = fold_state(ui, title);
+    ui.add_space(30.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
+    let resp = named(resp, title).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if resp.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_persisted(id, open));
+    }
+    let h = if resp.hovered() { 1.0 } else { 0.0 };
+    ui.painter().text(pos2(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, title, theme::bold(20.0), theme::text());
+    chevron(ui, pos2(rect.right() - 10.0, rect.center().y), id, open, theme::lerp_color(theme::text_dim(), theme::text(), h));
+    ui.add_space(10.0);
+    open
+}
+
+#[cfg(target_os = "macos")]
 pub(super) fn preference_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     egui::Frame::new()
         .fill(theme::glass(0.035))
@@ -3797,6 +3942,11 @@ pub(super) fn preference_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
             ui.set_width(ui.available_width());
             body(ui);
         });
+}
+
+#[cfg(not(target_os = "macos"))]
+pub(super) fn preference_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    settings_card(ui, body);
 }
 
 pub fn settings_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
@@ -3811,6 +3961,7 @@ pub fn settings_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
 /// A settings row: title and description on the left, the control on the right.
 pub(super) fn setting_row(ui: &mut Ui, title: &str, desc: Option<&str>, control: impl FnOnce(&mut Ui)) {
     let w = ui.available_width();
+    #[cfg(target_os = "macos")]
     if w < 440.0 {
         ui.add_space(8.0);
         ui.label(RichText::new(title).font(theme::semibold(15.5)).color(theme::text()));
@@ -3821,7 +3972,7 @@ pub(super) fn setting_row(ui: &mut Ui, title: &str, desc: Option<&str>, control:
         ui.add_space(8.0);
         return;
     }
-    let text_w = w - 250.0;
+    let text_w = if cfg!(target_os = "macos") { w - 250.0 } else { (w - 230.0).max(200.0) };
     let title_g = widgets::galley(ui, title, theme::semibold(15.5), theme::text(), text_w);
     let desc_g = desc.map(|d| widgets::galley_wrapped(ui, d, theme::regular(11.0), theme::text_dim(), text_w, 3));
     let text_h = title_g.size().y + desc_g.as_ref().map_or(0.0, |g| g.size().y + 3.0);

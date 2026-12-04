@@ -2086,7 +2086,7 @@ impl eframe::App for App {
             let side = egui::Rect::from_min_max(egui::pos2(screen.left(), screen.top() + titlebar::HEIGHT), egui::pos2(screen.left() + side_w, screen.bottom()));
             titlebar::drag_strip(ui, side, "sidebar");
         }
-        if self.page == Page::Settings && !np_fullscreen && !covered {
+        if cfg!(target_os = "macos") && self.page == Page::Settings && !np_fullscreen && !covered {
             pages::settings(self, ui);
         } else if !np_fullscreen && !covered {
             // Paint the smooth ambient artwork gradient across the window (Home in all themes; Album/Artist in default look).
