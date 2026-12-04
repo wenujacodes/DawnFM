@@ -1452,17 +1452,6 @@ pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, 
 
 pub(super) const FAVOURITE_STAR: Color32 = Color32::from_rgb(255, 204, 64);
 
-fn remove_favourite_star(ui: &Ui, slot: Rect, id: egui::Id, track: &Track, acts: &mut Vec<Action>) {
-    let label = t!("remove_from_favourites");
-    let response = named(ui.interact(slot, id, Sense::click()), &label)
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(label);
-    super::glyphs::draw(ui, slot.center(), 13.0, super::glyphs::STAR_FILLED, FAVOURITE_STAR);
-    if response.clicked() {
-        acts.push(Action::Like(track.clone(), false));
-    }
-}
-
 /// Song row: cover (or index), title, artists, album, duration. Click plays.
 pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) -> Response {
     let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
@@ -1516,14 +1505,9 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         checkbox(ui, pos2(x + 9.0, cy), on);
         x += 30.0;
     }
-    let star_id = base.id.with("remove-favourite");
-    let show_star = o.liked && o.selected.is_none() && !o.pick
-        && (h > 0.0 || (o.current && o.playing) || ui.memory(|m| m.has_focus(star_id)));
     if let Some(n) = o.number {
         let slot = Rect::from_center_size(pos2(x + 12.0, cy), vec2(24.0, 24.0));
-        if show_star {
-            remove_favourite_star(ui, slot, star_id, t, acts);
-        } else if o.current {
+        if o.current {
             equalizer(ui, slot.shrink(4.0), o.time, o.playing, o.accent);
         } else if h > 0.5 {
             play_triangle(ui, slot.center(), 6.0, theme::text());
@@ -1541,10 +1525,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
                 acts.push(Action::Play(vec![t.clone()], 0));
             }
         }
-        if show_star {
-            ui.painter().rect_filled(img, tr, theme::shade(0.45));
-            remove_favourite_star(ui, img, star_id, t, acts);
-        } else if o.current {
+        if o.current {
             ui.painter().rect_filled(img, tr, theme::shade(0.45));
             equalizer(ui, img.shrink(10.0), o.time, o.playing, Color32::WHITE);
         } else if h > 0.0 {
@@ -1552,6 +1533,22 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
             play_triangle(ui, img.center(), 7.0, theme::with_alpha(Color32::WHITE, h));
         }
         x += 54.0;
+    }
+    if o.selected.is_none() && !o.pick {
+        let slot = Rect::from_center_size(pos2(x + 10.0, cy), vec2(24.0, 28.0));
+        let (label, icon, color) = if o.liked {
+            (t!("remove_from_favourites"), super::glyphs::STAR_FILLED, FAVOURITE_STAR)
+        } else {
+            (t!("add_to_favourites"), super::glyphs::STAR, theme::text_dim())
+        };
+        let star = named(ui.interact(slot, base.id.with("favourite"), Sense::click()), &label)
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(&label);
+        super::glyphs::draw(ui, slot.center(), 13.0, icon, color);
+        if star.clicked() {
+            acts.push(Action::Like(t.clone(), !o.liked));
+        }
+        x += 24.0;
     }
     let right = if o.draggable { rect.right() - 36.0 } else { rect.right() - 20.0 };
     let dur_w = 56.0;
