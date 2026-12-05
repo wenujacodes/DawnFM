@@ -3619,12 +3619,20 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
     });
 }
 
+fn service_row(ui: &mut Ui, logo: egui::ImageSource<'_>, name: &str, description: &str, control: impl FnOnce(&mut Ui)) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 10.0;
+        ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(24.0)).tint(theme::text()));
+        ui.vertical(|ui| setting_row(ui, name, Some(description), control));
+    });
+}
+
 /// Settings › Connections.
 fn settings_connections(app: &mut App, ui: &mut Ui) {
     let mut discord_enabled = app.discord_enabled;
     section_label(ui, "Connections", None);
     preference_card(ui, |ui| {
-        setting_row(ui, "Discord", Some("Show what you're playing on your Discord profile."), |ui| {
+        service_row(ui, egui::include_image!("../../assets/icon/social/discord.png"), "Discord", "Show what you're playing on your Discord profile.", |ui| {
             toggle(ui, &mut discord_enabled, "Discord");
         });
         divider(ui);
@@ -3635,7 +3643,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             None => "Scrobble what you play to your Last.fm profile.".to_owned(),
         };
         let (mut connect, mut disconnect) = (false, false);
-        setting_row(ui, "Last.fm", Some(&desc), |ui| {
+        service_row(ui, egui::include_image!("../../assets/icon/social/lastdotfm.png"), "Last.fm", &desc, |ui| {
             if app.lastfm_user.is_some() {
                 disconnect = pill(ui, "Disconnect", None, false).clicked();
             } else if busy {
