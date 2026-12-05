@@ -2284,7 +2284,10 @@ impl eframe::App for App {
         // not consistently report the main window as occluded while Settings overlaps
         // it, so pause its visual frame loop whenever Settings has taken focus. Playback
         // bookkeeping below still runs at the covered-window cadence.
-        let settings_covers_main = cfg!(target_os = "macos") && self.settings_window_open && !focused;
+        #[cfg(target_os = "macos")]
+        let settings_covers_main = self.settings_window_open && !focused;
+        #[cfg(not(target_os = "macos"))]
+        let settings_covers_main = false;
         let is_covered = self.window_hidden || covered || settings_covers_main;
         if is_covered && !self.was_covered {
             self.was_covered = true;
