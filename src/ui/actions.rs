@@ -157,12 +157,12 @@ impl App {
                 }
                 self.backend.request(Req::LikeMany { video_ids: tracks.into_iter().map(|t| t.id).collect(), like });
             }
-            Action::Share(target) => {
+            Action::ShareAt(target, rect) if !cfg!(windows) => {
+                self.share_sheet_pending = Some((share_url(&target), rect));
+            }
+            Action::Share(target) | Action::ShareAt(target, _) => {
                 self.share_pending = Some(share_url(&target));
                 self.toast("Link copied");
-            }
-            Action::ShareAt(target, rect) => {
-                self.share_sheet_pending = Some((share_url(&target), rect));
             }
             Action::ViewCredits(track) => {
                 if crate::spotify::is_spotify_id(&track.id) && self.signed_in_for(&track.id) {
