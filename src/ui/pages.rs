@@ -1757,6 +1757,17 @@ fn top_results_grid(ui: &mut Ui, cards: &[Card], liked: &HashSet<String>, pick: 
 
 // ------------------------------------------------------------------ album / playlist
 
+fn collection_toolbar_rect(left: f32, width: f32, play: Rect, controls: Rect, header_end: f32) -> Rect {
+    let height = 32.0;
+    let aligned = Rect::from_min_size(pos2(left, play.center().y - height * 0.5), vec2(width, height));
+    if aligned.intersects(controls.expand2(vec2(8.0, 0.0))) {
+        // Preserve the right alignment on narrow pages by dropping below the header.
+        aligned.translate(vec2(0.0, header_end + 8.0 - aligned.top()))
+    } else {
+        aligned
+    }
+}
+
 pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     if app.opened(id).is_none() {
         placeholder_collection(app, ui, now);
@@ -1823,7 +1834,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         ui.add_space(30.0);
         None
     };
-    ui.horizontal_top(|ui| {
+    let (play_rect, playback_controls) = ui.horizontal_top(|ui| {
         if !is_liked {
             let (img, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
             let radius = theme::card_radius() + 2.0;
@@ -1897,17 +1908,22 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 if shuf_resp.clicked() && !tracks.is_empty() {
                     acts.push(Action::PlayCollection(target.clone(), true));
                 }
-                play_pill(ui, acts, &target, tracks);
+                let play = play_pill(ui, acts, &target, tracks);
+                let mut controls = shuf_resp.rect.union(play.rect);
                 if !app.spotify_mode && is_album && !crate::spotify::is_spotify_id(id)
                     && let Some(playlist_id) = save_id.as_deref()
-                    && pill(ui, "Mix", Some(icon::RADIO), false).clicked()
                 {
-                    acts.push(Action::PlayMix(crate::ytm::MixSeed::album(playlist_id)));
+                    let mix = pill(ui, "Mix", Some(icon::RADIO), false);
+                    controls = controls.union(mix.rect);
+                    if mix.clicked() {
+                        acts.push(Action::PlayMix(crate::ytm::MixSeed::album(playlist_id)));
+                    }
                 }
                 if let Some(save_id) = save_id.clone() {
                     let glyph = if saved { CircleGlyph::Char(icon::CHECK) } else { CircleGlyph::Plus };
                     let tip = if saved { "Remove from library" } else { "Add to library" };
                     let add_resp = circle_action(ui, glyph, tip, saved);
+                    controls = controls.union(add_resp.rect);
                     if add_resp.clicked() {
                         acts.push(Action::SaveCollection(save_id, !saved));
                     }
@@ -1918,7 +1934,9 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     } else {
                         (icon::DOWNLOAD, "Download album")
                     };
-                    if circle_action(ui, CircleGlyph::Char(glyph), label, false).clicked() {
+                    let download = circle_action(ui, CircleGlyph::Char(glyph), label, false);
+                    controls = controls.union(download.rect);
+                    if download.clicked() {
                         if all_downloaded {
                             crate::downloads::open_folder();
                         } else {
@@ -1926,9 +1944,10 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         }
                     }
                 }
-            });
-        });
-    });
+                (play.rect, controls)
+            }).inner
+        }).inner
+    }).inner;
 
     let coll_search = &mut app.coll_search;
     let accent = rows.accent;
@@ -2113,33 +2132,28 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             }
         });
     };
-    if let Some(row) = header_row {
+    let (bar_left, search_w) = if let Some(row) = header_row {
         let search_w = (row.width() - 82.0).clamp(120.0, 190.0);
-        let bar_w = 82.0 + search_w;
-        let rect = Rect::from_min_size(pos2(row.right() - bar_w, row.top()), vec2(bar_w, 32.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("coll-top-bar", id)).max_rect(rect));
-        toolbar(&mut child, rect, search_w);
+        (row.right() - (82.0 + search_w), search_w)
     } else {
         let screen = ui.ctx().content_rect();
         let drawer_left = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("drawer-left"))).unwrap_or(screen.right());
         let page_right = ui.clip_rect().right().min(screen.right()).min(drawer_left);
-        let top = screen.top() + super::titlebar::top_margin(6, 32.0) as f32;
         let avail_w = (page_right - (screen.left() + super::shell::SIDEBAR_W)).max(240.0);
         let search_w = 190.0f32.min((avail_w - 116.0).max(120.0));
         let bar_w = 72.0 + 10.0 + search_w;
         let right_pad = super::titlebar::right_gap(
             ui.ctx(),
-            Rect::from_min_size(pos2(page_right - bar_w - 16.0, top), vec2(bar_w + 16.0, 32.0)),
+            Rect::from_min_size(pos2(page_right - bar_w - 16.0, screen.top()), vec2(bar_w + 16.0, 32.0)),
             16.0,
         );
-        let bar_min = pos2(page_right - right_pad - bar_w, top);
-        let area_rect = Rect::from_min_size(bar_min, vec2(bar_w, 32.0));
-        egui::Area::new(egui::Id::unique(("coll-top-bar", id)))
-            .fixed_pos(bar_min)
-            .constrain(false)
-            .order(egui::Order::Middle)
-            .show(ui.ctx(), |ui| toolbar(ui, area_rect, search_w));
-    }
+        (page_right - right_pad - bar_w, search_w)
+    };
+    let header_end = ui.cursor().top();
+    let rect = collection_toolbar_rect(bar_left, 82.0 + search_w, play_rect, playback_controls, header_end);
+    ui.add_space((rect.bottom() - header_end).max(0.0));
+    let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("coll-top-bar", id)).max_rect(rect));
+    toolbar(&mut child, rect, search_w);
 
     if start_select {
         app.selection.start(&app.page);
@@ -4237,6 +4251,20 @@ fn keycap(ui: &Ui, right: egui::Pos2, key: &str) -> f32 {
 #[cfg(test)]
 mod tests {
     use crate::backend::Collection;
+
+    #[test]
+    fn collection_toolbar_moves_only_vertically_to_align_or_clear_playback_controls() {
+        use egui::{Rect, pos2, vec2};
+        let play = Rect::from_min_size(pos2(270.0, 210.0), vec2(84.0, 38.0));
+        let controls = play.union(Rect::from_min_size(pos2(220.0, 210.0), vec2(220.0, 38.0)));
+        let aligned = super::collection_toolbar_rect(470.0, 272.0, play, controls, 270.0);
+        assert_eq!(aligned.left(), 470.0);
+        assert_eq!(aligned.center().y, play.center().y);
+        let below = super::collection_toolbar_rect(400.0, 272.0, play, controls, 270.0);
+        assert_eq!(below.left(), 400.0);
+        assert_eq!(below.top(), 278.0);
+        assert_eq!(below.size(), aligned.size());
+    }
 
     #[test]
     fn played_artists_are_newest_first_and_once() {
