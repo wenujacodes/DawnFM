@@ -85,6 +85,7 @@ pub enum Req {
     Radio { seed: String, song_of: Option<Box<Track>> },
     /// Fetch an album/playlist and play it from the start.
     PlayCollection { target: Target },
+    PlayMix(ytm::MixSeed),
     /// `at`: start position (non-zero when resuming last session's song). `report`: tell
     /// YouTube about the play (not when picking up a song already counted).
     Play { video_id: String, generation: u64, at: std::time::Duration, report: bool, extra: Box<PlayExtra> },
@@ -153,6 +154,7 @@ impl Req {
             Req::ArtistSignature { .. } => "Artist signature",
             Req::Radio { .. } => "Loading radio",
             Req::PlayCollection { .. } => "Playback",
+            Req::PlayMix(_) => "Loading mix",
             Req::Play { .. } => "Playback",
             Req::Prefetch { .. } => "Prefetch",
             Req::Like { .. } | Req::LikeMany { .. } => "Update favourites",
@@ -264,6 +266,7 @@ pub struct ArtistPage {
     pub top: Vec<Track>,
     /// "Top songs" playlist behind the shelf's Show all button.
     pub top_playlist: Option<String>,
+    pub mix: Option<ytm::MixSeed>,
     pub albums: Vec<Card>,
     pub playlists: Vec<Card>,
     /// Spotify's "Appears On": albums and compilations the artist features on.
@@ -984,6 +987,10 @@ impl Backend {
                         Target::Song(t) => vec![t.clone()],
                     };
                     Resp::PlayQueue { target, tracks }
+                }
+                Req::PlayMix(seed) => {
+                    let tracks = ytm::play_mix(api, &seed, me).await?;
+                    Resp::PlayQueue { target: Target::Playlist(seed.playlist_id), tracks }
                 }
                 Req::Download { track: t, for_video } => {
                     let Some(job) = crate::downloads::DownloadJob::start(&t) else { return Ok(None) };

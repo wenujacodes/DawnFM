@@ -10,8 +10,18 @@ use crate::backend::{ArtistPage, ArtistSub, Collection};
 use crate::model::{Card, Chip, Link, Shelf, ShelfKind, Target, Thumb, Track};
 use crate::ytmapi::Api;
 
-/// YouTube Music resolves this ID for the current listener.
-pub const SUPERMIX: &str = "RDTMAK5uy_kset8DisdE7LSD4TNjEVvrKRTmG7a56sY";
+#[derive(Clone, Debug)]
+pub struct MixSeed {
+    pub playlist_id: String,
+    pub video_id: Option<String>,
+    pub params: Option<String>,
+}
+
+impl MixSeed {
+    pub fn album(playlist_id: &str) -> Self {
+        Self { playlist_id: format!("RDAMPL{playlist_id}"), video_id: None, params: Some("wAEB".into()) }
+    }
+}
 
 pub struct HomePage {
     pub chips: Vec<Chip>,
@@ -804,19 +814,15 @@ pub async fn playlist_start(api: &Api, id: &str, auth: bool, limit: Option<usize
 /// Some generated mixes have a watch queue but no browsable playlist.
 async fn mix(api: &Api, id: &str, auth: bool, limit: Option<usize>) -> anyhow::Result<(Collection, Option<String>, usize)> {
     let limit = limit.unwrap_or(50);
-    let first = api.call("next", json!({
-        "playlistId": id,
-        "enablePersistentPlaylistPanel": true,
-        "isAudioOnly": true,
-        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
-    }), auth).await?;
+    let seed = MixSeed { playlist_id: id.to_owned(), video_id: None, params: None };
+    let first = mix_response(api, &seed, auth).await?;
     let panel = watch_panel(&first);
     let mut tracks: Vec<Track> = extend_radio(api, panel, auth, limit).await?;
     anyhow::ensure!(!tracks.is_empty(), "YouTube Music returned an empty mix");
     tracks.truncate(limit);
     let title = text(&panel["title"])
         .or_else(|| panel["title"].as_str().map(str::to_owned))
-        .unwrap_or_else(|| if id == SUPERMIX { "My Supermix".into() } else { "YouTube Music Mix".into() });
+        .unwrap_or_else(|| "YouTube Music Mix".into());
     let collection = Collection {
         id: id.to_owned(),
         is_album: false,
@@ -948,6 +954,7 @@ fn parse_artist(v: &Value, id: &str) -> Option<ArtistPage> {
         description: text(&h["description"]),
         top: Vec::new(),
         top_playlist: None,
+        mix: artist_mix_seed(h),
         albums: Vec::new(),
         playlists: Vec::new(),
         appears_on: Vec::new(),
@@ -997,6 +1004,17 @@ fn parse_artist(v: &Value, id: &str) -> Option<ArtistPage> {
     Some(page)
 }
 
+fn artist_mix_seed(header: &Value) -> Option<MixSeed> {
+    let nav = &header["startRadioButton"]["buttonRenderer"]["navigationEndpoint"];
+    [&nav["watchEndpoint"], &nav["watchPlaylistEndpoint"]].into_iter().find_map(|watch| {
+        Some(MixSeed {
+            playlist_id: watch["playlistId"].as_str()?.to_owned(),
+            video_id: watch["videoId"].as_str().map(str::to_owned),
+            params: watch["params"].as_str().map(str::to_owned),
+        })
+    })
+}
+
 /// YouTube Music appends its source credit as a separate final line in artist bios.
 /// Keep the biography while omitting that standalone attribution in Dawn FM's About view.
 fn without_wikipedia_attribution(description: String) -> String {
@@ -1035,6 +1053,31 @@ fn artist_sub(sub: &Value, id: &str) -> Option<ArtistSub> {
 }
 
 // ------------------------------------------------------------- radio and explore
+
+async fn mix_response(api: &Api, seed: &MixSeed, auth: bool) -> anyhow::Result<Value> {
+    let mut body = json!({
+        "playlistId": seed.playlist_id,
+        "enablePersistentPlaylistPanel": true,
+        "isAudioOnly": true,
+        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+    });
+    if let Some(video_id) = &seed.video_id {
+        body["videoId"] = json!(video_id);
+    }
+    if let Some(params) = &seed.params {
+        body["params"] = json!(params);
+    }
+    api.call("next", body, auth).await
+}
+
+pub async fn play_mix(api: &Api, seed: &MixSeed, auth: bool) -> anyhow::Result<Vec<Track>> {
+    let response = mix_response(api, seed, auth).await?;
+    // Start as soon as the first page of the mix is ready.
+    let (items, _) = panel_page(watch_panel(&response));
+    let tracks: Vec<_> = radio_tracks(&items).cloned().collect();
+    anyhow::ensure!(!tracks.is_empty(), "YouTube Music returned an empty mix");
+    Ok(tracks)
+}
 
 /// Songs to play after `video_id` (its radio), at least `limit` when there are enough.
 /// A music video's radio is music videos only (a song's is songs): then those, rather
@@ -2169,13 +2212,36 @@ mod tests {
 
     #[test]
     fn generated_mix_card_opens_as_a_playlist() {
+        let mix = "RDTMAKtest";
         let mut card = json!({
             "title": {"runs": [{"text": "My Supermix"}]},
-            "navigationEndpoint": {"watchEndpoint": {"playlistId": SUPERMIX}}
+            "navigationEndpoint": {"watchEndpoint": {"playlistId": mix}}
         });
-        assert_eq!(two_row(&card).unwrap().target, Target::Playlist(SUPERMIX.to_owned()));
+        assert_eq!(two_row(&card).unwrap().target, Target::Playlist(mix.to_owned()));
         card["navigationEndpoint"]["watchEndpoint"]["videoId"] = json!("start-song");
         assert!(matches!(two_row(&card).unwrap().target, Target::Song(t) if t.id == "start-song"));
+    }
+
+    #[test]
+    fn artist_and_album_mixes_use_radio_endpoints() {
+        let mut header = json!({
+            "startRadioButton": {"buttonRenderer": {"navigationEndpoint": {
+                "watchEndpoint": {"playlistId": "RDEMartist", "videoId": "seed", "params": "native"}
+            }}},
+            "playButton": {"buttonRenderer": {"navigationEndpoint": {
+                "watchEndpoint": {"playlistId": "RDAOshuffle"}
+            }}}
+        });
+        let mix = artist_mix_seed(&header).unwrap();
+        assert_eq!(mix.playlist_id, "RDEMartist");
+        assert_eq!(mix.video_id.as_deref(), Some("seed"));
+        assert_eq!(mix.params.as_deref(), Some("native"));
+        header["startRadioButton"]["buttonRenderer"]["navigationEndpoint"] =
+            json!({"watchPlaylistEndpoint": {"playlistId": "RDEMartist"}});
+        assert_eq!(artist_mix_seed(&header).unwrap().playlist_id, "RDEMartist");
+        header.as_object_mut().unwrap().remove("startRadioButton");
+        assert!(artist_mix_seed(&header).is_none());
+        assert_eq!(MixSeed::album("OLAKalbum").playlist_id, "RDAMPLOLAKalbum");
     }
 
     #[test]

@@ -1178,12 +1178,6 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         ui.label(RichText::new("Nothing here yet").color(theme::text_dim()));
     }
     let is_mood = active_mood.is_some();
-    if !app.spotify_mode && app.logged_in && !is_mood {
-        if pill(ui, "My Supermix", Some(icon::PLAY), false).clicked() {
-            app.actions.push(Action::PlayCollection(Target::Playlist(crate::ytm::SUPERMIX.into()), false));
-        }
-        ui.add_space(10.0);
-    }
     let mut more_picks = None;
     for (i, s) in h.shelves.iter().enumerate() {
         if is_mood {
@@ -1880,7 +1874,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             ui.add_space(8.0);
             ui.label(RichText::new(header_meta(c)).font(theme::semibold(13.0)).color(theme::text_dim()));
             ui.add_space(16.0);
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
                 let shuffling = app.queue_source.as_ref() == Some(&target) && app.queue.shuffle_enabled();
                 let shuf_resp = circle_action(ui, CircleGlyph::Char(icon::SHUFFLE), &t!("shuffle"), shuffling);
@@ -1888,6 +1882,12 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     acts.push(Action::PlayCollection(target.clone(), true));
                 }
                 play_pill(ui, acts, &target, tracks);
+                if !app.spotify_mode && is_album && !crate::spotify::is_spotify_id(id)
+                    && let Some(playlist_id) = save_id.as_deref()
+                    && pill(ui, "Mix", Some(icon::RADIO), false).clicked()
+                {
+                    acts.push(Action::PlayMix(crate::ytm::MixSeed::album(playlist_id)));
+                }
                 if let Some(save_id) = save_id.clone() {
                     let glyph = if saved { CircleGlyph::Char(icon::CHECK) } else { CircleGlyph::Plus };
                     let tip = if saved { "Remove from library" } else { "Add to library" };
@@ -2501,6 +2501,7 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             .trim_end_matches(" subscriber")
             .trim()
     }).filter(|s| !s.is_empty());
+    let mut mix_left = play_rect.right() + gap;
     if let Some(sub) = &a.following {
         let base_label = if spotify {
             if sub.subscribed { "Following" } else { "Follow" }
@@ -2519,6 +2520,7 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         let check_w = if sub.subscribed { 20.0 } else { 0.0 };
         let w = galley.size().x + check_w + 32.0;
         let pill = Rect::from_min_size(pos2(play_center.x + 24.0 + gap, btn_y - 17.0), vec2(w, 34.0));
+        mix_left = pill.right() + gap;
         let resp = named(ui.interact(pill, ui.scope_id().with("hero_sub"), Sense::click()), base_label).on_hover_cursor(egui::CursorIcon::PointingHand);
         let press = crate::glass::press(ui, &resp, pill, 1.0);
         let h = press.hover;
@@ -2544,6 +2546,13 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         ui.painter().galley(pos2(x, draw_pill.center().y - galley.size().y / 2.0), galley, theme::text());
         if resp.clicked() {
             acts.push(Action::SetSubscribed(!sub.subscribed));
+        }
+    }
+    if !app.spotify_mode && !spotify && let Some(mix) = &a.mix {
+        let rect = Rect::from_min_max(pos2(mix_left, btn_y - 19.0), pos2(below.right(), btn_y + 19.0));
+        let mut mix_ui = ui.new_child(egui::UiBuilder::new().id_salt("artist-mix").max_rect(rect));
+        if pill(&mut mix_ui, "Mix", Some(icon::RADIO), false).clicked() {
+            acts.push(Action::PlayMix(mix.clone()));
         }
     }
 

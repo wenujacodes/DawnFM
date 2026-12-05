@@ -56,6 +56,12 @@ impl App {
                     target => self.backend.request(Req::PlayCollection { target }),
                 }
             }
+            Action::PlayMix(seed) => {
+                if !self.spotify_mode {
+                    self.play_pending = Some((Target::Playlist(seed.playlist_id.clone()), false));
+                    self.backend.request(Req::PlayMix(seed));
+                }
+            }
             Action::Open(Target::Song(t)) | Action::Radio(t) => {
                 self.queue_source = None;
                 self.play_list(vec![t.clone()], 0);

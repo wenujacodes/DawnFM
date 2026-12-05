@@ -979,6 +979,7 @@ impl SpotifyClient {
             description,
             top: top_res.unwrap_or_default(),
             top_playlist: None,
+            mix: None,
             albums: albums_res.unwrap_or_default(),
             playlists: Vec::new(),
             appears_on: appears_res.unwrap_or_default(),

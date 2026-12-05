@@ -77,6 +77,7 @@ impl MockCatalog {
             description: Some(format!("Biography and career overview of {}.", name)),
             top: sample_tracks(top_song_count),
             top_playlist: Some(format!("VL_top_{}", id)),
+            mix: None,
             albums: vec![
                 Self::mock_card("Dawn FM", "Album • 2022"),
                 Self::mock_card("After Hours", "Album • 2020"),
