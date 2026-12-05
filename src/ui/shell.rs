@@ -1512,7 +1512,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
 
                         let handle_x = rect.right() - 8.0;
                         let handle_stroke = egui::Stroke::new(1.5, ink);
-                        for dy in [-3.5, 0.0, 3.5] {
+                        for dy in [-2.0, 2.0] {
                             ui.painter().line_segment([pos2(handle_x - 5.0, cy + dy), pos2(handle_x + 5.0, cy + dy)], handle_stroke);
                         }
                     },

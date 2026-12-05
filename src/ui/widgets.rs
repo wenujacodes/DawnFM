@@ -1615,7 +1615,7 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
             let handle_x = rect.right() - 16.0;
             let handle_color = if o.plain_text { plain_ink } else if h > 0.0 || o.is_dragged { theme::text() } else { theme::text_dim() };
             let stroke = egui::Stroke::new(1.5, handle_color);
-            for dy in [-4.0, 0.0, 4.0] {
+            for dy in [-2.0, 2.0] {
                 ui.painter().line_segment([pos2(handle_x - 6.0, cy + dy), pos2(handle_x + 6.0, cy + dy)], stroke);
             }
         }
@@ -1672,7 +1672,7 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         let handle_x = rect.right() - 16.0;
         let handle_color = if o.plain_text { plain_ink } else if h > 0.0 || o.is_dragged { theme::text() } else { theme::text_dim() };
         let stroke = egui::Stroke::new(1.5, handle_color);
-        for dy in [-4.0, 0.0, 4.0] {
+        for dy in [-2.0, 2.0] {
             ui.painter().line_segment([pos2(handle_x - 6.0, cy + dy), pos2(handle_x + 6.0, cy + dy)], stroke);
         }
     }
