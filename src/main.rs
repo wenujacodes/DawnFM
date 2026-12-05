@@ -51,13 +51,17 @@ fn main() -> eframe::Result {
         .with_app_id("dawnfm")
         .with_inner_size(DEFAULT_SIZE)
         .with_min_inner_size(MIN_SIZE)
-        .with_transparent(true)
         // No grey title bar: the content runs to the top edge, under the window buttons.
         .with_decorations(!ui::custom_titlebar())
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false)
         .with_icon(appicon::get(appicon::load(&data_dir())).icon_data().expect("bundled icons are valid PNGs"));
+    // An opaque Windows surface keeps the desktop out of the live resize.
+    #[cfg(not(windows))]
+    {
+        viewport = viewport.with_transparent(true);
+    }
     if background {
         viewport = viewport.with_position([-4000.0, 0.0]).with_inner_size([1920.0, 1057.0]).with_active(false).with_taskbar(false);
     }

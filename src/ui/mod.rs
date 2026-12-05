@@ -2126,7 +2126,11 @@ fn paint_backdrop_gradient(
 
 impl eframe::App for App {
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
-        [0.0; 4]
+        if cfg!(windows) {
+            theme::bg().to_normalized_gamma_f32()
+        } else {
+            [0.0; 4]
+        }
     }
 
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
