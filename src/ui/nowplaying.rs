@@ -35,10 +35,28 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f3
             if !app.fullscreen {
                 super::titlebar::drag_area(ui, Rect::from_min_size(rect.min, vec2(rect.width(), super::titlebar::HEIGHT)), "now-playing");
             }
+            let fullscreen = app.fullscreen || ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
+            // Linear progress for the panel: each part eases its own slice.
+            let shown = ctx.animate_bool_with_time(egui::Id::unique("np-panel"), app.np_tab != NpTab::Art, 0.72 * theme::SPEED);
+            let sliding = shown > 0.0 && shown < 1.0;
+            let prev_tab = ctx.data(|d| d.get_temp::<NpTab>(egui::Id::unique("np-prev-tab")));
+            let fullscreen_slide = fullscreen && (sliding || prev_tab != Some(app.np_tab));
+            if sliding {
+                super::animate(ctx);
+            }
+            if fullscreen_slide {
+                // A hidden sleeve can still hold an old texture or have a dissolve in flight.
+                for slot in ["np-art", "np-art-fade"] {
+                    widgets::reset_cover_dissolve(ctx, egui::Id::unique(slot));
+                }
+            }
+            let art_id = if app.mix_hold().is_some() { app.art_key.as_deref() } else { app.current_id() };
+            let current_art_only = lock_fullscreen_art(ctx, fullscreen, fullscreen_slide, art_id);
+            let backdrop_ready = !current_art_only || (art_id.is_some() && app.art_key.as_deref() == art_id);
             let painter = ui.painter_at(rect);
             let art = matches!(b.mode, BgMode::Kawarp | BgMode::CoverStatic | BgMode::CoverFullbleed);
-            if let Some(bg) = app.bg.as_ref().filter(|_| art) {
-                let blend = theme::ease_in_out(((now - app.art_changed) / 1.4) as f32);
+            if let Some(bg) = app.bg.as_ref().filter(|_| art && backdrop_ready) {
+                let blend = if current_art_only { 1.0 } else { theme::ease_in_out(((now - app.art_changed) / 1.4) as f32) };
                 if blend < 1.0 || (b.mode != BgMode::CoverStatic && app.playing()) {
                     super::animate(ctx);
                 }
@@ -55,7 +73,7 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f3
                         scale: b.scale + level.min(0.5) * 0.12,
                     },
                 );
-            } else if b.mode == BgMode::Solid {
+            } else if b.mode == BgMode::Solid || !backdrop_ready {
                 painter.rect_filled(rect, 0.0, look.solid());
             } else {
                 let dom = app.dominant_color().to_array();
@@ -71,8 +89,27 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f3
                 super::shell::vgradient(ui.painter(), rect, theme::shade((0.06 * k).min(0.5)), theme::shade((0.16 * k).min(0.5)));
             }
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-            body(app, &mut child, now);
+            body(app, &mut child, now, fullscreen, shown);
         });
+}
+
+/// Keep the previous backdrop out after a layout switch, including when the new art
+/// finishes loading after the slide. The next song can dissolve normally.
+fn lock_fullscreen_art(ctx: &egui::Context, fullscreen: bool, sliding: bool, track_id: Option<&str>) -> bool {
+    let key = egui::Id::unique("np-fullscreen-art-lock");
+    ctx.data_mut(|data| {
+        if let (true, Some(id)) = (fullscreen, track_id) {
+            if data.get_temp::<String>(key).as_deref() == Some(id) {
+                return true;
+            }
+            if sliding {
+                data.insert_temp(key, id.to_owned());
+                return true;
+            }
+        }
+        data.remove_temp::<String>(key);
+        false
+    })
 }
 
 fn paint_np_capsule(ui: &Ui, id_salt: &str, rect: Rect, bg_light: bool) {
@@ -85,7 +122,7 @@ fn paint_np_capsule(ui: &Ui, id_salt: &str, rect: Rect, bg_light: bool) {
     crate::glass::paint(ui, ui.scope_id().with(id_salt), rect, style);
 }
 
-fn body(app: &mut App, ui: &mut Ui, now: f64) {
+fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
     use crate::preset::{Layout, Side};
     // An Automix handoff keeps the outgoing song here until the next one is the louder
     // of the two (see `MixFrom`): its track, seek line and lyrics lag the queue's switch.
@@ -104,7 +141,6 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
     // 860 points, and below that the cover gives way to the panel.
     let narrow = area.width() - 64.0 < 860.0;
     // Header: on the window buttons' line, when the app draws them.
-    let is_fullscreen = app.fullscreen || ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
     let header_top = area.top() + if is_fullscreen { 16.0 } else { 6.0 };
     let header = Rect::from_min_size(pos2(area.left() + 20.0, header_top), vec2(area.width() - 40.0, 42.0));
 
@@ -135,21 +171,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         super::animate(ui.ctx());
     }
 
-    // The side panel (lyrics / up next) slides in and out when its chip is toggled.
-    // Linear 0..1 over the transition; each part eases its own slice of it.
-    let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("np-panel"), app.np_tab != NpTab::Art, 0.72 * theme::SPEED);
-    if shown > 0.0 && shown < 1.0 {
-        // Every frame while sliding, not the now-playing view's usual 30 fps.
-        super::animate(ui.ctx());
-    }
     let (panel_tab, was_vis, prev_app_tab) = panel_transition_state(ui.ctx(), app.np_tab, shown, no_lyrics);
-    if is_fullscreen && prev_app_tab != Some(app.np_tab) {
-        // Switching layouts can bring back a cover slot last drawn for a previous song.
-        // Start each slot with the current artwork, even while its texture loads.
-        for slot in ["np-art", "np-art-fade"] {
-            widgets::reset_cover_dissolve(ui.ctx(), egui::Id::unique(slot));
-        }
-    }
     let fullbleed_lyrics_view = !no_lyrics && cs.layout == Layout::LyricsOnly && look.background.mode == crate::preset::BgMode::CoverFullbleed;
     let split_queue = !narrow && !fullbleed_lyrics_view && (app.np_tab == NpTab::UpNext || panel_tab == NpTab::UpNext);
     let beside = !narrow && cs.layout == Layout::LyricsOnly && !split_queue && look.background.mode == crate::preset::BgMode::CoverFullbleed;
@@ -1673,6 +1695,7 @@ fn reset_overlay_panel_state(ctx: &egui::Context, np_tab: &mut NpTab, np_open: b
         d.remove_temp::<bool>(vis_id);
         d.remove_temp::<NpTab>(prev_id);
         d.remove_temp::<NpTab>(prior_id);
+        d.remove_temp::<String>(egui::Id::unique("np-fullscreen-art-lock"));
     });
     ctx.animate_bool_with_time(egui::Id::unique("np-panel"), *np_tab != NpTab::Art, 0.0);
     reset_panel_tab_anims(ctx);
@@ -1681,6 +1704,17 @@ fn reset_overlay_panel_state(ctx: &egui::Context, np_tab: &mut NpTab, np_open: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fullscreen_layout_keeps_the_current_backdrop_after_the_slide() {
+        let ctx = egui::Context::default();
+        assert!(!lock_fullscreen_art(&ctx, true, false, Some("one")));
+        assert!(lock_fullscreen_art(&ctx, true, true, Some("one")));
+        assert!(lock_fullscreen_art(&ctx, true, false, Some("one")));
+        assert!(!lock_fullscreen_art(&ctx, true, false, Some("two")));
+        assert!(lock_fullscreen_art(&ctx, true, true, Some("two")));
+        assert!(!lock_fullscreen_art(&ctx, false, false, Some("two")));
+    }
 
     #[test]
     fn opening_lyrics_after_closing_queue_does_not_flash_queue() {
