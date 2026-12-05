@@ -2170,7 +2170,7 @@ impl eframe::App for App {
         let slide = ctx.animate_bool_with_time(
             egui::Id::unique("np-open"),
             self.np_open && self.current().is_some(),
-            0.46,
+            0.32,
         );
         // Ease both ends so lowering the lyrics settles as gently as raising them.
         let np = slide * slide * (3.0 - 2.0 * slide);
