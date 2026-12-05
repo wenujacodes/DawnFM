@@ -39,7 +39,7 @@ fn test_iss_script_app_metadata() {
         "Script must define MyAppName macro as 'Dawn FM'"
     );
     assert!(
-        script.contains("#define MyAppVersion \"2.6.2\""),
+        script.contains(&format!("#define MyAppVersion \"{}\"", env!("CARGO_PKG_VERSION"))),
         "Script must define MyAppVersion matching crate version"
     );
     assert!(

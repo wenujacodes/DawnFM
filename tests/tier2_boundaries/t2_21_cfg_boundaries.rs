@@ -109,8 +109,10 @@ fn test_cargo_toml_lockfile_target_sync() {
         lock_content.contains("name = \"dawnfm\""),
         "Cargo.lock must contain package 'dawnfm'"
     );
+    let expected = format!("version = \"{}\"", env!("CARGO_PKG_VERSION"));
     assert!(
-        lock_content.contains("version = \"2.6.2\""),
-        "Cargo.lock must match version '2.6.2'"
+        lock_content.contains(&expected),
+        "Cargo.lock must match version '{}'",
+        env!("CARGO_PKG_VERSION")
     );
 }
