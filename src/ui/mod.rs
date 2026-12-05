@@ -2185,7 +2185,7 @@ impl eframe::App for App {
         theme::set_mode(&ctx, light);
         #[cfg(target_os = "macos")]
         let settings_dim = if ctx.viewport_id() == egui::ViewportId::ROOT {
-            theme::set_native_window_shadow(!light);
+            theme::set_native_window_appearance(light);
             let dim = theme::anim_bool(&ctx, "settings-window-dim", self.settings_window_open, 0.24);
             if (0.001..0.999).contains(&dim) {
                 ctx.request_repaint_after(Duration::from_millis(16));
@@ -2268,6 +2268,12 @@ impl eframe::App for App {
             titlebar::drag_strip(ui, side, "sidebar");
         }
         if !np_fullscreen && !covered {
+            if native_sidebar && light {
+                let sidebar = egui::Rect::from_min_max(screen.min, egui::pos2(page_area.left(), screen.bottom()));
+                // Lift a dark desktop before compositing page gradients and shelf reflections.
+                let white = 0.56 + 0.44 * app_style.sidebar_alpha.clamp(0.0, 1.0);
+                ui.painter().rect_filled(sidebar, 0.0, theme::with_alpha(Color32::WHITE, white));
+            }
             // Paint the smooth ambient artwork gradient across the window (Home in all themes; Album/Artist in default look).
             if look.id == crate::preset::DEFAULT_ID || matches!(self.page, Page::Home) {
                 self.paint_page_backdrop(&ctx, ui.painter(), screen, page_area, now);
@@ -2303,9 +2309,9 @@ impl eframe::App for App {
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     if native_sidebar {
-                        let tint = if light { Color32::WHITE } else { Color32::from_gray(20) };
-                        let opacity = if light { side_alpha * 0.28 } else { side_alpha };
-                        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(tint, opacity));
+                        if !light {
+                            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(Color32::from_gray(20), side_alpha));
+                        }
                         egui::Frame::NONE.inner_margin(inner_side_margin).show(ui, |ui| shell::sidebar(self, ui));
                     } else if glass_sidebar {
                         let corner = if app_style.sidebar == SidebarStyle::Floating {

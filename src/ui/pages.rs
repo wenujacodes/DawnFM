@@ -3619,20 +3619,12 @@ fn settings_window(app: &mut App, ui: &mut Ui) {
     });
 }
 
-fn service_row(ui: &mut Ui, logo: egui::ImageSource<'_>, name: &str, description: &str, control: impl FnOnce(&mut Ui)) {
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 10.0;
-        ui.add(egui::Image::new(logo).fit_to_exact_size(Vec2::splat(24.0)).tint(theme::text()));
-        ui.vertical(|ui| setting_row(ui, name, Some(description), control));
-    });
-}
-
 /// Settings › Connections.
 fn settings_connections(app: &mut App, ui: &mut Ui) {
     let mut discord_enabled = app.discord_enabled;
     section_label(ui, "Connections", None);
     preference_card(ui, |ui| {
-        service_row(ui, egui::include_image!("../../assets/icon/social/discord.png"), "Discord", "Show what you're playing on your Discord profile.", |ui| {
+        setting_row_with_logo(ui, "Discord", Some("Show what you're playing on your Discord profile."), Some(egui::include_image!("../../assets/icon/social/discord.png")), |ui| {
             toggle(ui, &mut discord_enabled, "Discord");
         });
         divider(ui);
@@ -3643,7 +3635,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             None => "Scrobble what you play to your Last.fm profile.".to_owned(),
         };
         let (mut connect, mut disconnect) = (false, false);
-        service_row(ui, egui::include_image!("../../assets/icon/social/lastdotfm.png"), "Last.fm", &desc, |ui| {
+        setting_row_with_logo(ui, "Last.fm", Some(&desc), Some(egui::include_image!("../../assets/icon/social/lastdotfm.png")), |ui| {
             if app.lastfm_user.is_some() {
                 disconnect = pill(ui, "Disconnect", None, false).clicked();
             } else if busy {
@@ -4041,11 +4033,33 @@ pub fn settings_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
 
 /// A settings row: title and description on the left, the control on the right.
 pub(super) fn setting_row(ui: &mut Ui, title: &str, desc: Option<&str>, control: impl FnOnce(&mut Ui)) {
+    setting_row_with_logo(ui, title, desc, None, control);
+}
+
+fn setting_row_with_logo(
+    ui: &mut Ui,
+    title: &str,
+    desc: Option<&str>,
+    logo: Option<egui::ImageSource<'_>>,
+    control: impl FnOnce(&mut Ui),
+) {
+    const LOGO_SIZE: f32 = 18.0;
+    let logo_width = if logo.is_some() { LOGO_SIZE + 8.0 } else { 0.0 };
+    let logo = logo.map(|source| egui::Image::new(source).fit_to_exact_size(Vec2::splat(LOGO_SIZE)).tint(theme::text()));
     let w = ui.available_width();
     #[cfg(target_os = "macos")]
     if w < 440.0 {
         ui.add_space(8.0);
-        ui.label(RichText::new(title).font(theme::semibold(15.5)).color(theme::text()));
+        let label = RichText::new(title).font(theme::semibold(15.5)).color(theme::text());
+        if let Some(logo) = logo {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.add(logo);
+                ui.label(label);
+            });
+        } else {
+            ui.label(label);
+        }
         if let Some(desc) = desc {
             ui.label(RichText::new(desc).font(theme::regular(11.0)).color(theme::text_dim()));
         }
@@ -4054,16 +4068,22 @@ pub(super) fn setting_row(ui: &mut Ui, title: &str, desc: Option<&str>, control:
         return;
     }
     let text_w = if cfg!(target_os = "macos") { w - 250.0 } else { (w - 230.0).max(200.0) };
-    let title_g = widgets::galley(ui, title, theme::semibold(15.5), theme::text(), text_w);
+    let title_g = widgets::galley(ui, title, theme::semibold(15.5), theme::text(), text_w - logo_width);
     let desc_g = desc.map(|d| widgets::galley_wrapped(ui, d, theme::regular(11.0), theme::text_dim(), text_w, 3));
-    let text_h = title_g.size().y + desc_g.as_ref().map_or(0.0, |g| g.size().y + 3.0);
+    let title_h = title_g.size().y.max(if logo.is_some() { LOGO_SIZE } else { 0.0 });
+    let text_h = title_h + desc_g.as_ref().map_or(0.0, |g| g.size().y + 3.0);
     let h = (text_h + 26.0).max(58.0);
     let (rect, _) = ui.allocate_exact_size(vec2(w, h), Sense::hover());
     let fade = if ui.is_enabled() { 1.0 } else { 0.45 };
     let top = rect.center().y - text_h / 2.0;
-    ui.painter().galley(pos2(rect.left(), top), title_g.clone(), theme::with_alpha(theme::text(), fade));
+    if let Some(logo) = logo {
+        let logo_pos = pos2(rect.left(), top + (title_h - LOGO_SIZE) * 0.5);
+        logo.paint_at(ui, Rect::from_min_size(logo_pos, Vec2::splat(LOGO_SIZE)));
+    }
+    let title_pos = pos2(rect.left() + logo_width, top + (title_h - title_g.size().y) * 0.5);
+    ui.painter().galley(title_pos, title_g, theme::with_alpha(theme::text(), fade));
     if let Some(g) = desc_g {
-        ui.painter().galley(pos2(rect.left(), top + title_g.size().y + 3.0), g, theme::with_alpha(theme::text_dim(), fade));
+        ui.painter().galley(pos2(rect.left(), top + title_h + 3.0), g, theme::with_alpha(theme::text_dim(), fade));
     }
     let ctl = Rect::from_min_max(pos2(rect.left() + text_w + 20.0, rect.top()), rect.max);
     let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(ctl).layout(egui::Layout::right_to_left(egui::Align::Center)));

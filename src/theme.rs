@@ -349,27 +349,34 @@ pub fn apply_native_vibrancy() {
     }
 }
 
-/// Match the native window shadow to the app appearance. Transparent light-mode
-/// windows can show AppKit's shadow as an unwanted dark outline.
+/// Keep the native blur and shadow in sync with the player’s appearance.
 #[cfg(target_os = "macos")]
-pub fn set_native_window_shadow(show: bool) {
+pub fn set_native_window_appearance(light: bool) {
     use std::sync::atomic::{AtomicU8, Ordering};
     use objc2::msg_send;
 
     static LAST: AtomicU8 = AtomicU8::new(2);
-    let wanted = u8::from(show);
+    let wanted = u8::from(light);
     if LAST.load(Ordering::Relaxed) == wanted {
         return;
     }
     let Some(window) = macos_window("Dawn FM") else { return };
     unsafe {
-        let () = msg_send![&*window, setHasShadow: show];
+        use objc2::{rc::Retained, runtime::AnyObject};
+        let appearance: Option<Retained<AnyObject>> = if light {
+            let name = objc2_foundation::NSString::from_str("NSAppearanceNameAqua");
+            msg_send![objc2::class!(NSAppearance), appearanceNamed: &*name]
+        } else {
+            None
+        };
+        let () = msg_send![&*window, setAppearance: appearance.as_deref()];
+        let () = msg_send![&*window, setHasShadow: !light];
     }
     LAST.store(wanted, Ordering::Relaxed);
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn set_native_window_shadow(_show: bool) {}
+pub fn set_native_window_appearance(_light: bool) {}
 
 #[cfg(target_os = "macos")]
 pub(crate) fn apply_window_vibrancy(window: &objc2::runtime::AnyObject) {
