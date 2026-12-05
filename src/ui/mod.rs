@@ -2660,11 +2660,7 @@ impl eframe::App for App {
                 self.scroll_panes.push(visible_rect);
             }
         }
-        if np > 0.001 {
-            let pages_mix = theme::push_mode_mix(0.0);
-            nowplaying::overlay(self, &ctx, now, screen, np);
-            theme::push_mode_mix(pages_mix);
-        }
+        nowplaying::overlay(self, &ctx, now, screen, np);
         self.draw_dialog(&ctx);
         notes::card(self, &ctx);
         notes::dialog(self, &ctx);

@@ -13,15 +13,24 @@ use crate::theme::{self, icon};
 
 pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f32) {
     use crate::preset::BgMode;
+    let open_id = egui::Id::unique("np-overlay-open");
     if t <= 0.001 {
-        let no_lyrics = app.no_lyrics();
-        reset_overlay_panel_state(ctx, &mut app.np_tab, app.np_open, no_lyrics);
+        if ctx.data_mut(|d| d.remove_temp::<bool>(open_id)).is_some() {
+            let no_lyrics = app.no_lyrics();
+            reset_overlay_panel_state(ctx, &mut app.np_tab, app.np_open, no_lyrics);
+        }
         return;
     }
+    let entering = ctx.data_mut(|data| {
+        let was_open = data.get_temp::<bool>(open_id).unwrap_or(false);
+        data.insert_temp(open_id, app.np_open);
+        app.np_open && (!was_open || t < 1.0)
+    });
     // The player brings its own transport, so it takes the whole window: the capsule
     // under it belongs to the pages it covers.
     let full = if ctx.viewport_rect().is_positive() { ctx.viewport_rect() } else { screen };
     let rect = full.translate(vec2(0.0, full.height() * (1.0 - t)));
+    let pages_mix = theme::push_mode_mix(0.0);
     let look = app.look();
     let b = &look.background;
     egui::Area::new(egui::Id::unique("now-playing"))
@@ -40,18 +49,18 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f3
             let shown = ctx.animate_bool_with_time(egui::Id::unique("np-panel"), app.np_tab != NpTab::Art, 0.72 * theme::SPEED);
             let sliding = shown > 0.0 && shown < 1.0;
             let prev_tab = ctx.data(|d| d.get_temp::<NpTab>(egui::Id::unique("np-prev-tab")));
-            let fullscreen_slide = fullscreen && (sliding || prev_tab != Some(app.np_tab));
+            let snap_art = entering || (fullscreen && (sliding || prev_tab != Some(app.np_tab)));
             if sliding {
                 super::animate(ctx);
             }
-            if fullscreen_slide {
+            if snap_art {
                 // A hidden sleeve can still hold an old texture or have a dissolve in flight.
                 for slot in ["np-art", "np-art-fade"] {
                     widgets::reset_cover_dissolve(ctx, egui::Id::unique(slot));
                 }
             }
             let art_id = if app.mix_hold().is_some() { app.art_key.as_deref() } else { app.current_id() };
-            let current_art_only = lock_fullscreen_art(ctx, fullscreen, fullscreen_slide, art_id);
+            let current_art_only = lock_current_art(ctx, snap_art, art_id);
             let backdrop_ready = !current_art_only || (art_id.is_some() && app.art_key.as_deref() == art_id);
             let painter = ui.painter_at(rect);
             let art = matches!(b.mode, BgMode::Kawarp | BgMode::CoverStatic | BgMode::CoverFullbleed);
@@ -91,18 +100,19 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f3
             let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
             body(app, &mut child, now, fullscreen, shown);
         });
+    theme::push_mode_mix(pages_mix);
 }
 
-/// Keep the previous backdrop out after a layout switch, including when the new art
-/// finishes loading after the slide. The next song can dissolve normally.
-fn lock_fullscreen_art(ctx: &egui::Context, fullscreen: bool, sliding: bool, track_id: Option<&str>) -> bool {
-    let key = egui::Id::unique("np-fullscreen-art-lock");
+/// Keep the previous backdrop out when the player appears or changes layout, including
+/// when the current art finishes loading after the animation.
+fn lock_current_art(ctx: &egui::Context, snap: bool, track_id: Option<&str>) -> bool {
+    let key = egui::Id::unique("np-current-art-lock");
     ctx.data_mut(|data| {
-        if let (true, Some(id)) = (fullscreen, track_id) {
+        if let Some(id) = track_id {
             if data.get_temp::<String>(key).as_deref() == Some(id) {
                 return true;
             }
-            if sliding {
+            if snap {
                 data.insert_temp(key, id.to_owned());
                 return true;
             }
@@ -1695,7 +1705,7 @@ fn reset_overlay_panel_state(ctx: &egui::Context, np_tab: &mut NpTab, np_open: b
         d.remove_temp::<bool>(vis_id);
         d.remove_temp::<NpTab>(prev_id);
         d.remove_temp::<NpTab>(prior_id);
-        d.remove_temp::<String>(egui::Id::unique("np-fullscreen-art-lock"));
+        d.remove_temp::<String>(egui::Id::unique("np-current-art-lock"));
     });
     ctx.animate_bool_with_time(egui::Id::unique("np-panel"), *np_tab != NpTab::Art, 0.0);
     reset_panel_tab_anims(ctx);
@@ -1706,14 +1716,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn fullscreen_layout_keeps_the_current_backdrop_after_the_slide() {
+    fn now_playing_keeps_the_current_backdrop_after_an_entry_or_layout_slide() {
         let ctx = egui::Context::default();
-        assert!(!lock_fullscreen_art(&ctx, true, false, Some("one")));
-        assert!(lock_fullscreen_art(&ctx, true, true, Some("one")));
-        assert!(lock_fullscreen_art(&ctx, true, false, Some("one")));
-        assert!(!lock_fullscreen_art(&ctx, true, false, Some("two")));
-        assert!(lock_fullscreen_art(&ctx, true, true, Some("two")));
-        assert!(!lock_fullscreen_art(&ctx, false, false, Some("two")));
+        assert!(!lock_current_art(&ctx, false, Some("one")));
+        assert!(lock_current_art(&ctx, true, Some("one")));
+        assert!(lock_current_art(&ctx, false, Some("one")));
+        assert!(!lock_current_art(&ctx, false, Some("two")));
+        assert!(lock_current_art(&ctx, true, Some("two")));
+        let mut tab = NpTab::Art;
+        reset_overlay_panel_state(&ctx, &mut tab, false, false);
+        assert!(!lock_current_art(&ctx, false, Some("two")));
     }
 
     #[test]
