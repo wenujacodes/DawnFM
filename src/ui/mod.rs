@@ -1973,6 +1973,10 @@ fn paint_backdrop_gradient(
 
 
 impl eframe::App for App {
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        [0.0; 4]
+    }
+
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         dev_pace();
         theme::watch_system_appearance(ctx);
@@ -2298,7 +2302,8 @@ impl eframe::App for App {
                 .show(ui, |ui| {
                     if native_sidebar {
                         let tint = if light { Color32::WHITE } else { Color32::from_gray(20) };
-                        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(tint, side_alpha));
+                        let opacity = if light { side_alpha * 0.28 } else { side_alpha };
+                        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(tint, opacity));
                         egui::Frame::NONE.inner_margin(inner_side_margin).show(ui, |ui| shell::sidebar(self, ui));
                     } else if glass_sidebar {
                         let corner = if app_style.sidebar == SidebarStyle::Floating {
