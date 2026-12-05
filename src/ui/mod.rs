@@ -2350,18 +2350,9 @@ impl eframe::App for App {
         theme::set_selection_accent(accent);
         theme::set_mode_mix(&ctx, light_mix);
         #[cfg(target_os = "macos")]
-        let settings_dim = if ctx.viewport_id() == egui::ViewportId::ROOT {
+        if ctx.viewport_id() == egui::ViewportId::ROOT {
             theme::set_native_window_appearance(light);
-            let dim = theme::anim_bool(&ctx, "settings-window-dim", self.settings_window_open, 0.24);
-            if (0.001..0.999).contains(&dim) {
-                ctx.request_repaint_after(Duration::from_millis(16));
-            }
-            dim
-        } else {
-            0.0
-        };
-        #[cfg(not(target_os = "macos"))]
-        let settings_dim = 0.0;
+        }
         if self.chrome_applied.as_deref() != Some(look.id.as_str()) {
             if self.chrome_applied.is_none() {
                 let textures = Arc::new(crate::images::Textures::default());
@@ -2684,11 +2675,6 @@ impl eframe::App for App {
             self.theme_tour(&ctx, now);
         } else {
             dev_screenshot(&ctx, now);
-        }
-
-        if settings_dim > 0.001 {
-            ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("settings-window-dim")))
-                .rect_filled(screen, 0.0, theme::with_alpha(theme::shade(0.32), settings_dim));
         }
 
         // In dark mode, separate the transparent window edge from the desktop with
