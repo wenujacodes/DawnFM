@@ -2207,11 +2207,9 @@ impl eframe::App for App {
         }
         let accent = self.accent_color();
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("accent"), accent));
-        ctx.global_style_mut(|s| {
-            if s.visuals.selection.bg_fill != accent {
-                s.visuals.selection.bg_fill = accent;
-            }
-        });
+        if ctx.global_style().visuals.selection.bg_fill != accent {
+            ctx.global_style_mut(|s| s.visuals.selection.bg_fill = accent);
+        }
         #[cfg(target_os = "macos")]
         if self.settings_window_open {
             pages::settings_workspace::window(self, &ctx);

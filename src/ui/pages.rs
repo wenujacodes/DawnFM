@@ -963,9 +963,10 @@ fn selection_bar(app: &mut App, ctx: &egui::Context, page: &Page, area: Rect) {
     }
     let Some((tracks, own)) = selectable(app, page) else { return };
     let n = tracks.len();
-    let picked: Vec<Track> = app.selection.rows.iter().filter_map(|&i| tracks.get(i).cloned()).collect();
-    let all = !picked.is_empty() && picked.len() == n;
-    let all_liked = !picked.is_empty() && picked.iter().all(|t| app.liked.contains(&t.id));
+    let picked = || app.selection.rows.iter().filter_map(|&i| tracks.get(i));
+    let count = picked().count();
+    let all = count > 0 && count == n;
+    let all_liked = count > 0 && picked().all(|t| app.liked.contains(&t.id));
     // Labelled buttons when there's room, icons with tooltips when the window is narrow.
     let wide = area.width() > 820.0;
     let button = |ui: &mut Ui, label: &str, glyph: char, primary: bool| {
@@ -992,21 +993,21 @@ fn selection_bar(app: &mut App, ctx: &egui::Context, page: &Page, area: Rect) {
                 |ui| {
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let count = if picked.is_empty() { "Select songs".to_owned() } else { format!("{} selected", picked.len()) };
-                        ui.label(RichText::new(count).font(theme::semibold(14.0)).color(theme::text()));
+                        let count_label = if count == 0 { "Select songs".to_owned() } else { format!("{count} selected") };
+                        ui.label(RichText::new(count_label).font(theme::semibold(14.0)).color(theme::text()));
                         ui.add_space(10.0);
-                        if !picked.is_empty() {
+                        if count > 0 {
                             if button(ui, "Save to playlist", icon::LIST_PLUS, true).clicked() {
-                                acts.push(Action::AddToPlaylist(picked.clone()));
+                                acts.push(Action::AddToPlaylist(picked().cloned().collect()));
                             }
                             if own && button(ui, "Remove from playlist", icon::LIST_MINUS, false).clicked() {
                                 acts.push(Action::RemoveFromPlaylist(app.selection.rows.iter().copied().collect()));
                             }
                             if button(ui, &if all_liked { t!("remove_from_favourites") } else { t!("add_to_favourites") }, icon::HEART, false).clicked() {
-                                acts.push(Action::LikeMany(picked.clone(), !all_liked));
+                                acts.push(Action::LikeMany(picked().cloned().collect(), !all_liked));
                             }
                             if button(ui, "Add to queue", icon::LIST_MUSIC, false).clicked() {
-                                acts.extend(picked.iter().cloned().map(Action::Enqueue));
+                                acts.extend(picked().cloned().map(Action::Enqueue));
                             }
                         }
                         toggle_all = button(ui, if all { "Select none" } else { "Select all" }, icon::LIST_CHECKS, false).clicked();
@@ -1222,8 +1223,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 });
             }
             ShelfKind::Songs { tracks, rows: n } => {
-                let shown: Vec<Track> = tracks.iter().map(|t| Track { plays: None, ..t.clone() }).collect();
-                let reached_end = song_grid(ui, &rows, &app.liked, &mut app.actions, &id, &s.title, s.strapline.as_deref(), &shown, *n);
+                let reached_end = song_grid(ui, &rows, &app.liked, &mut app.actions, &id, &s.title, s.strapline.as_deref(), tracks, *n);
                 if !is_mood && s.title == "Quick picks" && reached_end && !h.picks_loading && !h.picks_expanded {
                     more_picks = tracks.last().map(|t| t.id.clone());
                 }
@@ -1413,9 +1413,9 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
     });
     ui.add_space(12.0);
 
-    let recents = app.recent_searches.clone();
+    let recents = &app.recent_searches;
     let mut remove = None;
-    let liked = app.liked.clone();
+    let liked = &app.liked;
     let acts = &mut app.actions;
     egui::ScrollArea::horizontal().id_salt(("recent-searches-hscroll", app.page_visit)).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
         ui.horizontal(|ui| {

@@ -38,11 +38,9 @@ pub fn set_mode(ctx: &egui::Context, light: bool) -> bool {
     // Each native viewport has its own egui style even though the active appearance
     // flag is shared. Keep this viewport's popup and widget colors in sync every time.
     let current = visuals();
-    ctx.global_style_mut(|s| {
-        if s.visuals != current {
-            s.visuals = current;
-        }
-    });
+    if ctx.global_style().visuals != current {
+        ctx.global_style_mut(|s| s.visuals = current);
+    }
     was
 }
 
@@ -188,9 +186,12 @@ fn system_light() -> Option<bool> {
 pub fn watch_system_appearance(ctx: &egui::Context) {
     use std::sync::atomic::Ordering::Relaxed;
     static STARTED: std::sync::Once = std::sync::Once::new();
+    if STARTED.is_completed() {
+        return;
+    }
     let watches_mode = read_system_light().is_some();
     let watches_accent = read_system_accent_watch_token().is_some();
-    if STARTED.is_completed() || (!watches_mode && !watches_accent) {
+    if !watches_mode && !watches_accent {
         return;
     }
     STARTED.call_once(|| {
