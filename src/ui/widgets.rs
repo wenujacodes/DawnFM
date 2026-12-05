@@ -1285,6 +1285,8 @@ pub struct RowOpts {
     pub downloads_page: bool,
     /// In a jam: who added the song.
     pub added_by: Option<String>,
+    /// A Spotify recommendation inserted by Smart Shuffle.
+    pub recommended: bool,
     /// Choosing a match for the Spotify transfer: a click picks the song and its cover plays it.
     pub pick: bool,
     /// Selecting songs: a checkbox leads the row; `Some(true)` when this one is picked.
@@ -1636,6 +1638,14 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         (Some(s), Some(by)) if !s.is_empty() => Some(format!("{s} \u{2022} Added by {by}")),
         (_, Some(by)) => Some(format!("Added by {by}")),
         (sub, _) => sub,
+    };
+    let sub = if o.recommended {
+        Some(match sub {
+            Some(artist) if !artist.is_empty() => format!("Recommended · {artist}"),
+            _ => "Recommended".into(),
+        })
+    } else {
+        sub
     };
     let title_y = if sub.is_some() { cy - 18.0 } else { cy - 9.0 };
     let text_max_w = title_w.min(content_right - x).max(20.0);

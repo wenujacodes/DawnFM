@@ -498,6 +498,28 @@ impl App {
                     self.prefetch_next();
                 }
             }
+            Resp::SmartShuffle { round, result } => {
+                let (tracks, failed) = match result {
+                    Ok(tracks) => (tracks, false),
+                    Err(error) => {
+                        log::warn!("Spotify Smart Shuffle: {error}");
+                        (Vec::new(), true)
+                    }
+                };
+                if let Some((added, waiting)) = self.queue.add_recommendations(round, tracks) {
+                    if failed {
+                        self.toast("Smart Shuffle recommendations unavailable");
+                    }
+                    if added != 0 && waiting && !self.playing() && !self.buffering {
+                        self.next();
+                    } else {
+                        if added != 0 && !self.buffering {
+                            self.prefetch_next();
+                        }
+                        self.top_up();
+                    }
+                }
+            }
             // Unless something else was asked to play meanwhile; shuffled as last asked.
             Resp::PlayQueue { target, tracks } => {
                 if let Some((p, shuffled)) = &self.play_pending
@@ -656,6 +678,7 @@ impl App {
                         self.backend.request(Req::SpotifyHome);
                     }
                 } else if was_signed_in {
+                    self.queue.clear_smart_shuffle();
                     self.spotify_library = None;
                     self.spotify_artists = None;
                     self.liked.retain(|tid| !crate::spotify::is_spotify_id(tid));
@@ -885,6 +908,7 @@ impl App {
                 self.home_gradient = self.home_gradient_ytm;
             }
             self.spotify_mode = false;
+            self.queue.clear_smart_shuffle();
         }
         self.channels = None;
         self.channels_asked = None;

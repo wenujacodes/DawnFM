@@ -83,6 +83,7 @@ pub enum Req {
     /// Radio seeded from a track (`seed`, its id); appended to the queue. `song_of`: the
     /// track, when it's a music video to play as its song: the song's radio is asked for.
     Radio { seed: String, song_of: Option<Box<Track>> },
+    SmartShuffle { round: u64, seed: String },
     /// Fetch an album/playlist and play it from the start.
     PlayCollection { target: Target },
     PlayMix(ytm::MixSeed),
@@ -153,6 +154,7 @@ impl Req {
             Req::AppleCover { .. } => "Apple artwork",
             Req::ArtistSignature { .. } => "Artist signature",
             Req::Radio { .. } => "Loading radio",
+            Req::SmartShuffle { .. } => "Loading Smart Shuffle recommendations",
             Req::PlayCollection { .. } => "Playback",
             Req::PlayMix(_) => "Loading mix",
             Req::Play { .. } => "Playback",
@@ -184,7 +186,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::Prefetch { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::LyricsExtras { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::Prefetch { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::LyricsExtras { .. } | Req::SmartShuffle { .. })
     }
 }
 
@@ -365,6 +367,7 @@ pub enum Resp {
     /// A signature for an artist, already whitened for the header.
     ArtistSignature { key: String, signature: Option<crate::artist_signature::Signature> },
     Radio { seed: String, tracks: Vec<Track> },
+    SmartShuffle { round: u64, result: Result<Vec<Track>, String> },
     /// What was asked to play (a `Req::PlayCollection`), and its songs.
     PlayQueue { target: Target, tracks: Vec<Track> },
     Liked { video_id: String, like: bool },
@@ -975,6 +978,10 @@ impl Backend {
                     // The radio starts with its seed, which is playing already.
                     tracks.retain(|t| t.id != *from);
                     Resp::Radio { seed, tracks }
+                }
+                Req::SmartShuffle { round, seed } => {
+                    let result = self.spotify.radio(&seed).await.map_err(|error| error.to_string());
+                    Resp::SmartShuffle { round, result }
                 }
                 Req::PlayCollection { target } => {
                     let tracks = match &target {

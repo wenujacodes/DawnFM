@@ -140,6 +140,7 @@ impl Rows {
             liked: liked.contains(&t.id),
             downloads_page: false,
             added_by: None,
+            recommended: false,
             pick: false,
             selected: None,
             remove: None,

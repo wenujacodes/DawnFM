@@ -387,14 +387,14 @@ fn host_request(app: &mut App, from: String, name: String, cmd: Cmd) {
             while app.queue.tracks.get(at).is_some_and(|t| app.jam.by.contains_key(&t.id)) {
                 at += 1;
             }
-            app.queue.tracks.insert(at.min(app.queue.tracks.len()), track);
+            app.queue.insert_at(at.min(app.queue.tracks.len()), std::iter::once(track));
             app.prefetch_next();
         }
         Cmd::Next { track } => {
             app.toast(format!("{name} queued \"{}\" next", track.title));
             app.jam.by.insert(track.id.clone(), name);
             let at = app.queue.index.map_or(0, |i| i + 1).min(app.queue.tracks.len());
-            app.queue.tracks.insert(at, track);
+            app.queue.insert_at(at, std::iter::once(track));
             if app.queue.index.is_none() {
                 app.queue.index = Some(0);
                 app.play_current();

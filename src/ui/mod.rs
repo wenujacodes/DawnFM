@@ -439,6 +439,7 @@ pub struct App {
     output_device: Option<(String, String)>,
     output_devices: Vec<crate::audio::OutputDevice>,
     radio_pending: bool,
+    smart_shuffle_round: u64,
     seek_drag: Option<f32>,
 
     // visuals
@@ -905,6 +906,7 @@ impl App {
             restart_app: false,
             media_cover: Default::default(),
             radio_pending: false,
+            smart_shuffle_round: 0,
             seek_drag: None,
             art_key: None,
             home_backdrop_key: None,
@@ -1380,6 +1382,10 @@ impl App {
             self.home_gradient_ytm = self.home_gradient;
         }
         self.spotify_mode = on;
+        if !on && self.queue.smart_shuffle_enabled() {
+            self.queue.clear_smart_shuffle();
+            self.prefetch_next();
+        }
         self.home_gradient = if on { self.home_gradient_spotify } else { self.home_gradient_ytm };
         self.search = None;
         self.search_pending = false;

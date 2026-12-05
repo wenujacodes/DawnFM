@@ -257,8 +257,13 @@ impl App {
 
     pub(super) fn session_json(&self) -> Option<String> {
         let (queue, index) = self.queue.saved()?;
+        let from = self.queue.index? - index;
+        let queue = queue.iter().enumerate()
+            .filter(|(i, _)| *i <= index || !self.queue.is_recommendation(from + i))
+            .map(|(_, track)| track.clone())
+            .collect();
         serde_json::to_string(&Session {
-            queue: queue.to_vec(),
+            queue,
             index,
             position_ms: self.audio.status.position().as_millis() as u64,
             duration_ms: self.audio.status.duration_ms.load(Ordering::Relaxed),
@@ -373,7 +378,9 @@ impl App {
     /// Keep the queue topped up so autoplay never stalls at the end; a playlist still
     /// coming in goes first.
     pub(super) fn top_up(&mut self) {
-        if self.autoplay && !self.radio_pending && !self.jam.guest() && self.queue.fill.is_none() && self.queue.at_end()
+        self.request_smart_shuffle();
+        if self.autoplay && !self.radio_pending && !self.queue.smart_shuffle_pending()
+            && !self.jam.guest() && self.queue.fill.is_none() && self.queue.at_end()
             && let Some(t) = self.current().cloned()
         {
             self.radio_pending = true;
@@ -407,6 +414,7 @@ impl App {
             return jam::request(self, crate::jam::Cmd::Skip);
         }
         if !self.queue.advance() {
+            self.queue.wait_for_recommendations();
             return;
         }
         self.play_current();
@@ -458,9 +466,46 @@ impl App {
         if self.jam.guest() {
             return self.toast("Only the host can shuffle the jam");
         }
-        if self.queue.shuffle_upcoming() {
+        if self.can_smart_shuffle() && self.queue.shuffle_enabled() && !self.queue.smart_shuffle_enabled() {
+            self.queue.enable_smart_shuffle();
+            self.toast("Smart Shuffle on");
+            self.request_smart_shuffle();
+        } else if self.queue.shuffle_upcoming() {
             self.toast(if self.queue.shuffle_enabled() { "Shuffle on" } else { "Shuffle off" });
             self.prefetch_next();
+            self.top_up();
+        }
+    }
+
+    fn can_smart_shuffle(&self) -> bool {
+        self.spotify_mode && self.current_id().is_some_and(|id| id.starts_with("spotify:track:"))
+    }
+
+    pub(super) fn shuffle_label(&self) -> &'static str {
+        if self.queue.smart_shuffle_enabled() {
+            "Smart Shuffle on · click to turn off"
+        } else if self.queue.shuffle_enabled() && self.can_smart_shuffle() {
+            "Shuffle on · click for Smart Shuffle"
+        } else if self.queue.shuffle_enabled() {
+            "Shuffle on · click to turn off"
+        } else {
+            "Shuffle off · click to turn on"
+        }
+    }
+
+    fn request_smart_shuffle(&mut self) {
+        if !self.queue.smart_shuffle_enabled() || !self.can_smart_shuffle() || self.jam.guest() {
+            return;
+        }
+        let Some(index) = self.queue.index else { return };
+        if self.queue.at_end() && self.queue.is_recommendation(index) {
+            return;
+        }
+        let Some(seed) = self.current_id().map(str::to_owned) else { return };
+        let round = self.smart_shuffle_round.wrapping_add(1);
+        if self.queue.request_recommendations(round, &seed) {
+            self.smart_shuffle_round = round;
+            self.backend.request(Req::SmartShuffle { round, seed });
         }
     }
 }

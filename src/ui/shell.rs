@@ -903,10 +903,13 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
     let light_bar = theme::light();
     if show_modes {
         let on = app.queue.shuffle_enabled();
-        let label = if on { "Shuffle on · click to turn off" } else { "Shuffle off · click to turn on" };
+        let label = app.shuffle_label();
         let r_shuf = tbtn(ui, x_shuf, "shuffle", label).on_hover_text(label);
         let (h, s) = widgets::paint_icon_touch(ui, &r_shuf, r_shuf.rect, light_bar);
         glyphs::draw(ui, r_shuf.rect.center(), 17.0 * s, glyphs::SHUFFLE, if on { accent } else { ink(h) });
+        if app.queue.smart_shuffle_enabled() {
+            widgets::icon_at(ui, r_shuf.rect.center() + vec2(8.0, -8.0), icon::SPARKLES, 9.0, accent);
+        }
         if r_shuf.clicked() {
             app.shuffle_upcoming();
         }
@@ -1442,6 +1445,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 is_dragged,
                 remove_queue: (!current).then_some(i),
                 added_by: by.get(&t.id).cloned(),
+                recommended: app.queue.is_recommendation(i),
                 alt: k % 2 == 0,
                 plain_text: true,
                 ..rows.opts(liked, t, None, false)

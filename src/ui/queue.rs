@@ -2,6 +2,8 @@
 //! still coming in. Only the state: the app starts the songs these pick, prefetches,
 //! and asks for radio.
 
+use std::collections::{BTreeSet, HashSet};
+
 use crate::model::Track;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -38,9 +40,18 @@ pub struct Queue {
     pub index: Option<usize>,
     pub repeat: Repeat,
     unshuffled: Option<Vec<String>>,
+    smart: Option<SmartShuffle>,
     /// The queue is a playlist played while its songs were still coming in: the rest
     /// join the queue as they arrive.
     pub fill: Option<QueueFill>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct SmartShuffle {
+    recommendations: BTreeSet<usize>,
+    pending: Option<u64>,
+    last_seed: Option<String>,
+    waiting: bool,
 }
 
 impl Default for Queue {
@@ -56,7 +67,7 @@ const SAVED_AFTER: usize = 150;
 
 impl Queue {
     pub fn new(repeat: Repeat) -> Self {
-        Self { tracks: Vec::new(), index: None, repeat, unshuffled: None, fill: None }
+        Self { tracks: Vec::new(), index: None, repeat, unshuffled: None, smart: None, fill: None }
     }
 
     pub fn current(&self) -> Option<&Track> {
@@ -76,6 +87,7 @@ impl Queue {
         }
         self.fill = fill;
         self.unshuffled = None;
+        self.smart = None;
         self.index = Some(start.min(tracks.len() - 1));
         self.tracks = tracks;
         true
@@ -101,6 +113,7 @@ impl Queue {
         self.index = Some(index);
         self.fill = None;
         self.unshuffled = None;
+        self.smart = None;
     }
 
     /// Next, or the end of a song: true when there's a song to play. At the end of a
@@ -147,14 +160,117 @@ impl Queue {
         if let Some(fill) = &mut self.fill {
             fill.ran_out = false;
         }
+        if let Some(smart) = &mut self.smart {
+            smart.waiting = false;
+        }
     }
 
     pub fn shuffle_enabled(&self) -> bool {
         self.unshuffled.is_some()
     }
 
+    pub fn smart_shuffle_enabled(&self) -> bool {
+        self.smart.is_some()
+    }
+
+    pub fn smart_shuffle_pending(&self) -> bool {
+        self.smart.as_ref().is_some_and(|smart| smart.pending.is_some())
+    }
+
+    pub fn wait_for_recommendations(&mut self) {
+        if self.fill.is_none() && self.at_end() && let Some(smart) = &mut self.smart {
+            smart.waiting = smart.pending.is_some();
+        }
+    }
+
+    pub fn is_recommendation(&self, index: usize) -> bool {
+        self.smart.as_ref().is_some_and(|smart| smart.recommendations.contains(&index))
+    }
+
+    pub fn enable_smart_shuffle(&mut self) {
+        debug_assert!(self.shuffle_enabled());
+        self.smart = Some(SmartShuffle::default());
+    }
+
+    pub fn clear_smart_shuffle(&mut self) {
+        let Some(smart) = self.smart.take() else { return };
+        let mut index = 0;
+        self.tracks.retain(|_| {
+            let keep = self.index.is_some_and(|current| index <= current) || !smart.recommendations.contains(&index);
+            index += 1;
+            keep
+        });
+    }
+
+    pub fn request_recommendations(&mut self, round: u64, seed: &str) -> bool {
+        let Some(smart) = &mut self.smart else { return false };
+        let start = self.index.map_or(0, |i| i + 1);
+        if smart.pending.is_some() || smart.last_seed.as_deref() == Some(seed)
+            || smart.recommendations.range(start..start + 18).take(3).count() >= 3
+        {
+            return false;
+        }
+        smart.pending = Some(round);
+        smart.last_seed = Some(seed.to_owned());
+        true
+    }
+
+    /// Returns None for a response to a queue or shuffle mode that has since changed.
+    pub fn add_recommendations(&mut self, round: u64, tracks: Vec<Track>) -> Option<(usize, bool)> {
+        let smart = self.smart.as_mut().filter(|smart| smart.pending == Some(round))?;
+        smart.pending = None;
+        let waiting = std::mem::take(&mut smart.waiting);
+        let start = self.index.map_or(0, |i| i + 1);
+        let end = (start + 24).min(self.tracks.len());
+        let mut slots = Vec::new();
+        let mut ordinary = 0;
+        for i in start..end {
+            if smart.recommendations.contains(&i) {
+                ordinary = 0;
+                continue;
+            }
+            ordinary += 1;
+            if ordinary == 3 {
+                if !smart.recommendations.contains(&(i + 1)) {
+                    slots.push(i + 1);
+                }
+                ordinary = 0;
+            }
+        }
+        if end - start < 3 && smart.recommendations.range(start..).next().is_none() && self.fill.is_none() {
+            slots.push(end);
+        }
+        let mut have: HashSet<&str> = self.tracks.iter().map(|track| track.id.as_str()).collect();
+        let picks: Vec<_> = tracks.iter()
+            .filter(|track| track.id.starts_with("spotify:track:") && have.insert(track.id.as_str()))
+            .take(slots.len())
+            .cloned()
+            .collect();
+        let mut added = 0;
+        for (slot, track) in slots.into_iter().zip(picks) {
+            let at = slot + added;
+            self.insert_at(at, std::iter::once(track));
+            self.smart.as_mut().unwrap().recommendations.insert(at);
+            added += 1;
+        }
+        Some((added, waiting))
+    }
+
+    fn remap_recommendations(&mut self, map: impl FnMut(usize) -> Option<usize>) {
+        if let Some(smart) = &mut self.smart {
+            smart.recommendations = smart.recommendations.iter().copied().filter_map(map).collect();
+        }
+    }
+
+    pub fn insert_at(&mut self, at: usize, tracks: impl ExactSizeIterator<Item = Track>) {
+        let count = tracks.len();
+        self.remap_recommendations(|i| Some(if i >= at { i + count } else { i }));
+        self.tracks.splice(at..at, tracks);
+    }
+
     /// Toggle the shuffle of upcoming tracks. Preserve the current song and played history.
     pub fn shuffle_upcoming(&mut self) -> bool {
+        self.clear_smart_shuffle();
         let start = self.index.map_or(0, |i| i + 1).min(self.tracks.len());
         let upcoming = &mut self.tracks[start..];
         if let Some(order) = self.unshuffled.take() {
@@ -195,7 +311,7 @@ impl Queue {
     /// Play `t` after the current song: true when nothing was playing, so it starts now.
     pub fn play_next(&mut self, t: Track) -> bool {
         let at = self.index.map_or(0, |i| i + 1).min(self.tracks.len());
-        self.tracks.insert(at, t);
+        self.insert_at(at, std::iter::once(t));
         if self.index.is_some() {
             return false;
         }
@@ -211,7 +327,7 @@ impl Queue {
         }
         let at = self.index.map_or(0, |i| i + 1).min(self.tracks.len());
         let start = self.index.is_none();
-        self.tracks.splice(at..at, tracks);
+        self.insert_at(at, tracks.into_iter());
         if start {
             self.index = Some(0);
         }
@@ -238,6 +354,7 @@ impl Queue {
     pub fn remove(&mut self, i: usize) {
         if i < self.tracks.len() && Some(i) != self.index {
             self.tracks.remove(i);
+            self.remap_recommendations(|slot| (slot != i).then(|| slot - usize::from(slot > i)));
             if let Some(cur) = self.index.filter(|&c| c > i) {
                 self.index = Some(cur - 1);
             }
@@ -253,6 +370,15 @@ impl Queue {
         }
         let track = self.tracks.remove(from);
         self.tracks.insert(to, track);
+        self.remap_recommendations(|i| Some(if i == from {
+            to
+        } else if from < i && i <= to {
+            i - 1
+        } else if to <= i && i < from {
+            i + 1
+        } else {
+            i
+        }));
         if let Some(cur) = self.index {
             if cur == from {
                 self.index = Some(to);
@@ -297,10 +423,15 @@ impl Queue {
         if let Some(order) = &mut self.unshuffled {
             order.extend(tracks.iter().map(|track| track.id.clone()));
         }
+        let first = self.tracks.len();
         self.tracks.extend(tracks);
         if shuffled {
             // Mixed into what's still to come, past the next song (it may be loading already).
-            let from = self.index.map_or(0, |i| i + if was_at_end { 1 } else { 2 }).min(self.tracks.len());
+            let from = if self.smart_shuffle_enabled() {
+                first
+            } else {
+                self.index.map_or(0, |i| i + if was_at_end { 1 } else { 2 }).min(self.tracks.len())
+            };
             super::shuffle(&mut self.tracks[from..]);
         }
         Some(Filled { ran_out, was_at_end })
@@ -368,6 +499,48 @@ mod tests {
         assert_eq!(q.current().unwrap().id, playing);
         let expected: Vec<_> = original.into_iter().chain(["e", "f"]).filter(|id| *id != playing).collect();
         assert_eq!(ids(&q)[1..], expected);
+    }
+
+    #[test]
+    fn smart_shuffle_interleaves_unique_tracks_and_removes_only_its_own_insertions() {
+        let mut q = queue(&["current", "a", "b", "c", "d", "e", "f"], 0, Repeat::Off);
+        assert!(q.shuffle_upcoming());
+        q.enable_smart_shuffle();
+        assert!(q.request_recommendations(1, "current"));
+        assert_eq!(q.add_recommendations(1, vec![
+            track("spotify:track:first"),
+            track("spotify:track:first"),
+            track("youtube-only"),
+            track("spotify:track:second"),
+        ]), Some((2, false)));
+        assert_eq!(q.tracks[4].id, "spotify:track:first");
+        assert_eq!(q.tracks[8].id, "spotify:track:second");
+
+        q.play_next(track("spotify:track:first"));
+        q.move_track(5, 2);
+        assert!(!q.is_recommendation(1));
+        assert!(q.is_recommendation(2));
+        assert!(q.shuffle_upcoming());
+        assert!(!q.smart_shuffle_enabled());
+        assert_eq!(ids(&q), ["current", "spotify:track:first", "a", "b", "c", "d", "e", "f"]);
+    }
+
+    #[test]
+    fn smart_shuffle_drops_stale_responses_and_can_fill_a_waiting_queue() {
+        let mut q = queue(&["current"], 0, Repeat::Off);
+        q.shuffle_upcoming();
+        q.enable_smart_shuffle();
+        assert!(q.request_recommendations(1, "current"));
+        q.clear_smart_shuffle();
+        q.enable_smart_shuffle();
+        assert!(q.request_recommendations(2, "current"));
+        assert_eq!(q.add_recommendations(1, vec![track("spotify:track:old")]), None);
+        assert!(!q.advance());
+        q.wait_for_recommendations();
+        assert_eq!(q.add_recommendations(2, vec![track("spotify:track:new")]), Some((1, true)));
+        assert!(q.advance());
+        assert!(q.shuffle_upcoming());
+        assert_eq!(q.current().unwrap().id, "spotify:track:new");
     }
 
     #[test]
