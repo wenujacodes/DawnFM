@@ -420,14 +420,10 @@ impl App {
                 k(egui::Key::L),
                 k(egui::Key::Q),
                 k(egui::Key::F),
-                if cfg!(target_os = "macos") {
-                    // Holding Escape must not dismiss two layers.
-                    i.events.iter().any(|e| matches!(e, egui::Event::Key {
-                        key: egui::Key::Escape, pressed: true, repeat: false, ..
-                    }))
-                } else {
-                    i.key_pressed(egui::Key::Escape)
-                },
+                // Holding Escape must not dismiss Now Playing and then exit fullscreen.
+                i.events.iter().any(|e| matches!(e, egui::Event::Key {
+                    key: egui::Key::Escape, pressed: true, repeat: false, ..
+                })),
                 cmd(egui::Key::ArrowUp),
                 cmd(egui::Key::ArrowDown),
                 // Once per press: holding it doesn't flip back and forth.
@@ -490,9 +486,13 @@ impl App {
         }
         let in_search = self.search_focused || !self.search_text.is_empty();
         if esc {
-            if cfg!(target_os = "macos") && is_fullscreen && self.np_open && self.np_tab == NpTab::Lyrics {
-                self.np_open = false;
-            } else if in_search && !(cfg!(target_os = "macos") && is_fullscreen && !self.np_open) {
+            if is_fullscreen {
+                if self.np_open {
+                    self.np_open = false;
+                } else {
+                    self.set_fullscreen(ctx, false);
+                }
+            } else if in_search {
                 self.search_focused = false;
                 self.search_text.clear();
                 self.search_synced.clear();
@@ -502,9 +502,6 @@ impl App {
                 if matches!(self.page, Page::Search(_)) {
                     self.page = Page::Search(String::new());
                 }
-            } else if is_fullscreen {
-                self.set_fullscreen(ctx, false);
-                ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
             } else {
                 self.np_open = false;
             }
