@@ -3679,7 +3679,8 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
     let mut discord_enabled = app.discord_enabled;
     section_label(ui, "Connections", None);
     preference_card(ui, |ui| {
-        setting_row_with_logo(ui, "Discord", Some("Show what you're playing on your Discord profile."), Some(egui::include_image!("../../assets/icon/social/discord.png")), |ui| {
+        let discord_logo = egui::Image::new(egui::include_image!("../../assets/icon/social/discord.png"));
+        setting_row_with_logo(ui, "Discord", Some("Show what you're playing on your Discord profile."), Some(discord_logo), |ui| {
             toggle(ui, &mut discord_enabled, "Discord");
         });
         divider(ui);
@@ -3690,7 +3691,8 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             None => "Scrobble what you play to your Last.fm profile.".to_owned(),
         };
         let (mut connect, mut disconnect) = (false, false);
-        setting_row_with_logo(ui, "Last.fm", Some(&desc), Some(egui::include_image!("../../assets/icon/social/lastdotfm.png")), |ui| {
+        let lastfm_logo = egui::Image::new(egui::include_image!("../../assets/icon/social/lastdotfm.png")).tint(theme::text());
+        setting_row_with_logo(ui, "Last.fm", Some(&desc), Some(lastfm_logo), |ui| {
             if app.lastfm_user.is_some() {
                 disconnect = pill(ui, "Disconnect", None, false).clicked();
             } else if busy {
@@ -4093,12 +4095,12 @@ fn setting_row_with_logo(
     ui: &mut Ui,
     title: &str,
     desc: Option<&str>,
-    logo: Option<egui::ImageSource<'_>>,
+    logo: Option<egui::Image<'_>>,
     control: impl FnOnce(&mut Ui),
 ) {
     const LOGO_SIZE: f32 = 18.0;
     let logo_width = if logo.is_some() { LOGO_SIZE + 8.0 } else { 0.0 };
-    let logo = logo.map(|source| egui::Image::new(source).fit_to_exact_size(Vec2::splat(LOGO_SIZE)).tint(theme::text()));
+    let logo = logo.map(|image| image.fit_to_exact_size(Vec2::splat(LOGO_SIZE)));
     let w = ui.available_width();
     #[cfg(target_os = "macos")]
     if w < 440.0 {
@@ -4130,8 +4132,12 @@ fn setting_row_with_logo(
     let fade = if ui.is_enabled() { 1.0 } else { 0.45 };
     let top = rect.center().y - text_h / 2.0;
     if let Some(logo) = logo {
-        let logo_pos = pos2(rect.left(), top + (title_h - LOGO_SIZE) * 0.5);
-        logo.paint_at(ui, Rect::from_min_size(logo_pos, Vec2::splat(LOGO_SIZE)));
+        let bounds = Vec2::splat(LOGO_SIZE);
+        if let Ok(egui::load::TexturePoll::Ready { texture }) = logo.load_for_size(ui.ctx(), bounds) {
+            let size = logo.calc_size(bounds, Some(texture.size));
+            let center = pos2(rect.left() + LOGO_SIZE * 0.5, top + title_h * 0.5);
+            logo.paint_at(ui, Rect::from_center_size(center, size));
+        }
     }
     let title_pos = pos2(rect.left() + logo_width, top + (title_h - title_g.size().y) * 0.5);
     ui.painter().galley(title_pos, title_g, theme::with_alpha(theme::text(), fade));
