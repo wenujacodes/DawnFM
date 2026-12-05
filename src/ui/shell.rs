@@ -1415,8 +1415,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
     let rows = super::pages::Rows::new(app, ui.input(|i| i.time));
     let drag_key = egui::Id::unique(("queue-drag", salt));
     let dragging: Option<usize> = ui.data(|d| d.get_temp(drag_key));
-    let mut reorder: Option<(usize, usize)> = None;
-    let down = ui.input(|i| i.pointer.any_down());
+    let (down, released) = ui.input(|i| (i.pointer.primary_down(), i.pointer.primary_released()));
     let pointer = ui.input(|i| i.pointer.interact_pos());
     let ink = theme::mix_ink(Color32::WHITE, Color32::BLACK);
 
@@ -1431,6 +1430,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
             ui.add_space(6.0);
         }
         let accent = app.accent_color();
+        let mut drop = None;
         let (queue, liked, acts, has_current, by) = (&app.queue.tracks, &app.liked, &mut app.actions, app.queue.index.is_some(), &app.jam.by);
         widgets::visible_rows(ui, queue.len() - start, |ui, k| {
             let i = start + k;
@@ -1454,13 +1454,14 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
             if can_drag && resp.drag_started() {
                 ui.data_mut(|d| d.insert_temp(drag_key, i));
             }
-            if let Some(from) = dragging {
-                if can_drag && from != i && down && pointer.is_some_and(|p| resp.rect.contains(p)) {
-                    reorder = Some((from, i));
-                }
-                if can_drag && from != i && pointer.is_some_and(|p| resp.rect.contains(p)) {
-                    let line_y = if from < i { resp.rect.bottom() } else { resp.rect.top() };
-                    ui.painter().hline(resp.rect.x_range(), line_y, egui::Stroke::new(2.0, accent));
+            if can_drag && let (Some(from), Some(pos)) = (dragging, pointer)
+                && ui.clip_rect().contains(pos)
+                && resp.rect.expand2(vec2(0.0, ui.spacing().item_spacing.y * 0.5)).contains(pos)
+            {
+                let below = pos.y >= resp.rect.center().y;
+                if let Some(to) = queue_drop_target(from, i, below) {
+                    let y = if below { resp.rect.bottom() } else { resp.rect.top() };
+                    drop = Some((from, to, resp.rect.x_range(), y));
                 }
             }
             if resp.clicked() && dragging.is_none() {
@@ -1468,66 +1469,35 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
             }
         });
-        if ui.input(|i| i.pointer.any_released()) {
-            ui.data_mut(|d| d.remove_temp::<usize>(drag_key));
+        if let Some((from, to, x, y)) = drop {
+            if released {
+                acts.push(Action::QueueMove(from, to));
+            } else if down {
+                ui.painter().hline(x, y, egui::Stroke::new(2.0, accent));
+            }
         }
     });
-
-    if let Some(from) = dragging
-        && down
-        && let Some(pos) = pointer
-        && let Some(t) = app.queue.tracks.get(from)
-    {
-        let t = t.clone();
-        egui::Area::new(egui::Id::unique("queue-drag-preview"))
-            .order(egui::Order::Tooltip)
-            .interactable(false)
-            .fixed_pos(pos + egui::vec2(14.0, 14.0))
-            .show(ui.ctx(), |ui| {
-                let stroke = egui::Stroke::new(1.0, theme::glass(0.18));
-                let shadow = if theme::light() {
-                    egui::epaint::Shadow { offset: [0, 6], blur: 20, spread: 0, color: Color32::from_black_alpha(45) }
-                } else {
-                    egui::epaint::Shadow { offset: [0, 8], blur: 24, spread: 0, color: Color32::from_black_alpha(150) }
-                };
-                let fallback = egui::Frame::new()
-                    .fill(theme::menu_fill())
-                    .corner_radius(10)
-                    .stroke(stroke)
-                    .shadow(shadow);
-                crate::glass::surface(
-                    ui,
-                    egui::Id::unique("queue-drag-preview-glass"),
-                    egui::Margin::symmetric(10, 8),
-                    crate::glass::panel(10.0, theme::light(), 1.0),
-                    fallback,
-                    |ui| {
-                        let card_w = 230.0;
-                        let card_h = 36.0;
-                        let (rect, _) = ui.allocate_exact_size(vec2(card_w, card_h), Sense::hover());
-                        let cy = rect.center().y;
-                        let img_rect = Rect::from_center_size(pos2(rect.left() + 18.0, cy), Vec2::splat(32.0));
-                        widgets::paint_cover(ui, img_rect, &t.thumbs, theme::thumb_radius(), 1.0);
-
-                        let text_x = rect.left() + 40.0;
-                        let max_w = card_w - 60.0;
-                        widgets::title_with_explicit(ui, pos2(text_x, cy - 8.5), &t.title, theme::semibold(13.0), ink, max_w, t.explicit);
-                        widgets::text_at(ui, pos2(text_x, cy + 4.5), &t.artist_line(), theme::regular(11.5), ink, max_w);
-
-                        let handle_x = rect.right() - 8.0;
-                        let handle_stroke = egui::Stroke::new(1.5, ink);
-                        for dy in [-2.0, 2.0] {
-                            ui.painter().line_segment([pos2(handle_x - 5.0, cy + dy), pos2(handle_x + 5.0, cy + dy)], handle_stroke);
-                        }
-                    },
-                );
-            });
+    if !down {
+        ui.data_mut(|d| d.remove_temp::<usize>(drag_key));
     }
+}
 
-    if let Some((from, to)) = reorder {
-        app.actions.push(Action::QueueMove(from, to));
-        ui.data_mut(|d| d.insert_temp(drag_key, to));
-    }
+/// Convert a boundary between rows to the destination index after removing the dragged row.
+fn queue_drop_target(from: usize, hovered: usize, below: bool) -> Option<usize> {
+    let boundary = hovered + usize::from(below);
+    let to = boundary - usize::from(boundary > from);
+    (from != to).then_some(to)
+}
+
+#[cfg(test)]
+#[test]
+fn queue_drop_targets_match_the_insertion_line() {
+    assert_eq!(queue_drop_target(3, 5, false), Some(4));
+    assert_eq!(queue_drop_target(3, 5, true), Some(5));
+    assert_eq!(queue_drop_target(5, 2, false), Some(2));
+    assert_eq!(queue_drop_target(5, 2, true), Some(3));
+    assert_eq!(queue_drop_target(3, 4, false), None);
+    assert_eq!(queue_drop_target(3, 2, true), None);
 }
 
 // ------------------------------------------------------------------ toast

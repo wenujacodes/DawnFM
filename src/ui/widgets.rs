@@ -1514,7 +1514,7 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     };
     let resp = named(ui.interact(hit_rect, base.id.with("play"), sense), &t.title).on_hover_cursor(cursor);
     let h = if base.contains_pointer() { 1.0 } else { 0.0 };
-    let highlighted = o.current || o.is_dragged || o.selected == Some(true);
+    let highlighted = o.current || o.selected == Some(true);
     if !highlighted {
         let divider = if o.plain_text {
             theme::with_alpha(theme::mix_color(Color32::WHITE, Color32::BLACK), 0.10)
@@ -1524,12 +1524,8 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         let line_right = if o.draggable { rect.right() - 12.0 } else { rect.right() - 18.0 };
         ui.painter().hline((rect.left() + 10.0)..=line_right, rect.bottom() - 0.5, egui::Stroke::new(1.0, divider));
     }
-    if o.current || o.is_dragged {
-        let a = if o.is_dragged { 0.12 } else { 0.07 };
-        ui.painter().rect_filled(rect, 8.0, theme::glass(a));
-        if o.is_dragged {
-            ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.5, theme::with_alpha(o.accent, 0.7)), egui::StrokeKind::Inside);
-        }
+    if o.current {
+        ui.painter().rect_filled(rect, 8.0, theme::glass(0.07));
     }
     // While selecting, the cover only shows the song (clicks pick) and picked rows are tinted.
     let h = if o.selected.is_some() { 0.0 } else { h };
