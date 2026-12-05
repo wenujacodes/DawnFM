@@ -918,6 +918,7 @@ fn cover_xfade(ui: &Ui, site: egui::Id, rect: Rect, radius: f32, url: &str, uv: 
 pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pinned: Option<bool>, acts: &mut Vec<Action>) {
     let height = width + 58.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    reflect_shelf_cover(ui, Rect::from_min_size(rect.min, Vec2::splat(width)), &c.thumbs);
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -1485,6 +1486,10 @@ fn favourite_star(ui: &Ui, slot: Rect, id: egui::Id, track: &Track, liked: bool,
 /// Song row: cover (or index), title, artists, album, duration. Click plays.
 pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) -> Response {
     let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
+    if o.number.is_none() {
+        let cover = Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 20.0), Vec2::splat(40.0));
+        reflect_shelf_cover(ui, cover, &t.thumbs);
+    }
     if !ui.is_rect_visible(rect) {
         return base;
     }
@@ -1757,6 +1762,33 @@ fn shelf_page_target(starts: &[usize], step: f32, from: f32, nudge: i32) -> f32 
     next as f32 * step
 }
 
+pub(super) fn underlay_id() -> egui::Id {
+    egui::Id::unique("sidebar-shelf-underlay")
+}
+
+fn reflect_shelf_cover(ui: &Ui, rect: Rect, thumbs: &[Thumb]) {
+    if !cfg!(target_os = "macos") || rect.right() < ui.ctx().content_rect().left()
+        || rect.left() >= ui.clip_rect().left() || !rect.y_range().intersects(ui.clip_rect().y_range()) {
+        return;
+    }
+    let clip = ui.ctx().data(|d| d.get_temp::<Rect>(underlay_id().with("shelf-clip")));
+    let Some(clip) = clip else { return };
+    let visible = rect.intersect(clip);
+    if !visible.is_positive() { return; }
+    let px = fetch_px((rect.width() * ui.ctx().pixels_per_point()) as u32);
+    let Some(thumb) = pick_thumb(thumbs, px) else { return };
+    let url = steady_url(ui.ctx(), &thumb.url, px);
+    let Some(texture) = crate::images::shelf_reflection(ui.ctx(), &url) else { return };
+    let crop = thumb.square_uv();
+    let uv_at = |point: Pos2| crop.min + (point - rect.min) / rect.size() * crop.size();
+    let uv = Rect::from_min_max(uv_at(visible.min), uv_at(visible.max));
+    let mut mesh = egui::Mesh::with_texture(texture);
+    mesh.add_rect_with_uv(visible, uv, Color32::from_white_alpha((90.0 * ui.opacity()) as u8));
+    ui.ctx().data_mut(|d| {
+        d.get_temp_mut_or_default::<Vec<egui::Shape>>(underlay_id()).push(mesh.into());
+    });
+}
+
 /// Horizontal scroller that animates between aligned pages of cards or song columns.
 pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: f32, gap: f32, add: impl FnOnce(&mut Ui) -> R) -> (R, bool) {
     let sid = egui::Id::unique(("hscroll", id));
@@ -1792,8 +1824,20 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
     // Give the last page enough trailing room to land exactly on its first item.
     let content_width = (last_start as f32 * step + viewport).max(count as f32 * step - gap);
     let out = area.show(ui, |ui| ui.horizontal_top(|ui| {
+        let sidebar = ui.ctx().data(|d| d.get_temp::<Rect>(underlay_id().with("bounds")));
+        if let Some(sidebar) = sidebar {
+            let mut clip = ui.clip_rect();
+            let band = Rect::from_min_max(pos2(sidebar.left(), clip.top()), pos2(sidebar.right(), clip.bottom())).intersect(sidebar);
+            ui.ctx().data_mut(|d| d.insert_temp(underlay_id().with("shelf-clip"), band));
+            clip.min.x = sidebar.right();
+            ui.set_clip_rect(clip);
+        }
         ui.set_min_width(content_width);
-        add(ui)
+        let result = add(ui);
+        if sidebar.is_some() {
+            ui.ctx().data_mut(|d| d.remove::<Rect>(underlay_id().with("shelf-clip")));
+        }
+        result
     }).inner);
     // Which ends it is at, for the arrows in the header above (drawn before this).
     let offset = out.state.clamped_offset().x;
