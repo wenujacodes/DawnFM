@@ -266,22 +266,29 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     // Content width: text keeps its truncation inside it.
     let full_w = ui.available_width();
 
-    // The page history buttons, on the macOS window buttons' line (~22 pt centre) and right
-    // after them. A floating sidebar starts below the window buttons.
+    // On macOS, leave room for the traffic lights when the arrows sit beside them.
     let top = ui.cursor().min;
     let screen = ui.ctx().content_rect();
-    let below = pos2(top.x + ICON_X - 14.0, top.y + 3.0);
     let on_line = top.y - screen.top() >= 36.0;
-    let at = if on_line { pos2(screen.left() + 86.0, screen.top() + 9.0) } else { below };
-    let button = |i: usize| Rect::from_min_size(at + vec2([0.0, 30.0][i], 0.0), vec2(28.0, 26.0));
+    let row_space = if on_line { 4.0 } else { 46.0 };
+    let button_size = vec2(28.0, 26.0);
+    let left = top.x + ICON_X - button_size.x * 0.5;
+    let at = if cfg!(windows) {
+        // Put Back above the sidebar icon column and leave a gap before the Search row.
+        pos2(left, top.y + row_space - button_size.y - 2.0)
+    } else if on_line {
+        pos2(screen.left() + 86.0, screen.top() + 9.0)
+    } else {
+        pos2(left, top.y + 3.0)
+    };
+    let button = |i: usize| Rect::from_min_size(at + vec2([0.0, 30.0][i], 0.0), button_size);
     if history_button(ui, button(0), icon::CHEVRON_LEFT, "Back") {
         app.nav_back();
     }
     if history_button(ui, button(1), icon::CHEVRON_RIGHT, "Forward") {
         app.nav_forward();
     }
-    // The row's own room: all of it under the window buttons, none beside them.
-    ui.add_space(if on_line { 4.0 } else { 46.0 });
+    ui.add_space(row_space);
 
     let mut go_to: Option<Page> = None;
     let look = NavLook::of(app);
