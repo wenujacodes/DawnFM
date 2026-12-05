@@ -1423,10 +1423,6 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
             for (i, r) in recents.iter().enumerate().filter(|(_, recent)| recent.is_spotify() == spotify) {
                 let (rect, resp) = ui.allocate_exact_size(vec2(242.0, 64.0), Sense::click());
                 let resp = named(resp, &r.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let h = if resp.hovered() { 1.0 } else { 0.0 };
-                let bg = theme::glass(0.08 + 0.06 * h);
-                ui.painter().rect_filled(rect, 10.0, bg);
-                ui.painter().rect_stroke(rect, 10.0, egui::Stroke::new(0.8, theme::glass(0.06 + 0.06 * h)), egui::StrokeKind::Inside);
 
                 let art = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), Vec2::splat(48.0));
                 let radius = if r.round { 24.0 } else { 6.0 };
