@@ -783,7 +783,7 @@ impl App {
         let is_mood = chips.iter().any(|c| c.selected);
         self.home = Some(HomeState {
             chips,
-            shelves: Self::reorder_home_shelves(page.shelves, is_mood),
+            shelves: Self::reorder_home_shelves(page.shelves, is_mood || self.spotify_mode),
             continuation: page.continuation,
             feedback: page.feedback,
             loading_more: None,

@@ -167,7 +167,71 @@ impl SpotifyClient {
     }
 
     pub async fn home_page(&self) -> Result<HomePage> {
-        let (lib, artists) = self.library().await?;
+        if self.auth.is_web().await {
+            let (library, native) = tokio::join!(
+                self.library(),
+                tokio::time::timeout(std::time::Duration::from_secs(15), self.personalized_home()),
+            );
+            if let Ok(mut shelves) = native
+                .context("Spotify Home timed out")
+                .and_then(|result| result)
+                .inspect_err(|e| log::info!("Spotify personalized Home unavailable: {e:#}"))
+                && !shelves.is_empty()
+            {
+                if let Ok((library, _)) = library {
+                    add_home_library(&mut shelves, library);
+                }
+                if !shelves.iter().any(|s| is_recents_shelf(&s.title))
+                    && let Ok(cards) = self.recent_home_contexts().await
+                {
+                    shelves.extend(home_cards("Recents", cards));
+                }
+                order_home_shelves(&mut shelves);
+                return Ok(spotify_home(shelves));
+            }
+            return Ok(spotify_home(self.fallback_home(library?).await));
+        }
+        Ok(spotify_home(self.fallback_home(self.library().await?).await))
+    }
+
+    async fn personalized_home(&self) -> Result<Vec<Shelf>> {
+        let http = proxy::http();
+        let token = self.auth.tokens(&http).await?;
+        anyhow::ensure!(token.is_web, "Spotify Home requires a web-player session");
+        let hash = crate::transfer::spotify::home_query_hash(&http, self.auth.data_dir()).await?;
+        let query = serde_json::json!({
+            "operationName": "home",
+            "variables": {
+                "homeEndUserIntegration": "INTEGRATION_WEB_PLAYER",
+                "timeZone": std::env::var("TZ").unwrap_or_else(|_| "UTC".to_owned()),
+                "sp_t": token.device_id,
+                "facet": "",
+                "sectionItemsLimit": 15,
+                "includeHomeChapterVideoCards": false,
+                "includeEpisodeContentRatingsV2": true
+            },
+            "extensions": {"persistedQuery": {"version": 1, "sha256Hash": hash}}
+        });
+        let response: Value = http
+            .post("https://api-partner.spotify.com/pathfinder/v2/query")
+            .bearer_auth(token.access_token)
+            .header("Client-Token", token.client_token)
+            .header("Spotify-App-Version", token.app_version)
+            .header("App-Platform", "WebPlayer")
+            .header("User-Agent", token.user_agent)
+            .header("Origin", "https://open.spotify.com")
+            .header("Referer", "https://open.spotify.com/")
+            .header("Accept-Language", "en")
+            .json(&query)
+            .send()
+            .await?
+            .error_for_status()?
+            .json()
+            .await?;
+        parse_home_shelves(&response)
+    }
+
+    async fn fallback_home(&self, (lib, artists): (Library, Option<Vec<Card>>)) -> Vec<Shelf> {
         let artists = artists.unwrap_or_default();
         let liked_uris: Vec<String> = self
             .liked_order
@@ -214,8 +278,14 @@ impl SpotifyClient {
             }
         };
 
-        let (liked_res, pl_tracks, recent_releases, editorial, artist_radio) =
-            tokio::join!(liked_fut, pl_fut, releases_fut, editorial_fut, artist_radio_fut);
+        let (liked_res, pl_tracks, recent_releases, editorial, artist_radio, recents) = tokio::join!(
+            liked_fut,
+            pl_fut,
+            releases_fut,
+            editorial_fut,
+            artist_radio_fut,
+            self.recent_home_contexts(),
+        );
         let liked_tracks = liked_res.unwrap_or_default();
 
         // Seed quick picks from Liked Songs, or fall back to top playlist + artist radio.
@@ -247,6 +317,7 @@ impl SpotifyClient {
         };
 
         let mut shelves = Vec::new();
+        shelves.extend(home_cards("Recents", recents.unwrap_or_default()));
         if !quick_picks.is_empty() {
             let title = if liked_tracks.is_empty() {
                 "Quick picks".to_string()
@@ -264,6 +335,24 @@ impl SpotifyClient {
             });
         }
 
+        let mut seen_albums = HashSet::new();
+        let liked_albums = liked_tracks.iter().filter_map(|track| {
+            let album = track.album.as_ref()?;
+            let id = album.id.as_ref()?;
+            if !seen_albums.insert(id) {
+                return None;
+            }
+            Some(Card {
+                title: album.name.clone(),
+                subtitle: track.artist_line(),
+                thumbs: track.thumbs.clone(),
+                target: Target::Album(id.clone()),
+                round: false,
+                links: track.artists.clone(),
+            })
+        }).collect();
+        shelves.extend(home_cards("Albums featuring songs you like", liked_albums));
+
         let visible_playlists: Vec<Card> = lib
             .playlists
             .into_iter()
@@ -275,7 +364,7 @@ impl SpotifyClient {
             .collect();
         if !visible_playlists.is_empty() {
             shelves.push(Shelf {
-                title: "Your Spotify playlists".to_string(),
+                title: "Your playlists".to_string(),
                 strapline: None,
                 strap_thumb: None,
                 kind: ShelfKind::Cards(visible_playlists),
@@ -326,13 +415,8 @@ impl SpotifyClient {
             }
         }
 
-        if !lib.albums.is_empty() {
-            shelves.push(Shelf {
-                title: "Saved albums".to_string(),
-                strapline: None,
-                strap_thumb: None,
-                kind: ShelfKind::Cards(lib.albums.into_iter().take(20).collect()),
-            });
+        if let Some(saved) = home_cards("Saved albums", lib.albums.into_iter().take(20).collect()) {
+            shelves.insert(0, saved);
         }
 
         if !artists.is_empty() {
@@ -344,12 +428,35 @@ impl SpotifyClient {
             });
         }
 
-        Ok(HomePage {
-            chips: Vec::new(),
-            shelves,
-            continuation: None,
-            feedback: Default::default(),
-        })
+        shelves
+    }
+
+    async fn recent_home_contexts(&self) -> Result<Vec<Card>> {
+        let username = self.signed_in_username().await.context("Not signed in to Spotify")?;
+        let user: String = url::form_urlencoded::byte_serialize(username.as_bytes()).collect();
+        let url = format!("{SPCLIENT_BASE}recently-played/v3/user/{user}/recently-played?format=json&offset=0&limit=20&filter=default,collection-new-episodes");
+        let bytes = self.sp_request(Method::GET, &url, None, "application/json", None).await?;
+        let data: Value = serde_json::from_slice(&bytes)?;
+        let mut seen = HashSet::new();
+        let uris: Vec<_> = data["playContexts"].as_array().into_iter().flatten()
+            .filter_map(|context| context["uri"].as_str().and_then(canonical_uri))
+            .filter(|uri| seen.insert(uri.clone()))
+            .collect();
+        let of_kind = |prefix: &str| uris.iter().filter(|uri| uri.starts_with(prefix)).cloned().collect::<Vec<_>>();
+        let album_uris = of_kind("spotify:album:");
+        let playlist_uris = of_kind("spotify:playlist:");
+        let artist_uris = of_kind("spotify:artist:");
+        let (albums, playlists, artists) = tokio::join!(
+            self.hydrate_albums(&album_uris),
+            self.hydrate_playlist_cards(&playlist_uris),
+            self.hydrate_artists(&artist_uris),
+        );
+        let mut cards: HashMap<_, _> = albums.unwrap_or_default().into_iter()
+            .chain(playlists)
+            .chain(artists.unwrap_or_default())
+            .map(|card| (card.target.id().to_owned(), card))
+            .collect();
+        Ok(uris.iter().filter_map(|uri| cards.remove(uri)).collect())
     }
 
     pub async fn explore_page(&self) -> Result<Explore> {
@@ -2519,6 +2626,143 @@ fn thumbs_from_url(url: &str) -> Vec<Thumb> {
     }]
 }
 
+fn spotify_home(shelves: Vec<Shelf>) -> HomePage {
+    HomePage {
+        chips: Vec::new(),
+        shelves,
+        continuation: None,
+        feedback: Default::default(),
+    }
+}
+
+fn home_cards(title: &str, cards: Vec<Card>) -> Option<Shelf> {
+    (!cards.is_empty()).then(|| Shelf {
+        title: title.to_owned(),
+        strapline: None,
+        strap_thumb: None,
+        kind: ShelfKind::Cards(cards),
+    })
+}
+
+fn add_home_library(shelves: &mut Vec<Shelf>, library: Library) {
+    if let Some(saved) = home_cards("Saved albums", library.albums.into_iter().take(20).collect()) {
+        shelves.retain(|s| !s.title.eq_ignore_ascii_case("Saved albums"));
+        shelves.push(saved);
+    }
+    if !shelves.iter().any(|s| s.title.eq_ignore_ascii_case("Your playlists")) {
+        let playlists = library.playlists.into_iter().filter(|card| card.target.id() != SPOTIFY_LIKED_ID);
+        shelves.extend(home_cards("Your playlists", playlists.take(20).collect()));
+    }
+}
+
+fn is_recents_shelf(title: &str) -> bool {
+    ["Recents", "Recently played", "Recently listened to"]
+        .iter()
+        .any(|name| title.eq_ignore_ascii_case(name))
+}
+
+fn order_home_shelves(shelves: &mut Vec<Shelf>) {
+    let mut first_more_like = true;
+    let mut ranked: Vec<_> = shelves.drain(..).map(|shelf| {
+        let title = shelf.title.to_lowercase();
+        let more_like = title == "more like" || title.starts_with("more like ");
+        let rank = match title.as_str() {
+            "saved albums" => 0,
+            _ if title.contains("wrapped") => 1,
+            "jump back in" => 2,
+            _ if is_recents_shelf(&title) => 3,
+            "your top mixes" | "top mixes" => 4,
+            "recommended stations" => 5,
+            _ if more_like && std::mem::take(&mut first_more_like) => 6,
+            "albums featuring songs you like" | "albums featuring songs you've liked" => 7,
+            "your playlists" => 8,
+            "recommended for today" => 9,
+            _ if more_like => 10,
+            _ => 11,
+        };
+        (rank, shelf)
+    }).collect();
+    ranked.sort_by_key(|(rank, _)| *rank);
+    shelves.extend(ranked.into_iter().map(|(_, shelf)| shelf));
+}
+
+fn parse_home_shelves(response: &Value) -> Result<Vec<Shelf>> {
+    let sections = response
+        .pointer("/data/home/sectionContainer/sections/items")
+        .and_then(Value::as_array)
+        .context("Spotify returned no Home sections")?;
+    Ok(sections.iter().filter_map(|section| {
+        let label = &section["data"]["title"];
+        let title = ["transformedLabel", "translatedBaseText", "text"]
+            .iter()
+            .find_map(|key| label[*key].as_str().map(str::trim).filter(|s| !s.is_empty()))?;
+        let mut seen = HashSet::new();
+        let cards = section["sectionItems"]["items"]
+            .as_array()?
+            .iter()
+            .filter_map(parse_home_card)
+            .filter(|card| seen.insert(card.target.id().to_owned()))
+            .collect();
+        home_cards(title, cards)
+    }).collect())
+}
+
+fn parse_home_card(item: &Value) -> Option<Card> {
+    let content = &item["content"];
+    let data = &content["data"];
+    let uri = data["uri"].as_str().or(content["_uri"].as_str()).or(item["uri"].as_str())?;
+    let uri = if uri == SPOTIFY_LIKED_ID { uri.to_owned() } else { canonical_uri(uri)? };
+    let kind = uri.split(':').nth(1)?;
+    let title = match kind {
+        "artist" => data["profile"]["name"].as_str(),
+        _ => data["name"].as_str(),
+    }?.trim();
+    if title.is_empty() {
+        return None;
+    }
+    let links: Vec<Link> = data["artists"]["items"].as_array().into_iter().flatten().filter_map(|artist| {
+        let name = artist["profile"]["name"].as_str()?.to_owned();
+        let id = artist["uri"].as_str().and_then(canonical_uri);
+        Some(Link { name, id })
+    }).collect();
+    let tracks_album = &data["albumOfTrack"];
+    let sources = match kind {
+        "artist" => data.pointer("/visuals/avatarImage/sources"),
+        "album" => data.pointer("/coverArt/sources"),
+        "track" => tracks_album.pointer("/coverArt/sources"),
+        _ => data.pointer("/images/items/0/sources"),
+    };
+    let thumbs = sources.and_then(Value::as_array).map_or_else(Vec::new, |s| thumbs_from_json_sources(s));
+    let subtitle = match kind {
+        "artist" => "Artist".to_owned(),
+        "playlist" | "collection" => data.pointer("/ownerV2/data/name").and_then(Value::as_str).unwrap_or("Playlist").to_owned(),
+        _ => links.iter().map(|artist| artist.name.as_str()).collect::<Vec<_>>().join(", "),
+    };
+    let round = kind == "artist";
+    let target = match kind {
+        "artist" => Target::Artist(uri),
+        "album" => Target::Album(uri),
+        "playlist" | "collection" => Target::Playlist(uri),
+        "track" => Target::Song(Track {
+            id: uri,
+            title: title.to_owned(),
+            artists: links.clone(),
+            album: tracks_album["name"].as_str().map(|name| Link {
+                name: name.to_owned(),
+                id: tracks_album["uri"].as_str().and_then(canonical_uri),
+            }),
+            duration: data["duration"]["totalMilliseconds"].as_u64().map(|ms| (ms / 1000) as u32),
+            thumbs: thumbs.clone(),
+            track_nr: None,
+            plays: None,
+            music_video: false,
+            explicit: data["contentRating"]["label"] == "EXPLICIT",
+        }),
+        _ => return None,
+    };
+    Some(Card { title: title.to_owned(), subtitle, thumbs, target, round, links })
+}
+
 fn parse_about_banner(json: &Value) -> Vec<Thumb> {
     if let Some(hdr) = json["headerImage"]["sources"].as_array() {
         let thumbs = thumbs_from_json_sources(hdr);
@@ -2636,6 +2880,50 @@ fn social_order(label: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spotify_home_orders_personalized_shelves_and_keeps_playlist_art() {
+        let playlist = serde_json::json!({
+            "content": {"data": {
+                "uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+                "name": "Example Mix",
+                "ownerV2": {"data": {"name": "Spotify"}},
+                "images": {"items": [{"sources": [
+                    {"url": "https://seed-mix-image.spotifycdn.com/example", "width": 300, "height": 300}
+                ]}]}
+            }}
+        });
+        let expected = [
+            "Saved albums",
+            "Explore more - Your 2026 Wrapped",
+            "Jump back in",
+            "Recents",
+            "Your top mixes",
+            "Recommended stations",
+            "More like First Artist",
+            "Albums featuring songs you like",
+            "Your playlists",
+            "Recommended for today",
+            "More like Second Artist",
+            "More like Third Artist",
+        ];
+        let sections: Vec<Value> = [9, 6, 10, 5, 7, 1, 4, 2, 11, 8, 3, 0].into_iter().map(|i| {
+            serde_json::json!({
+                "data": {"title": {"transformedLabel": expected[i]}},
+                "sectionItems": {"items": [&playlist, &playlist, null]}
+            })
+        }).collect();
+        let response = serde_json::json!({"data": {"home": {"sectionContainer": {"sections": {"items": sections}}}}});
+        let mut shelves = parse_home_shelves(&response).unwrap();
+        order_home_shelves(&mut shelves);
+        assert_eq!(shelves.iter().map(|s| s.title.as_str()).collect::<Vec<_>>(), expected);
+        for shelf in &shelves[4..6] {
+            let ShelfKind::Cards(cards) = &shelf.kind else { panic!("expected Spotify playlist cards") };
+            assert_eq!(cards.len(), 1);
+            assert!(matches!(cards[0].target, Target::Playlist(_)));
+            assert_eq!(cards[0].thumbs[0].url, "https://seed-mix-image.spotifycdn.com/example");
+        }
+    }
 
     #[test]
     fn playlist_writes_accept_only_spotify_track_uris() {

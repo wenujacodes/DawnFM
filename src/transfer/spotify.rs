@@ -31,9 +31,9 @@ const PAGE: usize = 343;
 const LIBRARY_PAGE: usize = 50;
 const CDN: &str = "https://open.spotifycdn.com/cdn/build/web-player/";
 /// The persisted queries this reads, found in the web player's bundle.
-const OPERATIONS: [&str; 4] = ["fetchPlaylist", "fetchLibraryTracks", "libraryV3", "profileAttributes"];
+const OPERATIONS: [&str; 5] = ["fetchPlaylist", "fetchLibraryTracks", "libraryV3", "profileAttributes", "home"];
 /// Where the query hashes are cached, so a new bundle (several MB) is read once per web-player release.
-const HASH_CACHE: &str = "spotify_queries.json";
+const HASH_CACHE: &str = "spotify_queries_v2.json";
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Track {
@@ -183,6 +183,15 @@ pub(crate) async fn web_tokens_from_cookie(http: &reqwest::Client, sp_dc: &str) 
         device_id,
         user_agent: UA,
     })
+}
+
+pub(crate) async fn home_query_hash(http: &reqwest::Client, data_dir: &Path) -> Result<String> {
+    let (_, _, bundle) = web_page_info(http).await?;
+    query_hashes(http, &bundle, data_dir)
+        .await?
+        .ops
+        .remove("home")
+        .context("couldn't find Spotify's home query")
 }
 
 impl Client {

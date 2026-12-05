@@ -100,6 +100,10 @@ pub struct SpotifyAuth {
 }
 
 impl SpotifyAuth {
+    pub(super) fn data_dir(&self) -> &std::path::Path {
+        &self.data_dir
+    }
+
     pub fn new(data_dir: PathBuf) -> Self {
         let loaded = load_stored(&data_dir);
         let saved_user = loaded.as_ref().map(|s| s.username.clone());
