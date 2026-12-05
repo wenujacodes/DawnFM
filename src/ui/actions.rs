@@ -40,10 +40,13 @@ impl App {
                     let o = self.opened(id).filter(|o| o.c.tracks.len() == tracks.len())?;
                     Some(QueueFill { id: id.to_owned(), load: o.load, shuffled: o.c.tracks.iter().zip(&tracks).any(|(a, b)| a.id != b.id), ran_out: false })
                 });
-                self.play_list_filling(tracks, i, fill);
+                self.play_list_filling(tracks, i, fill, false);
             }
             Action::TogglePlay => self.toggle(),
             Action::TransferPick(t) => transfer::use_pick(self, t),
+            Action::PlayCollection(target, true) if self.queue_source.as_ref() == Some(&target) && self.queue.current().is_some() => {
+                self.shuffle_upcoming();
+            }
             // Kept already: at once. A playlist that isn't starts with its first page.
             Action::PlayCollection(Target::Album(id) | Target::Playlist(id), shuffle) if self.opened(&id).is_some() => self.play_opened(id, shuffle),
             Action::PlayCollection(target, shuffle) => {

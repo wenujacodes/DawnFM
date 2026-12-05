@@ -81,6 +81,19 @@ impl Queue {
         true
     }
 
+    /// Start a collection in random order while keeping its original order for Shuffle Off.
+    pub fn replace_shuffled(&mut self, tracks: Vec<Track>, fill: Option<QueueFill>) -> bool {
+        if !self.replace(tracks, 0, fill) {
+            return false;
+        }
+        self.unshuffled = Some(self.tracks.iter().map(|track| track.id.clone()).collect());
+        super::shuffle(&mut self.tracks);
+        if let Some(fill) = &mut self.fill {
+            fill.shuffled = true;
+        }
+        true
+    }
+
     /// Take up a queue from elsewhere (last session, another device), at `index`, which
     /// the caller has checked is one of `tracks`.
     pub fn adopt(&mut self, tracks: Vec<Track>, index: usize) {
@@ -168,7 +181,7 @@ impl Queue {
             }
             return true;
         }
-        if upcoming.is_empty() && self.fill.is_none() {
+        if upcoming.is_empty() && self.index.is_none() && self.fill.is_none() {
             return false;
         }
         self.unshuffled = Some(upcoming.iter().map(|track| track.id.clone()).collect());
@@ -257,7 +270,13 @@ impl Queue {
     pub fn add_radio(&mut self, seed: &str, tracks: Vec<Track>) -> bool {
         let have: std::collections::HashSet<String> = self.tracks.iter().map(|t| t.id.clone()).collect();
         let was_at_end = self.at_end();
+        let first = self.tracks.len();
         self.tracks.extend(tracks.into_iter().filter(|t| t.id != seed && !have.contains(&t.id)));
+        if let Some(order) = &mut self.unshuffled {
+            let added = &mut self.tracks[first..];
+            order.extend(added.iter().map(|track| track.id.clone()));
+            super::shuffle(added);
+        }
         was_at_end
     }
 
@@ -331,6 +350,24 @@ mod tests {
         let ids: Vec<_> = q.tracks.iter().map(|track| track.id.as_str()).collect();
         assert_eq!(ids, ["playing", "next", "a", "b", "a", "last"]);
         assert_eq!(q.index, Some(0));
+    }
+
+    #[test]
+    fn starting_a_collection_shuffled_can_restore_its_order() {
+        let original = ["a", "b", "c", "d"];
+        let mut q = Queue::default();
+        assert!(q.replace_shuffled(original.into_iter().map(track).collect(), filling("PL1", 1, false)));
+        assert!(q.shuffle_enabled());
+        assert!(q.fill.as_ref().unwrap().shuffled);
+        let playing = q.current().unwrap().id.clone();
+        q.fill_from("PL1", 1, vec![track("e"), track("f")], true, true).unwrap();
+
+        assert!(q.shuffle_upcoming());
+        assert!(!q.shuffle_enabled());
+        assert!(!q.fill.as_ref().unwrap().shuffled);
+        assert_eq!(q.current().unwrap().id, playing);
+        let expected: Vec<_> = original.into_iter().chain(["e", "f"]).filter(|id| *id != playing).collect();
+        assert_eq!(ids(&q)[1..], expected);
     }
 
     #[test]
@@ -492,9 +529,13 @@ mod tests {
         assert_ne!(rest, refs[6..]);
         rest.sort_by_key(|s| s.parse::<u32>().unwrap());
         assert_eq!(rest, refs[6..]);
-        // At the last song there's nothing to shuffle.
+        // The last song can turn shuffle on before autoplay adds more songs.
         let mut q = queue(&["a", "b"], 1, Repeat::Off);
-        assert!(!q.shuffle_upcoming());
+        assert!(q.shuffle_upcoming());
+        assert!(q.shuffle_enabled());
+        q.add_radio("b", vec![track("c"), track("d"), track("e")]);
+        assert!(q.shuffle_upcoming());
+        assert_eq!(ids(&q), ["a", "b", "c", "d", "e"]);
     }
 
     #[test]

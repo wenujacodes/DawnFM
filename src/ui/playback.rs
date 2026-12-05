@@ -179,12 +179,17 @@ impl App {
     }
 
     pub(super) fn play_list(&mut self, tracks: Vec<Track>, start: usize) {
-        self.play_list_filling(tracks, start, None);
+        self.play_list_filling(tracks, start, None, false);
     }
 
     /// `fill`: the queue is a playlist still coming in, and its other songs follow.
-    pub(super) fn play_list_filling(&mut self, tracks: Vec<Track>, start: usize, fill: Option<QueueFill>) {
-        if !self.queue.replace(tracks, start, fill) {
+    pub(super) fn play_list_filling(&mut self, tracks: Vec<Track>, start: usize, fill: Option<QueueFill>, shuffled: bool) {
+        let started = if shuffled {
+            self.queue.replace_shuffled(tracks, fill)
+        } else {
+            self.queue.replace(tracks, start, fill)
+        };
+        if !started {
             return;
         }
         // Whatever was about to play doesn't.

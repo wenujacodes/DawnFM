@@ -1875,11 +1875,10 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             ui.add_space(16.0);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
-                let shuf_resp = circle_action(ui, CircleGlyph::Char(icon::SHUFFLE), &t!("shuffle"), false);
+                let shuffling = app.queue_source.as_ref() == Some(&target) && app.queue.shuffle_enabled();
+                let shuf_resp = circle_action(ui, CircleGlyph::Char(icon::SHUFFLE), &t!("shuffle"), shuffling);
                 if shuf_resp.clicked() && !tracks.is_empty() {
-                    let mut t = tracks.clone();
-                    super::shuffle(&mut t);
-                    acts.push(Action::Play(t, 0));
+                    acts.push(Action::PlayCollection(target.clone(), true));
                 }
                 play_pill(ui, acts, &target, tracks);
                 if let Some(save_id) = save_id.clone() {
@@ -2844,10 +2843,10 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             if !liked.is_empty() {
                 ui.horizontal(|ui| {
                     play_pill(ui, &mut app.actions, &Target::Playlist(liked_id.into()), liked);
-                    if pill(ui, &t!("shuffle"), Some(icon::SHUFFLE), false).clicked() {
-                        let mut t = liked.clone();
-                        super::shuffle(&mut t);
-                        app.actions.push(Action::Play(t, 0));
+                    let target = Target::Playlist(liked_id.into());
+                    let shuffling = app.queue_source.as_ref() == Some(&target) && app.queue.shuffle_enabled();
+                    if pill(ui, &t!("shuffle"), Some(icon::SHUFFLE), shuffling).clicked() {
+                        app.actions.push(Action::PlayCollection(target, true));
                     }
                     select_pill(ui, &mut app.selection, &app.page);
                 });

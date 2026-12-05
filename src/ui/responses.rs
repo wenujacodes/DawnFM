@@ -12,7 +12,7 @@ use crate::model::{ShelfKind, Track};
 use crate::ytm::HomePage;
 
 use super::sleep::Sleep;
-use super::{Action, App, Dialog, HomeState, LibTab, MixFrom, Page, PlayingAs, Repeat, dev_var, shuffle};
+use super::{Action, App, Dialog, HomeState, LibTab, MixFrom, Page, PlayingAs, Repeat, dev_var};
 
 impl App {
     pub(super) fn pump(&mut self, now: f64) {
@@ -475,15 +475,13 @@ impl App {
                 }
             }
             // Unless something else was asked to play meanwhile; shuffled as last asked.
-            Resp::PlayQueue { target, mut tracks } => {
+            Resp::PlayQueue { target, tracks } => {
                 if let Some((p, shuffled)) = &self.play_pending
                     && *p == target
                 {
-                    if *shuffled {
-                        shuffle(&mut tracks);
-                    }
+                    let shuffled = *shuffled;
                     self.queue_source = Some(target);
-                    self.play_list(tracks, 0);
+                    self.play_list_filling(tracks, 0, None, shuffled);
                 }
             }
             Resp::Liked { video_id, like } => {
