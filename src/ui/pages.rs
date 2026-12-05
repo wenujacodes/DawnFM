@@ -229,6 +229,13 @@ fn placeholder_collection(app: &mut App, ui: &mut Ui, now: f64) {
     widgets::skeleton_rows(ui, now, 8);
 }
 
+fn artist_share_rect(hero: Rect) -> Rect {
+    let size = 34.0;
+    let inset = 20.0;
+    let left = if cfg!(windows) { hero.left() + inset } else { hero.right() - inset - size };
+    Rect::from_min_size(pos2(left, hero.top() + 18.0), Vec2::splat(size))
+}
+
 /// Artist page loading skeleton: cinematic full-width hero header with artist name and action
 /// buttons, followed by latest release card, top song rows, and album shelf.
 fn placeholder_artist(app: &mut App, ui: &mut Ui, now: f64) {
@@ -246,9 +253,8 @@ fn placeholder_artist(app: &mut App, ui: &mut Ui, now: f64) {
     let (hero, _) = ui.allocate_exact_size(vec2(w, hero_h), Sense::hover());
     widgets::rect_vfade(ui.painter(), hero, widgets::skeleton_color(now), 0.38);
 
-    // Share circle: top-right corner of the hero, matching the loaded page.
-    let share_r = Rect::from_min_size(pos2(hero.right() - 54.0, hero.top() + 18.0), vec2(34.0, 34.0));
-    sk(ui, share_r, 17.0);
+    let share_rect = artist_share_rect(hero);
+    sk(ui, share_rect, share_rect.height() * 0.5);
 
     // ── Name + stats overlay at the base of the hero ──────────────────────────
     // stats line sits 8 px above the hero bottom; name sits 18 px above that.
@@ -2420,8 +2426,7 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
 
     let artist_target = Target::Artist(id.to_owned());
 
-    // Top-right frosted circular Share button on the hero banner
-    let share_rect = Rect::from_min_size(pos2(hero.right() - 54.0, hero.top() + 18.0), vec2(34.0, 34.0));
+    let share_rect = artist_share_rect(hero);
     let light_hero = theme::light();
     let share_resp = named(ui.interact(share_rect, ui.scope_id().with(("artist", "share")), Sense::click()), "Share")
         .on_hover_cursor(egui::CursorIcon::PointingHand)
