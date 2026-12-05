@@ -1287,6 +1287,8 @@ pub struct RowOpts {
     pub added_by: Option<String>,
     /// A Spotify recommendation inserted by Smart Shuffle.
     pub recommended: bool,
+    /// The first Home song grid keeps its artwork clear on hover.
+    pub hide_cover_favourite: bool,
     /// Choosing a match for the Spotify transfer: a click picks the song and its cover plays it.
     pub pick: bool,
     /// Selecting songs: a checkbox leads the row; `Some(true)` when this one is picked.
@@ -1571,7 +1573,7 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         if o.current {
             ui.painter().rect_filled(img, tr, theme::shade(0.45));
             equalizer(ui, img.shrink(10.0), o.time, o.playing, Color32::WHITE);
-        } else if h > 0.5 && o.selected.is_none() && !o.pick {
+        } else if h > 0.5 && o.selected.is_none() && !o.pick && !o.hide_cover_favourite {
             ui.painter().rect_filled(img, tr, theme::shade(0.5));
             favourite_star(ui, img, base.id.with("favourite"), t, o.liked, acts);
         }

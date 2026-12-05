@@ -141,6 +141,7 @@ impl Rows {
             downloads_page: false,
             added_by: None,
             recommended: false,
+            hide_cover_favourite: false,
             pick: false,
             selected: None,
             remove: None,
@@ -865,11 +866,19 @@ fn card_row(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &mut Vec<A
 /// song starts its radio. Returns whether the arrows reached the end.
 #[allow(clippy::too_many_arguments)]
 fn song_grid(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, tracks: &[Track], rows: usize) -> bool {
-    song_grid_inner(ui, rows_ctx, liked, acts, id, title, strap, tracks, rows, false, None)
+    song_grid_inner(ui, rows_ctx, liked, acts, id, title, strap, tracks, rows, SongGridMode::Play, None)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SongGridMode {
+    Play,
+    Pick,
+    FirstHomeGrid,
 }
 
 #[allow(clippy::too_many_arguments)]
-fn song_grid_inner(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, tracks: &[Track], rows: usize, pick: bool, feedback: Option<&HashMap<String, crate::ytm::RecommendationMenu>>) -> bool {
+fn song_grid_inner(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, tracks: &[Track], rows: usize, mode: SongGridMode, feedback: Option<&HashMap<String, crate::ytm::RecommendationMenu>>) -> bool {
+    let pick = mode == SongGridMode::Pick;
     let (l, r) = shelf_header(ui, id, title, strap, None, true);
     let nudge = r as i32 - l as i32;
     let col_w = feed_tile(ui, false);
@@ -881,7 +890,7 @@ fn song_grid_inner(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: 
                 ui.set_width(col_w);
                 ui.vertical(|ui| {
                     for (i, t) in col.iter().enumerate() {
-                        let o = RowOpts { pick, ..rows_ctx.opts(liked, t, None, false) };
+                        let o = RowOpts { pick, hide_cover_favourite: mode == SongGridMode::FirstHomeGrid, ..rows_ctx.opts(liked, t, None, false) };
                         if widgets::track_row_with_feedback(ui, t, &o, feedback.and_then(|menus| menus.get(&t.id)), acts).clicked() {
                             picked = Some(c * rows + i);
                         }
@@ -1180,6 +1189,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
     let is_mood = active_mood.is_some();
     let mut more_picks = None;
+    let mut first_song_grid = true;
     for (i, s) in h.shelves.iter().enumerate() {
         if is_mood {
             let lower = s.title.to_lowercase();
@@ -1225,7 +1235,11 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 });
             }
             ShelfKind::Songs { tracks, rows: n } => {
-                let reached_end = song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id, &s.title, s.strapline.as_deref(), tracks, *n, false, feedback);
+                if tracks.is_empty() {
+                    continue;
+                }
+                let mode = if std::mem::take(&mut first_song_grid) { SongGridMode::FirstHomeGrid } else { SongGridMode::Play };
+                let reached_end = song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id, &s.title, s.strapline.as_deref(), tracks, *n, mode, feedback);
                 if !is_mood && s.title == "Quick picks" && reached_end && !h.picks_loading && !h.picks_expanded {
                     more_picks = tracks.last().map(|t| t.id.clone());
                 }
@@ -1388,7 +1402,8 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     // 4. Songs (multi-column 3-row compact song grid)
     if !r.tracks.is_empty() {
         let id_songs = format!("s-songs-{}", app.page_visit);
-        song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id_songs, "Songs", None, &r.tracks, 3, pick, None);
+        let mode = if pick { SongGridMode::Pick } else { SongGridMode::Play };
+        song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id_songs, "Songs", None, &r.tracks, 3, mode, None);
     }
     // 5. Playlists
     card_row(ui, &format!("s-pl-{}", app.page_visit), "Playlists", &r.playlists, &mut app.actions);
