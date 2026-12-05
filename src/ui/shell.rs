@@ -108,8 +108,9 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
     let b = &look.background;
     let mode = page_mode(look);
     // Light pages are the art at full strength under a white wash, a pale tint of the cover.
-    let light = theme::light();
-    let dim = if light { 1.0 } else { look.app.page_dim.unwrap_or(b.page_dim).clamp(0.02, 1.0) };
+    let m = theme::light_mix();
+    let dark_dim = look.app.page_dim.unwrap_or(b.page_dim).clamp(0.02, 1.0);
+    let dim = dark_dim + (1.0 - dark_dim) * m;
     // Now playing animates the shader itself, so keep the clock running for it too.
     let animated = matches!(b.mode, BgMode::Kawarp | BgMode::CoverFullbleed) && b.speed > 0.0;
     let moving = animated && app.playing();
@@ -147,8 +148,8 @@ pub fn background(app: &mut App, ui: &mut Ui, screen: Rect, now: f64, only: Opti
     } else {
         painter.rect_filled(screen, 0.0, look.solid());
     }
-    if light && (art || look.id != crate::preset::DEFAULT_ID) {
-        painter.rect_filled(screen, 0.0, Color32::from_white_alpha(212));
+    if m > 0.001 && (art || look.id != crate::preset::DEFAULT_ID) {
+        painter.rect_filled(screen, 0.0, Color32::from_white_alpha((212.0 * m).round() as u8));
     }
 }
 
@@ -611,10 +612,9 @@ pub fn search_field(app: &mut App, ui: &mut Ui, width: f32) {
     let radius = 18.0;
     if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
         crate::glass::paint(ui, egui::Id::unique("page-search-glass"), rect, crate::glass::control(crate::glass::Corner::Capsule, theme::light(), focus * 0.65, 1.0));
-    } else if theme::light() {
-        ui.painter().rect_filled(rect, radius, theme::glass(0.08));
     } else {
-        ui.painter().rect_filled(rect, radius, Color32::from_rgba_unmultiplied(255, 255, 255, 18));
+        let fill = theme::mix_color(Color32::from_rgba_unmultiplied(255, 255, 255, 18), theme::glass(0.08));
+        ui.painter().rect_filled(rect, radius, fill);
     }
     if focus > 0.0 {
         let stroke = egui::Stroke::new(1.5, theme::glass(0.42 * focus));
@@ -784,7 +784,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         // Docked: the app's own background, opaque, so rows scrolling under the controls
         // don't show through.
         let cap = Rect::from_min_max(pos2(full.left(), full.bottom() - DOCKED_H), full.max);
-        let base = if theme::light() { theme::bg() } else { app.page_color(&ctx) };
+        let base = theme::mix_color(app.page_color(&ctx), theme::bg());
         ui.painter().rect_filled(cap, 0.0, base);
         cap.shrink2(vec2(12.0, 0.0))
     } else {
@@ -795,17 +795,12 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         let cap = Rect::from_min_size(pos2(full.center().x - w / 2.0, full.bottom() - 14.0 - H), vec2(w, H));
         ui.interact(cap, ui.scope_id().with("player-strip"), Sense::hover());
 
-        let light = theme::light();
         let p_col = app.page_color(&ctx);
         if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
             // Match the sidebar's restrained glass: blur and refract the live page,
             // while keeping the material neutral instead of picking up album colors.
-            let tint = if light {
-                Color32::from_white_alpha(24)
-            } else {
-                Color32::from_rgba_unmultiplied(28, 28, 30, 42)
-            };
-            let mut style = crate::glass::Style::thick(crate::glass::Corner::Capsule, Some(tint), if light { 0.08 } else { 0.90 }, 1.0);
+            let tint = theme::mix_color(Color32::from_rgba_unmultiplied(28, 28, 30, 42), Color32::from_white_alpha(24));
+            let mut style = crate::glass::Style::thick(crate::glass::Corner::Capsule, Some(tint), theme::mix_f32(0.90, 0.08), 1.0);
             style.material.blur = 14.0;
             style.material.refraction = 18.0;
             style.material.depth = 12.0;
@@ -820,12 +815,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
             style.material.inner_glow = 0.035;
             crate::glass::paint(ui, egui::Id::unique("player-bar-liquid-glass"), cap, style);
         } else {
-            let fill = if light {
-                theme::with_alpha(theme::lerp_color(p_col, Color32::WHITE, 0.72), 0.72)
-            } else {
-                theme::with_alpha(theme::lerp_color(p_col, Color32::from_rgb(0x16, 0x16, 0x18), 0.45), 0.72)
-            };
-            ui.painter().rect_filled(cap, radius, fill);
+            let dark_fill = theme::with_alpha(theme::lerp_color(p_col, Color32::from_rgb(0x16, 0x16, 0x18), 0.45), 0.72);
+            let light_fill = theme::with_alpha(theme::lerp_color(p_col, Color32::WHITE, 0.72), 0.72);
+            ui.painter().rect_filled(cap, radius, theme::mix_color(dark_fill, light_fill));
 
             let blur_key = match &app.page {
                 Page::Album(id) => Some(format!("album:{id}")),
@@ -845,11 +837,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
                     && mx >= 0.08
                     && let Some(tex) = app.blurred_art_tex(&ctx, &k)
                 {
-                    let tint = if light {
-                        Color32::from_rgba_premultiplied(46, 46, 46, 46)
-                    } else {
-                        Color32::from_rgba_premultiplied(78, 76, 74, 78)
-                    };
+                    let tint = theme::mix_color(
+                        Color32::from_rgba_premultiplied(78, 76, 74, 78),
+                        Color32::from_rgba_premultiplied(46, 46, 46, 46),
+                    );
                     paint_blurred_capsule(ui.painter(), cap, radius, &tex, tint);
                 }
             }
@@ -872,12 +863,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
     let cy = cap.center().y;
 
     let ink = |h: f32| {
-        if theme::light() {
-            if enabled { Color32::BLACK } else { Color32::from_black_alpha(115) }
-        } else {
-            let c = theme::lerp_color(Color32::from_white_alpha(224), Color32::WHITE, h);
-            if enabled { c } else { c.gamma_multiply(0.45) }
-        }
+        let dark_c = theme::lerp_color(Color32::from_white_alpha(224), Color32::WHITE, h);
+        let dark = if enabled { dark_c } else { dark_c.gamma_multiply(0.45) };
+        let light = if enabled { Color32::BLACK } else { Color32::from_black_alpha(115) };
+        theme::mix_ink(dark, light)
     };
 
     // ------------------------------------------------------------------ Left Zone: Transport Controls
@@ -1057,7 +1046,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
     };
 
     // Row 1: Title (bold)
-    let title_col = if theme::light() { Color32::BLACK } else { theme::text() };
+    let title_col = theme::mix_ink(theme::text(), Color32::BLACK);
     let title_font = theme::semibold(12.5);
     let probe_g = widgets::galley(ui, &title, title_font.clone(), title_col, text_w);
     let title_pos = pos2(text_l, row1_y - probe_g.size().y / 2.0);
@@ -1077,7 +1066,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         }
         subtitle.push_str(alb);
     }
-    let artist_col = if theme::light() { Color32::from_black_alpha(150) } else { theme::text_dim() };
+    let artist_col = theme::mix_ink(theme::text_dim(), Color32::from_black_alpha(150));
     let sub_g = widgets::galley(ui, &subtitle, theme::regular(11.0), artist_col, text_w);
     let sub_pos = pos2(text_l, row2_y - sub_g.size().y / 2.0);
     ui.painter().galley(sub_pos, sub_g.clone(), artist_col);
@@ -1143,11 +1132,11 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
 
     let frac = if total > 0.0 { (pos / total).clamp(0.0, 1.0) } else { 0.0 };
     if frac > 0.0 {
-        let head_col = if theme::light() { Color32::BLACK } else { theme::with_alpha(theme::text(), 0.85 + 0.15 * focus) };
+        let head_col = theme::mix_ink(theme::with_alpha(theme::text(), 0.85 + 0.15 * focus), Color32::BLACK);
         ui.painter().rect_filled(Rect::from_min_size(line_r.min, vec2(line_r.width() * frac, thick)), thick / 2.0, head_col);
         if focus > 0.0 {
             let grab_pos = pos2(sx0 + (sx1 - sx0) * frac, sy);
-            ui.painter().circle_filled(grab_pos, 3.0 + 0.8 * focus, if theme::light() { Color32::BLACK } else { Color32::WHITE });
+            ui.painter().circle_filled(grab_pos, 3.0 + 0.8 * focus, theme::mix_ink(Color32::WHITE, Color32::BLACK));
         }
     }
 
@@ -1244,11 +1233,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
             let style = crate::glass::control(crate::glass::Corner::Capsule, light_bar, 0.35, v_reveal);
             crate::glass::paint(ui, egui::Id::unique("bar-vol-capsule-glass"), vol_pill_rect, style);
         } else {
-            let pill_fill = if light_bar {
-                Color32::from_black_alpha((24.0 * v_reveal) as u8)
-            } else {
-                Color32::from_white_alpha((32.0 * v_reveal) as u8)
-            };
+            let pill_fill = theme::mix_color(
+                Color32::from_white_alpha((32.0 * v_reveal) as u8),
+                Color32::from_black_alpha((24.0 * v_reveal) as u8),
+            );
             ui.painter().rect_filled(vol_pill_rect, vol_pill_rect.height() * 0.5, pill_fill);
         }
         if v_reveal > 0.25 {
@@ -1326,7 +1314,7 @@ fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str) {
     let r = thick * 0.5;
     ui.painter().rect_filled(track_r, r, theme::glass(0.22));
     let fill = Rect::from_min_size(track_r.min, vec2(track_r.width() * vol, thick));
-    let fill_col = if theme::light() { Color32::BLACK } else { Color32::WHITE };
+    let fill_col = theme::mix_ink(Color32::WHITE, Color32::BLACK);
     ui.painter().rect_filled(fill, r, fill_col);
     if let Some(p) = vresp.interact_pointer_pos()
         && (vresp.dragged() || vresp.clicked())
@@ -1364,23 +1352,22 @@ fn queue_top_pill(ui: &mut Ui, width: f32, key: &str, tip: &str, active: bool, d
     let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
     let resp = ui.interact(rect, ui.scope_id().with(("q-pill", key)), Sense::click());
     let resp = named(resp, tip).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let light = theme::light();
     let press = crate::glass::press(ui, &resp, rect, 0.75);
     let draw_r = press.rect;
     let h = press.hover;
     let s = theme::anim_bool(ui.ctx(), resp.id.with("on"), active, 0.16);
-    let off_fill = if light { Color32::from_black_alpha((24.0 + 14.0 * h) as u8) } else { Color32::from_white_alpha((32.0 + 18.0 * h) as u8) };
-    let on_fill = if light { Color32::from_rgb(0x28, 0x26, 0x2c) } else { Color32::from_white_alpha((200.0 + 25.0 * h) as u8) };
+    let off_fill = theme::mix_color(Color32::from_white_alpha((32.0 + 18.0 * h) as u8), Color32::from_black_alpha((24.0 + 14.0 * h) as u8));
+    let on_fill = theme::mix_color(Color32::from_white_alpha((200.0 + 25.0 * h) as u8), Color32::from_rgb(0x28, 0x26, 0x2c));
     let fill = theme::lerp_color(off_fill, on_fill, s);
     ui.painter().rect_filled(draw_r, draw_r.height() * 0.5, fill);
-    let off_ink = if light { Color32::BLACK } else { Color32::from_white_alpha(230) };
-    let on_ink = if light { Color32::WHITE } else { Color32::from_rgb(0x18, 0x18, 0x1b) };
+    let off_ink = theme::mix_ink(Color32::from_white_alpha(230), Color32::BLACK);
+    let on_ink = theme::mix_ink(Color32::from_rgb(0x18, 0x18, 0x1b), Color32::WHITE);
     draw_icon(ui.painter(), draw_r.center(), theme::lerp_color(off_ink, on_ink, s));
     resp.clicked()
 }
 
 pub fn queue_drawer(app: &mut App, ui: &mut Ui) {
-    let ink = if theme::light() { Color32::BLACK } else { Color32::WHITE };
+    let ink = theme::mix_ink(Color32::WHITE, Color32::BLACK);
     let right_pad = super::titlebar::right_gap(ui.ctx(), ui.max_rect(), 0.0);
     let avail = (ui.available_width() - right_pad).max(160.0);
     let gap = 10.0;
@@ -1421,7 +1408,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
     let mut reorder: Option<(usize, usize)> = None;
     let down = ui.input(|i| i.pointer.any_down());
     let pointer = ui.input(|i| i.pointer.interact_pos());
-    let ink = if theme::light() { Color32::BLACK } else { Color32::WHITE };
+    let ink = theme::mix_ink(Color32::WHITE, Color32::BLACK);
 
     egui::ScrollArea::vertical().id_salt(("queue", salt)).auto_shrink(false).show(ui, |ui| {
         if app.queue.tracks.is_empty() {
@@ -1569,16 +1556,8 @@ pub fn zoom_badge(ctx: &egui::Context, now: f64) {
         .interactable(false)
         .show(ctx, |ui| {
             ui.set_opacity(t);
-            let shadow_color = if theme::light() {
-                Color32::from_black_alpha(20)
-            } else {
-                Color32::from_black_alpha(60)
-            };
-            let stroke = if theme::light() {
-                egui::Stroke::new(0.5, Color32::from_black_alpha(25))
-            } else {
-                egui::Stroke::new(0.5, Color32::from_white_alpha(32))
-            };
+            let shadow_color = theme::mix_color(Color32::from_black_alpha(60), Color32::from_black_alpha(20));
+            let stroke = egui::Stroke::new(0.5, theme::mix_color(Color32::from_white_alpha(32), Color32::from_black_alpha(25)));
             let fallback = egui::Frame::new()
                 .fill(theme::menu_fill())
                 .corner_radius(6)
@@ -1627,9 +1606,8 @@ pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {    let Some((msg, s
             let g = ui.fonts_mut(|f| f.layout(msg.clone(), font, theme::text(), 520.0));
             let size = g.size() + vec2(36.0, 20.0);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
-            let light = theme::light();
             let tint = theme::with_alpha(theme::menu_fill(), 0.28);
-            let style = crate::glass::Style::regular(crate::glass::Corner::Capsule, Some(tint), if light { 0.08 } else { 0.90 }, 1.0);
+            let style = crate::glass::Style::regular(crate::glass::Corner::Capsule, Some(tint), theme::mix_f32(0.90, 0.08), 1.0);
             crate::glass::paint(ui, egui::Id::unique("toast-liquid-glass"), rect, style);
             ui.painter().galley(rect.min + vec2(18.0, 10.0), g, theme::text());
         });

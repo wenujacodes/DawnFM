@@ -261,7 +261,13 @@ pub fn paint_icon_touch(ui: &Ui, resp: &Response, rect: Rect, light_bg: bool) ->
     let base_r = rect.width().min(rect.height()) * 0.5;
     let tint = |alpha: f32| {
         let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-        if light_bg { Color32::from_black_alpha(a) } else { Color32::from_white_alpha(a) }
+        if light_bg == theme::light() {
+            theme::mix_color(Color32::from_white_alpha(a), Color32::from_black_alpha(a))
+        } else if light_bg {
+            Color32::from_black_alpha(a)
+        } else {
+            Color32::from_white_alpha(a)
+        }
     };
 
     let under_a = (hover * 0.08 + hold * 0.14).clamp(0.0, 0.24);
@@ -319,26 +325,20 @@ pub fn pill(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool) -> Res
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
     let light = theme::light();
-    let (fill, fg, icon_col) = if light {
-        if primary {
-            let bg = theme::lerp_color(Color32::from_rgb(0x28, 0x24, 0x2c), Color32::from_rgb(0x18, 0x14, 0x1c), h);
-            let text_c = Color32::WHITE;
-            (bg, text_c, text_c)
-        } else {
-            let bg = theme::lerp_color(Color32::from_black_alpha(15), Color32::from_black_alpha(28), h);
-            let text_c = theme::text();
-            (bg, text_c, text_c)
-        }
+    let (fill, fg, icon_col) = if primary {
+        let bg = theme::mix_color(
+            theme::lerp_color(Color32::from_white_alpha(240), Color32::WHITE, h),
+            theme::lerp_color(Color32::from_rgb(0x28, 0x24, 0x2c), Color32::from_rgb(0x18, 0x14, 0x1c), h),
+        );
+        let text_c = theme::mix_ink(Color32::from_rgb(0x18, 0x14, 0x1c), Color32::WHITE);
+        (bg, text_c, text_c)
     } else {
-        if primary {
-            let bg = theme::lerp_color(Color32::from_white_alpha(240), Color32::WHITE, h);
-            let text_c = Color32::from_rgb(0x18, 0x14, 0x1c);
-            (bg, text_c, text_c)
-        } else {
-            let bg = theme::glass(0.12 + 0.08 * h);
-            let text_c = theme::lerp_color(Color32::from_white_alpha(232), Color32::WHITE, h);
-            (bg, text_c, text_c)
-        }
+        let bg = theme::mix_color(
+            theme::glass(0.12 + 0.08 * h),
+            theme::lerp_color(Color32::from_black_alpha(15), Color32::from_black_alpha(28), h),
+        );
+        let text_c = theme::mix_ink(theme::lerp_color(Color32::from_white_alpha(232), Color32::WHITE, h), theme::text());
+        (bg, text_c, text_c)
     };
 
     let r = rect;
@@ -352,7 +352,7 @@ pub fn pill(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool) -> Res
         press.apply(&mut style);
         crate::glass::paint(ui, resp.id.with("pill-blur"), draw_r, style);
     } else {
-        let shadow_alpha = if light { (25.0 + 10.0 * press.hover) as u8 } else { (42.0 + 14.0 * press.hover) as u8 };
+        let shadow_alpha = theme::mix_f32(42.0 + 14.0 * press.hover, 25.0 + 10.0 * press.hover) as u8;
         ui.painter().rect_filled(draw_r.translate(vec2(0.0, 1.5)), radius, Color32::from_black_alpha(shadow_alpha));
         ui.painter().rect_filled(draw_r, radius, fill);
     }
@@ -375,20 +375,11 @@ pub fn pill_destructive(ui: &mut Ui, label: &str, glyph: Option<char>) -> Respon
     let press = crate::glass::press(ui, &resp, rect, 1.0);
     let h = press.hover;
     let light = theme::light();
-
-    let (fill, fg) = if light {
-        let base_bg = Color32::from_black_alpha(15);
-        let hover_bg = Color32::from_rgb(0xD8, 0x24, 0x3B);
-        let bg = theme::lerp_color(base_bg, hover_bg, h);
-        let text_c = theme::lerp_color(theme::text(), Color32::WHITE, h);
-        (bg, text_c)
-    } else {
-        let base_bg = theme::glass(0.12);
-        let hover_bg = Color32::from_rgb(0xD8, 0x24, 0x3B);
-        let bg = theme::lerp_color(base_bg, hover_bg, h);
-        let text_c = theme::lerp_color(Color32::from_white_alpha(225), Color32::WHITE, h);
-        (bg, text_c)
-    };
+    let hover_bg = Color32::from_rgb(0xD8, 0x24, 0x3B);
+    let base_bg = theme::mix_color(theme::glass(0.12), Color32::from_black_alpha(15));
+    let fill = theme::lerp_color(base_bg, hover_bg, h);
+    let base_fg = theme::mix_ink(Color32::from_white_alpha(225), theme::text());
+    let fg = theme::lerp_color(base_fg, Color32::WHITE, h);
 
     let r = press.rect;
     let radius = r.height() / 2.0;
@@ -398,14 +389,14 @@ pub fn pill_destructive(ui: &mut Ui, label: &str, glyph: Option<char>) -> Respon
         let tint = theme::lerp_color(rest.tint.unwrap_or_default(), Color32::from_rgba_unmultiplied(0xD8, 0x24, 0x3B, 232), h);
         let mut style = crate::glass::Style {
             tint: Some(tint),
-            darkness: if light { rest.darkness + 0.35 * h } else { rest.darkness },
+            darkness: rest.darkness + (0.35 * theme::light_mix()) * h,
             ..rest
         };
         press.apply(&mut style);
         crate::glass::paint(ui, resp.id.with("pill-destr-glass"), r, style);
     } else {
         // Soft drop shadow
-        let shadow_alpha = if light { (25.0 + 10.0 * h) as u8 } else { (42.0 + 14.0 * h) as u8 };
+        let shadow_alpha = theme::mix_f32(42.0 + 14.0 * h, 25.0 + 10.0 * h) as u8;
         ui.painter().rect_filled(r.translate(vec2(0.0, 1.5)), radius, Color32::from_black_alpha(shadow_alpha));
         ui.painter().rect_filled(r, radius, fill);
     }
@@ -436,22 +427,23 @@ pub fn chip_with_shadow(ui: &mut Ui, label: &str, selected: bool, shadow_strengt
     let light = theme::light();
     let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::BLUE);
 
-    let (fill, on_fill, fg) = if light {
-        let off_fill = theme::lerp_color(Color32::from_black_alpha(12), Color32::from_black_alpha(22), h);
-        let on_fill = if h > 0.0 { theme::lerp_color(accent, Color32::BLACK, 0.08) } else { accent };
-        let fill = theme::lerp_color(off_fill, on_fill, s);
-        let text_c = theme::lerp_color(theme::text(), Color32::WHITE, s);
-        (fill, on_fill, text_c)
-    } else {
-        let off_fill = theme::glass(0.11 + 0.08 * h);
-        let on_fill = if h > 0.0 { theme::lerp_color(accent, Color32::WHITE, 0.12) } else { accent };
-        let fill = theme::lerp_color(off_fill, on_fill, s);
-        let text_c = theme::lerp_color(Color32::from_white_alpha(232), Color32::WHITE, s.max(h * 0.5));
-        (fill, on_fill, text_c)
-    };
+    let off_fill = theme::mix_color(
+        theme::glass(0.11 + 0.08 * h),
+        theme::lerp_color(Color32::from_black_alpha(12), Color32::from_black_alpha(22), h),
+    );
+    let on_target = theme::mix_color(
+        theme::lerp_color(accent, Color32::WHITE, 0.12),
+        theme::lerp_color(accent, Color32::BLACK, 0.08),
+    );
+    let on_fill = if h > 0.0 { on_target } else { accent };
+    let fill = theme::lerp_color(off_fill, on_fill, s);
+    let off_fg = theme::mix_ink(Color32::from_white_alpha(232), theme::text());
+    let dark_fg = theme::lerp_color(Color32::from_white_alpha(232), Color32::WHITE, s.max(h * 0.5));
+    let light_fg = theme::lerp_color(off_fg, Color32::WHITE, s);
+    let fg = theme::mix_ink(dark_fg, light_fg);
 
     let shadow_offset = vec2(0.0, 1.2 * shadow_strength);
-    let accent_shadow = theme::with_alpha(accent, shadow_strength * if light { 0.18 } else { 0.25 });
+    let accent_shadow = theme::with_alpha(accent, shadow_strength * theme::mix_f32(0.25, 0.18));
     if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
         if s < 0.99 {
             let mut style = crate::glass::control(crate::glass::Corner::Capsule, light, h, 1.0 - s);
@@ -472,7 +464,7 @@ pub fn chip_with_shadow(ui: &mut Ui, label: &str, selected: bool, shadow_strengt
         }
     } else {
         // Soft drop shadow (subtle accent glow when selected)
-        let shadow_alpha = (shadow_strength * if light { 20.0 } else { 38.0 }) as u8;
+        let shadow_alpha = (shadow_strength * theme::mix_f32(38.0, 20.0)) as u8;
         let shadow_color = if s > 0.01 {
             theme::lerp_color(Color32::from_black_alpha(shadow_alpha), accent_shadow, s)
         } else {
@@ -943,15 +935,11 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pinned: Option<bool>
         let press = crate::glass::press(ui, &p, prect, 1.0);
         let ph = press.hover;
         let button_rect = Rect::from_center_size(press.rect.center(), press.rect.size() + Vec2::splat(3.0 * ph));
-        let light = theme::light();
-        let (surface, symbol) = if light {
-            (Color32::from_rgb(250, 249, 252), Color32::from_gray(22))
-        } else {
-            (Color32::from_rgb(27, 28, 34), Color32::WHITE)
-        };
+        let surface = theme::mix_color(Color32::from_rgb(27, 28, 34), Color32::from_rgb(250, 249, 252));
+        let symbol = theme::mix_ink(Color32::WHITE, Color32::from_gray(22));
         let tint = theme::with_alpha(surface, 0.60 + 0.08 * ph);
         if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-            let mut style = crate::glass::Style::clear(crate::glass::Corner::Capsule, Some(tint), if light { 0.10 } else { 0.88 }, h);
+            let mut style = crate::glass::Style::clear(crate::glass::Corner::Capsule, Some(tint), theme::mix_f32(0.88, 0.10), h);
             press.apply(&mut style);
             crate::glass::paint(ui, resp.id.with("card-hover-play-blur"), button_rect, style);
         } else {
@@ -1055,11 +1043,7 @@ fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pinned: Option<bool>, 
 pub fn menu_separator(ui: &mut Ui) {
     ui.add_space(3.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    let sep_color = if theme::light() {
-        Color32::from_black_alpha(24)
-    } else {
-        Color32::from_white_alpha(28)
-    };
+    let sep_color = theme::mix_color(Color32::from_white_alpha(28), Color32::from_black_alpha(24));
     ui.painter().rect_filled(r.shrink2(vec2(6.0, 0.0)), 0.0, sep_color);
     ui.add_space(3.0);
 }
@@ -1076,10 +1060,8 @@ fn menu_row(ui: &mut Ui, label: &str, draw: Option<impl FnOnce(&Ui, Pos2, Color3
     }
     let color = if over {
         Color32::WHITE
-    } else if theme::light() {
-        Color32::from_rgb(32, 32, 32)
     } else {
-        Color32::from_rgb(235, 235, 235)
+        theme::mix_ink(Color32::from_rgb(235, 235, 235), Color32::from_rgb(32, 32, 32))
     };
     if let Some(draw_fn) = draw {
         draw_fn(ui, pos2(rect.left() + 12.0, rect.center().y), if over { color } else { theme::text_dim() });
@@ -1509,7 +1491,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     let highlighted = o.current || o.is_dragged || o.selected == Some(true);
     if !highlighted {
         let divider = if o.plain_text {
-            theme::with_alpha(if theme::light() { Color32::BLACK } else { Color32::WHITE }, 0.10)
+            theme::with_alpha(theme::mix_color(Color32::WHITE, Color32::BLACK), 0.10)
         } else {
             theme::glass(0.08)
         };
@@ -1592,7 +1574,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
     // never under it, so a long album name can't run into the count.
     let content_right = plays_right - if plays_text.is_some() { plays_w + 16.0 } else { 0.0 };
 
-    let plain_ink = if theme::light() { Color32::BLACK } else { Color32::WHITE };
+    let plain_ink = theme::mix_ink(Color32::WHITE, Color32::BLACK);
     let dim_col = if o.plain_text { plain_ink } else { theme::text_dim() };
 
     if album_row && wide {
@@ -1649,7 +1631,7 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
             let r = named(ui.interact(ar, resp.id.with("album"), Sense::click()), &album.name);
             let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
             if r.hovered() {
-                let hover_color = if theme::light() { Color32::BLACK } else { Color32::WHITE };
+                let hover_color = theme::mix_ink(Color32::WHITE, Color32::BLACK);
                 let hg = galley(ui, &album.name, theme::regular(13.5), hover_color, w);
                 ui.painter().galley(ar.min, hg, hover_color);
             }
@@ -1858,11 +1840,7 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
 pub fn skeleton_color_at(time: f64, offset: f64) -> Color32 {
     let phase = ((time - offset) * (std::f64::consts::TAU / 1.8)).cos() as f32;
     let pulse = 0.5 - 0.5 * phase;
-    let gray = if theme::light() {
-        (232.0 + 8.0 * pulse) as u8
-    } else {
-        (42.0 + 8.0 * pulse) as u8
-    };
+    let gray = theme::mix_f32(42.0 + 8.0 * pulse, 232.0 + 8.0 * pulse) as u8;
     Color32::from_gray(gray)
 }
 

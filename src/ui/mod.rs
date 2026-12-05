@@ -501,6 +501,8 @@ pub struct App {
     chrome_applied: Option<String>,
     /// Light or dark pages (the ytm-rs theme's; see `light_pages`).
     appearance: theme::Appearance,
+    theme_fade: ThemeFade,
+    accent_fade: ColorFade,
     /// `system` follows the OS language; otherwise this is a supported locale code.
     language: String,
     reactive_bg: bool,
@@ -923,6 +925,8 @@ impl App {
             chrome_applied: None,
             // Dev hook: YTM_APPEARANCE=light|dark|system tries a mode without saving it.
             appearance: theme::Appearance::from_key(&dev_var("YTM_APPEARANCE").map(str::to_owned).or_else(|| get("appearance")).unwrap_or_default()),
+            theme_fade: ThemeFade::default(),
+            accent_fade: ColorFade::default(),
             language,
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
             home_gradient: if spotify_mode { home_gradient_spotify } else { home_gradient_ytm },
@@ -1467,16 +1471,26 @@ impl App {
         Some(widgets::MotionSprite { id: tex.id(), size: tex.size_vec2() })
     }
 
-    fn accent_color(&self) -> Color32 {
+    fn target_accent(&self, light_mix: f32) -> Color32 {
         let c = self.look().accent(self.accent);
-        if theme::light() {
-            // A pale cover colour would barely show on light pages: deepen it.
-            let luma = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
-            if luma > 150.0 {
-                return theme::lerp_color(c, Color32::BLACK, ((luma - 150.0) / 105.0 * 0.45).min(0.45));
-            }
+        if light_mix <= 0.0 {
+            return c;
+        }
+        // A pale cover colour would barely show on light pages: deepen it smoothly.
+        let luma = 0.299 * c.r() as f32 + 0.587 * c.g() as f32 + 0.114 * c.b() as f32;
+        if luma > 150.0 {
+            let deepened = theme::lerp_color(c, Color32::BLACK, ((luma - 150.0) / 105.0 * 0.45).min(0.45));
+            return theme::lerp_color(c, deepened, light_mix);
         }
         c
+    }
+
+    fn accent_color(&self) -> Color32 {
+        if self.accent_fade.initialized {
+            self.accent_fade.current
+        } else {
+            self.target_accent(theme::light_mix())
+        }
     }
 
     pub fn dominant_color(&self) -> Color32 {
@@ -1635,16 +1649,124 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     }
 }
 
+/// Wall-clock smooth transition between dark (0.0) and light (1.0) appearance.
+#[derive(Default)]
+struct ThemeFade {
+    from: f32,
+    to: f32,
+    target: bool,
+    started_at: Option<std::time::Instant>,
+    initialized: bool,
+}
+
+impl ThemeFade {
+    const DURATION: f32 = 0.24;
+
+    fn snap(&mut self, target: bool) {
+        let v = if target { 1.0 } else { 0.0 };
+        self.from = v;
+        self.to = v;
+        self.target = target;
+        self.started_at = None;
+        self.initialized = true;
+    }
+
+    fn set_target(&mut self, target: bool, now: std::time::Instant) -> bool {
+        if !self.initialized {
+            self.snap(target);
+            return false;
+        }
+        if target == self.target {
+            return false;
+        }
+        self.from = self.value(now);
+        self.to = if target { 1.0 } else { 0.0 };
+        self.target = target;
+        self.started_at = Some(now);
+        true
+    }
+
+    fn value(&mut self, now: std::time::Instant) -> f32 {
+        let Some(start) = self.started_at else {
+            return self.to;
+        };
+        let p = (now.duration_since(start).as_secs_f32() / Self::DURATION).clamp(0.0, 1.0);
+        if p >= 1.0 {
+            self.started_at = None;
+            return self.to;
+        }
+        self.from + (self.to - self.from) * theme::ease_in_out(p)
+    }
+
+    fn is_active(&self) -> bool {
+        self.started_at.is_some()
+    }
+}
+
+/// Wall-clock smooth transition for accent colour changes.
+#[derive(Default)]
+struct ColorFade {
+    from: Color32,
+    to: Color32,
+    current: Color32,
+    started_at: Option<std::time::Instant>,
+    initialized: bool,
+}
+
+impl ColorFade {
+    const DURATION: f32 = 0.24;
+
+    fn update(&mut self, target: Color32, now: std::time::Instant) -> Color32 {
+        if !self.initialized {
+            self.from = target;
+            self.to = target;
+            self.current = target;
+            self.started_at = None;
+            self.initialized = true;
+            return target;
+        }
+        if target != self.to {
+            self.from = self.current;
+            self.to = target;
+            self.started_at = Some(now);
+        }
+        let Some(start) = self.started_at else {
+            self.current = self.to;
+            return self.current;
+        };
+        let p = (now.duration_since(start).as_secs_f32() / Self::DURATION).clamp(0.0, 1.0);
+        if p >= 1.0 {
+            self.started_at = None;
+            self.current = self.to;
+        } else {
+            self.current = theme::lerp_color(self.from, self.to, theme::ease_in_out(p));
+        }
+        self.current
+    }
+
+    fn is_active(&self) -> bool {
+        self.started_at.is_some()
+    }
+}
+
 impl App {
 
-    /// Target page background color:
-    /// In dark mode, starts from #111111 base and adds a clean, non-muddy chromatic tint.
-    /// In light mode, starts from the #f6f4f8 base and adds a subtle, fresh pastel ambient wash.
-    pub fn page_target_color(&self) -> Color32 {
-        let is_light = theme::light();
-        let base_default = if is_light { theme::bg() } else { Color32::from_rgb(0x11, 0x11, 0x11) };
+    pub(in crate::ui) fn sync_appearance_fade(&mut self, ctx: &egui::Context, now: std::time::Instant) -> (bool, f32) {
+        let target = self.light_pages(ctx);
+        let changed = self.theme_fade.set_target(target, now);
+        let mix = self.theme_fade.value(now);
+        (changed, mix)
+    }
+
+    pub(in crate::ui) fn appearance_animating(&self) -> bool {
+        self.theme_fade.is_active() || self.accent_fade.is_active()
+    }
+
+    /// Target page background color for dark (`is_light == false`) or light (`is_light == true`).
+    fn page_target_color_for(&self, is_light: bool) -> Color32 {
+        let base_default = if is_light { Color32::WHITE } else { Color32::from_rgb(0x11, 0x11, 0x11) };
         if self.look().id != crate::preset::DEFAULT_ID {
-            return if is_light { theme::bg() } else { self.look().solid() };
+            return self.look().solid_for(is_light);
         }
 
         // Only tint background for Artist and Album pages matching that page's artwork
@@ -1687,6 +1809,22 @@ impl App {
                 (dg * 255.0).round() as u8,
                 (db * 255.0).round() as u8,
             )
+        }
+    }
+
+    /// Target page background color:
+    /// In dark mode, starts from #111111 base and adds a clean, non-muddy chromatic tint.
+    /// In light mode, starts from the #f6f4f8 base and adds a subtle, fresh pastel ambient wash.
+    pub fn page_target_color(&self) -> Color32 {
+        let dark = self.page_target_color_for(false);
+        let light = self.page_target_color_for(true);
+        let m = theme::light_mix();
+        if m <= 0.0 {
+            dark
+        } else if m >= 1.0 {
+            light
+        } else {
+            theme::lerp_color(dark, light, m)
         }
     }
 
@@ -1748,7 +1886,7 @@ impl App {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
-        let light = theme::light();
+        let light_mix = theme::light_mix();
         let p = painter.with_clip_rect(area);
         let glow_h = (area.height() * 0.90).clamp(520.0, 840.0).min(area.height());
         if is_home && home_transition < 1.0 {
@@ -1757,33 +1895,29 @@ impl App {
             {
                 let previous_loaded = self.art_loaded_at.get(&previous).copied().unwrap_or(now);
                 let previous_fade = theme::ease_out(((now - previous_loaded) / 0.65).clamp(0.0, 1.0) as f32);
-                Self::paint_backdrop_gradient(&p, area, glow_h, &tex, previous_fade * theme::ease_out(home_vis) * (1.0 - home_transition), light, true, now, false);
+                Self::paint_backdrop_gradient(&p, area, glow_h, &tex, previous_fade * theme::ease_out(home_vis) * (1.0 - home_transition), light_mix, true, now, false);
             }
         } else if is_home {
             self.home_backdrop_previous = None;
         }
         if let Some(tex) = self.blurred_art_tex(ctx, &key) {
-            Self::paint_backdrop_gradient(&p, area, glow_h, &tex, fade, light, is_home, now, self.playing());
+            Self::paint_backdrop_gradient(&p, area, glow_h, &tex, fade, light_mix, is_home, now, self.playing());
         }
 
         // Smooth ambient halo softly blending across the top of the page (never blue on Home).
         if let Some(&raw_acc) = self.art_accents.get(&key) {
             let acc = if is_home { warm_non_blue(raw_acc) } else { raw_acc };
             let breath = if !is_home && self.playing() { 1.0 + 0.06 * (now as f32 * 0.8).sin() } else { 1.0 };
-            let warm_acc = if light {
-                theme::lerp_color(acc, Color32::WHITE, 0.20)
-            } else {
-                theme::lerp_color(acc, Color32::from_rgb(255, 224, 196), 0.16)
-            };
+            let dark_warm = theme::lerp_color(acc, Color32::from_rgb(255, 224, 196), 0.16);
+            let light_warm = theme::lerp_color(acc, Color32::WHITE, 0.20);
+            let warm_acc = theme::lerp_color(dark_warm, light_warm, light_mix);
             let center = egui::pos2(area.left() + shell::SIDEBAR_W + (area.width() - shell::SIDEBAR_W) * 0.35, area.top() + 140.0);
             let rad_x = (area.width() * 0.65).clamp(420.0, 820.0);
             let rad_y = glow_h * 0.55;
             let mut halo = egui::Mesh::default();
-            let halo_alpha = (if light {
-                if is_home { 0.16 } else { 0.12 }
-            } else {
-                if is_home { 0.14 } else { 0.17 }
-            }) * fade * breath;
+            let dark_a = if is_home { 0.14 } else { 0.17 };
+            let light_a = if is_home { 0.16 } else { 0.12 };
+            let halo_alpha = (dark_a + (light_a - dark_a) * light_mix) * fade * breath;
             halo.colored_vertex(center, theme::with_alpha(warm_acc, halo_alpha));
             const SEGS: usize = 36;
             for i in 0..=SEGS {
@@ -1806,7 +1940,7 @@ fn paint_backdrop_gradient(
     glow_h: f32,
     tex: &egui::TextureHandle,
     fade: f32,
-    light: bool,
+    light_mix: f32,
     is_home: bool,
     now: f64,
     playing: bool,
@@ -1822,12 +1956,8 @@ fn paint_backdrop_gradient(
     let v0 = (0.08 + dy).clamp(0.02, 0.20);
     let v1 = (0.92 + dy).clamp(0.80, 0.98);
     let wash = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.top() + glow_h));
-    let max_a = match (is_home, light) {
-        (true, true) => 0.34f32,
-        (true, false) => 0.48f32,
-        (false, true) => 0.30f32,
-        (false, false) => 0.50f32,
-    };
+    let (dark_a, light_a) = if is_home { (0.48f32, 0.34f32) } else { (0.50f32, 0.30f32) };
+    let max_a = dark_a + (light_a - dark_a) * light_mix;
     const ROWS: usize = 12;
     let xs = [0.0f32, 0.5, 1.0];
     let x_boost = [0.95f32, 1.0, 0.95];
@@ -1841,7 +1971,9 @@ fn paint_backdrop_gradient(
             let x = wash.left() + tx * wash.width();
             let u = u0 + tx * (u1 - u0);
             let a = (max_a * curve * fade * xb).clamp(0.0, 1.0);
-            let (wr, wg, wb) = if light { (1.0, 1.0, 1.0) } else { (1.0, 0.96, 0.91) };
+            let wr = 1.0;
+            let wg = 0.96 + (1.0 - 0.96) * light_mix;
+            let wb = 0.91 + (1.0 - 0.91) * light_mix;
             let color = Color32::from_rgba_premultiplied(
                 (255.0 * a * wr).min(255.0) as u8,
                 (255.0 * a * wg).min(255.0) as u8,
@@ -1866,12 +1998,35 @@ fn paint_backdrop_gradient(
 
     /// The page background color animated smoothly across transitions.
     pub fn page_color(&self, ctx: &egui::Context) -> Color32 {
-        if self.look().id != crate::preset::DEFAULT_ID {
-            return self.page_target_color();
+        let dark_target = self.page_target_color_for(false);
+        let light_target = self.page_target_color_for(true);
+        let m = theme::light_mix();
+        let secs = if self.look().id == crate::preset::DEFAULT_ID { 0.8 } else { 0.24 };
+        let dark_col = if m < 1.0 {
+            let ch = |i: usize, val: u8| theme::anim(ctx, ("page-ambient-dark-ch", i), f32::from(val), secs).round() as u8;
+            Color32::from_rgb(ch(0, dark_target.r()), ch(1, dark_target.g()), ch(2, dark_target.b()))
+        } else {
+            for (i, val) in [dark_target.r(), dark_target.g(), dark_target.b()].into_iter().enumerate() {
+                ctx.animate_value_with_time(egui::Id::unique(("page-ambient-dark-ch", i)), f32::from(val), 0.0);
+            }
+            dark_target
+        };
+        let light_col = if m > 0.0 {
+            let ch = |i: usize, val: u8| theme::anim(ctx, ("page-ambient-light-ch", i), f32::from(val), secs).round() as u8;
+            Color32::from_rgb(ch(0, light_target.r()), ch(1, light_target.g()), ch(2, light_target.b()))
+        } else {
+            for (i, val) in [light_target.r(), light_target.g(), light_target.b()].into_iter().enumerate() {
+                ctx.animate_value_with_time(egui::Id::unique(("page-ambient-light-ch", i)), f32::from(val), 0.0);
+            }
+            light_target
+        };
+        if m <= 0.0 {
+            dark_col
+        } else if m >= 1.0 {
+            light_col
+        } else {
+            theme::lerp_color(dark_col, light_col, m)
         }
-        let target = self.page_target_color();
-        let ch = |i: usize, val: u8| theme::anim(ctx, ("page-ambient-ch", i), f32::from(val), 0.8).round() as u8;
-        Color32::from_rgb(ch(0, target.r()), ch(1, target.g()), ch(2, target.b()))
     }
 
     /// Sidebar background fill: translucent frosted wash harmonizing with the active page
@@ -1879,31 +2034,28 @@ fn paint_backdrop_gradient(
     /// light and dark modes (matching Apple Music).
     pub fn sidebar_fill(&self, ctx: &egui::Context, alpha: f32) -> Color32 {
         let p_col = self.page_color(ctx);
-        if theme::light() {
-            let tinted = theme::lerp_color(p_col, Color32::WHITE, 0.25);
-            if alpha >= 1.0 {
-                tinted
-            } else {
-                theme::with_alpha(tinted, (alpha + 0.15).clamp(0.35, 0.65))
-            }
+        let dark_tinted = theme::lerp_color(p_col, Color32::from_rgb(0x18, 0x18, 0x1a), 0.22);
+        let dark = if alpha >= 1.0 {
+            dark_tinted
         } else {
-            let tinted = theme::lerp_color(p_col, Color32::from_rgb(0x18, 0x18, 0x1a), 0.22);
-            if alpha >= 1.0 {
-                tinted
-            } else {
-                theme::with_alpha(tinted, (alpha + 0.12).clamp(0.32, 0.60))
-            }
-        }
+            theme::with_alpha(dark_tinted, (alpha + 0.12).clamp(0.32, 0.60))
+        };
+        let light_tinted = theme::lerp_color(p_col, Color32::WHITE, 0.25);
+        let light = if alpha >= 1.0 {
+            light_tinted
+        } else {
+            theme::with_alpha(light_tinted, (alpha + 0.15).clamp(0.35, 0.65))
+        };
+        theme::mix_color(dark, light)
     }
 
     /// Background fill for the side lyrics panel and queue drawer, matching the ambient
     /// page tint with a subtle glassy lift.
     pub fn lyrics_panel_fill(&self, ctx: &egui::Context) -> Color32 {
-        if theme::light() {
-            theme::with_alpha(theme::lerp_color(self.page_color(ctx), Color32::WHITE, 0.12), 0.42)
-        } else {
-            theme::with_alpha(theme::lerp_color(self.page_color(ctx), Color32::WHITE, 0.035), 0.72)
-        }
+        let p_col = self.page_color(ctx);
+        let dark = theme::with_alpha(theme::lerp_color(p_col, Color32::WHITE, 0.035), 0.72);
+        let light = theme::with_alpha(theme::lerp_color(p_col, Color32::WHITE, 0.12), 0.42);
+        theme::mix_color(dark, light)
     }
 
     pub fn bg_is_light(&self) -> bool {
@@ -2181,8 +2333,15 @@ impl eframe::App for App {
         let np = slide * slide * (3.0 - 2.0 * slide);
         let is_fs = self.fullscreen || ctx.input(|i| i.viewport().fullscreen.unwrap_or(false));
         let np_fullscreen = is_fs && slide >= 1.0;
-        let light = self.light_pages(&ctx) && !np_fullscreen;
-        theme::set_mode(&ctx, light);
+        let now_instant = std::time::Instant::now();
+        let target_light = self.light_pages(&ctx) && !np_fullscreen;
+        let theme_changed = self.theme_fade.set_target(target_light, now_instant);
+        let light_mix = self.theme_fade.value(now_instant);
+        let light = light_mix >= 0.5;
+        let target_accent = self.target_accent(light_mix);
+        let accent = self.accent_fade.update(target_accent, now_instant);
+        theme::set_selection_accent(accent);
+        theme::set_mode_mix(&ctx, light_mix);
         #[cfg(target_os = "macos")]
         let settings_dim = if ctx.viewport_id() == egui::ViewportId::ROOT {
             theme::set_native_window_appearance(light);
@@ -2205,10 +2364,13 @@ impl eframe::App for App {
             theme::apply_chrome(&ctx, look);
             self.chrome_applied = Some(look.id.clone());
         }
-        let accent = self.accent_color();
         ctx.data_mut(|d| d.insert_temp(egui::Id::unique("accent"), accent));
-        if ctx.global_style().visuals.selection.bg_fill != accent {
-            ctx.global_style_mut(|s| s.visuals.selection.bg_fill = accent);
+        if self.appearance_animating() {
+            ctx.request_repaint();
+        }
+        #[cfg(target_os = "macos")]
+        if theme_changed && self.settings_window_open {
+            ctx.request_repaint_of(pages::settings_workspace::viewport_id());
         }
         #[cfg(target_os = "macos")]
         if self.settings_window_open {
@@ -2266,18 +2428,22 @@ impl eframe::App for App {
             titlebar::drag_strip(ui, side, "sidebar");
         }
         if !np_fullscreen && !covered {
-            if native_sidebar && light {
+            let side_alpha = app_style.sidebar_alpha.clamp(0.0, 1.0);
+            let white = 0.56 + 0.44 * side_alpha;
+            let mid = (1.0 - (2.0 * light_mix - 1.0).abs()).powf(1.2);
+            if native_sidebar && (light_mix > 0.001 || mid > 0.001) {
                 let sidebar = egui::Rect::from_min_max(screen.min, egui::pos2(page_area.left(), screen.bottom()));
-                // Lift a dark desktop before compositing page gradients and shelf reflections.
-                let white = 0.56 + 0.44 * app_style.sidebar_alpha.clamp(0.0, 1.0);
-                ui.painter().rect_filled(sidebar, 0.0, theme::with_alpha(Color32::WHITE, white));
+                // Lift a dark desktop smoothly before compositing page gradients and shelf reflections,
+                // masking the native NSVisualEffectView polarity flip at the midpoint.
+                let pre_col = theme::lerp_color(Color32::from_gray(24), Color32::WHITE, light_mix);
+                let pre_a = (white * light_mix) + (0.94 - white * light_mix) * mid;
+                ui.painter().rect_filled(sidebar, 0.0, theme::with_alpha(pre_col, pre_a));
             }
             // Paint the smooth ambient artwork gradient across the window (Home in all themes; Album/Artist in default look).
             if look.id == crate::preset::DEFAULT_ID || matches!(self.page, Page::Home) {
                 self.paint_page_backdrop(&ctx, ui.painter(), screen, page_area, now);
             }
             use crate::preset::SidebarStyle;
-            let side_alpha = app_style.sidebar_alpha.clamp(0.0, 1.0);
             // The logo's row is 32 points tall.
             // The macOS window buttons sit over the sidebar's top-left: start below them.
             let side_margin = egui::Margin {
@@ -2307,8 +2473,9 @@ impl eframe::App for App {
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     if native_sidebar {
-                        if !light {
-                            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(Color32::from_gray(20), side_alpha));
+                        let post_a = side_alpha * (1.0 - light_mix) * (1.0 - mid);
+                        if post_a > 0.001 {
+                            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(Color32::from_gray(20), post_a));
                         }
                         egui::Frame::NONE.inner_margin(inner_side_margin).show(ui, |ui| shell::sidebar(self, ui));
                     } else if glass_sidebar {
@@ -2319,21 +2486,22 @@ impl eframe::App for App {
                         };
                         // An integrated sidebar should read as a softly blurred
                         // sidebar material, not as a separate tinted card.
-                        let tint = if light {
-                            Some(Color32::from_white_alpha(40))
-                        } else if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-                            None
+                        let dark_tint = if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+                            Color32::TRANSPARENT
                         } else {
-                            Some(theme::with_alpha(
-                                if light { Color32::WHITE } else { Color32::from_gray(42) },
-                                0.14,
-                            ))
+                            theme::with_alpha(Color32::from_gray(42), 0.14)
                         };
-                        let mut style = crate::glass::Style::thick(corner, tint, if light { 0.08 } else { 0.90 }, 1.0);
+                        let tint = theme::lerp_color(dark_tint, Color32::from_white_alpha(40), light_mix);
+                        let mut style = crate::glass::Style::thick(
+                            corner,
+                            (tint.a() > 0).then_some(tint),
+                            0.90 + (0.08 - 0.90) * light_mix,
+                            1.0,
+                        );
                         // Flat frosted glass: sample the backdrop without bending or
                         // highlighting it where the four edges meet.
-                        style.material.blur = 15.0;
-                        style.material.saturation = 0.82;
+                        style.material.blur = 15.0 + (20.0 - 15.0) * light_mix;
+                        style.material.saturation = 0.82 + (0.92 - 0.82) * light_mix;
                         style.material.refraction = 0.0;
                         style.material.outer_refraction = 0.0;
                         style.material.pinch = 0.0;
@@ -2346,13 +2514,12 @@ impl eframe::App for App {
                         style.material.inner_glow = 0.0;
                         style.material.inner_shadow = 0.0;
                         style.material.shadow = 0.0;
-                        if light {
-                            // Preserve light page colors under a brighter, softer frost.
-                            style.material.blur = 20.0;
-                            style.material.saturation = 0.92;
-                            style.material.light_range = (0.12, 0.92);
-                            style.material.dark_range = (0.12, 0.92);
-                        }
+                        let lo = 0.66 + (0.12 - 0.66) * light_mix;
+                        let hi = 1.0 + (0.92 - 1.0) * light_mix;
+                        let dlo = 0.08 + (0.12 - 0.08) * light_mix;
+                        let dhi = 0.48 + (0.92 - 0.48) * light_mix;
+                        style.material.light_range = (lo, hi);
+                        style.material.dark_range = (dlo, dhi);
                         crate::glass::paint(ui, egui::Id::unique("sidebar-liquid-glass"), ui.max_rect(), style);
                         egui::Frame::NONE.inner_margin(inner_side_margin).show(ui, |ui| shell::sidebar(self, ui));
                     } else {
@@ -2443,14 +2610,14 @@ impl eframe::App for App {
                         ui.set_clip_rect(visible_rect);
                         ui.set_opacity(t);
                         ui.allocate_rect(visible_rect, egui::Sense::click());
-                        let tint = theme::with_alpha(drawer_fill, if light { 0.24 } else { 0.36 });
-                        let mut style = crate::glass::Style::thick(crate::glass::Corner::Circular(0.0), Some(tint), if light { 0.08 } else { 0.90 }, 1.0);
+                        let tint = theme::with_alpha(drawer_fill, theme::mix_f32(0.36, 0.24));
+                        let mut style = crate::glass::Style::thick(crate::glass::Corner::Circular(0.0), Some(tint), theme::mix_f32(0.90, 0.08), 1.0);
                         style.material.rim = 0.0;
                         style.material.rim_base = 0.0;
                         style.material.inner_glow = 0.0;
                         style.material.light_spill = 0.0;
                         crate::glass::paint(ui, egui::Id::unique(glass_id), full_rect, style);
-                        ui.painter().vline(full_rect.left(), full_rect.y_range(), egui::Stroke::new(1.0, theme::glass(if light { 0.06 } else { 0.08 })));
+                        ui.painter().vline(full_rect.left(), full_rect.y_range(), egui::Stroke::new(1.0, theme::glass(theme::mix_f32(0.08, 0.06))));
                         ui.scope_builder(egui::UiBuilder::new().max_rect(full_rect).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
                             egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
                                 if is_queue {
@@ -2465,9 +2632,9 @@ impl eframe::App for App {
             }
         }
         if np > 0.001 {
-            let pages = theme::set_mode(&ctx, false);
+            let pages_mix = theme::push_mode_mix(0.0);
             nowplaying::overlay(self, &ctx, now, screen, np);
-            theme::set_mode(&ctx, pages);
+            theme::push_mode_mix(pages_mix);
         }
         self.draw_dialog(&ctx);
         notes::card(self, &ctx);
@@ -2510,8 +2677,8 @@ impl eframe::App for App {
 
         // In dark mode, separate the transparent window edge from the desktop with
         // a restrained charcoal outline. Light mode has no forced dark border.
-        if !is_fs && layout != mini::Layout::Mini && !light {
-            let stroke_color = Color32::from_gray(58);
+        if !is_fs && layout != mini::Layout::Mini && light_mix < 0.999 {
+            let stroke_color = theme::with_alpha(Color32::from_gray(58), 1.0 - light_mix);
             ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("app-window-outline")))
                 .rect_stroke(
                     screen.shrink(0.5),

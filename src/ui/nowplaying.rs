@@ -1311,10 +1311,8 @@ fn sleep_options(app: &mut App, ui: &mut Ui) {
     }
     let color = if hot {
         Color32::WHITE
-    } else if theme::light() {
-        Color32::from_rgb(32, 32, 32)
     } else {
-        Color32::from_rgb(235, 235, 235)
+        theme::mix_ink(Color32::from_rgb(235, 235, 235), Color32::from_rgb(32, 32, 32))
     };
     // A submenu chevron: the choices live beside the row, not under it.
     widgets::icon_at(ui, pos2(rect.right() - 15.0, rect.center().y), icon::CHEVRON_RIGHT, 14.0, if hot { Color32::WHITE } else { theme::text_dim() });
@@ -1394,10 +1392,8 @@ fn sleep_row(ui: &mut Ui, label: &str, current: bool) -> bool {
     }
     let color = if over {
         Color32::WHITE
-    } else if theme::light() {
-        Color32::from_rgb(32, 32, 32)
     } else {
-        Color32::from_rgb(235, 235, 235)
+        theme::mix_ink(Color32::from_rgb(235, 235, 235), Color32::from_rgb(32, 32, 32))
     };
     ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, label, theme::regular(13.0), color);
     if current {
@@ -1585,11 +1581,7 @@ fn switch_row(ui: &mut Ui, label: &str, on: &mut bool) {
         *on = !*on;
     }
     let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::BLUE);
-    let fg = if theme::light() {
-        Color32::from_rgb(32, 32, 32)
-    } else {
-        Color32::from_rgb(235, 235, 235)
-    };
+    let fg = theme::mix_ink(Color32::from_rgb(235, 235, 235), Color32::from_rgb(32, 32, 32));
     ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), egui::Align2::LEFT_CENTER, label, theme::regular(13.0), fg);
     let track = Rect::from_center_size(pos2(rect.right() - 27.5, rect.center().y), vec2(41.0, 18.0));
     crate::glass::liquid_toggle(ui, track, on, accent, 0.70, resp.id.with("switch"), resp.clicked());

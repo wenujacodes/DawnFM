@@ -253,15 +253,27 @@ impl Style {
     }
 }
 
+fn mix_for(light: bool) -> f32 {
+    if light == crate::theme::light() {
+        crate::theme::light_mix()
+    } else if light {
+        1.0
+    } else {
+        0.0
+    }
+}
+
 /// Liquid Glass preset for interactive controls (pills, chips, search boxes, buttons).
 pub fn control(corner: impl Into<Corner>, light: bool, hover: f32, alpha: f32) -> Style {
     let h = hover.clamp(0.0, 1.0);
-    let tint = if light {
-        Color32::from_white_alpha((44.0 + 28.0 * h) as u8)
-    } else {
-        Color32::from_rgba_unmultiplied(34, 34, 40, (44.0 + 28.0 * h) as u8)
-    };
-    Style::regular(corner, Some(tint), if light { 0.08 } else { 0.90 }, alpha)
+    let m = mix_for(light);
+    let a = (44.0 + 28.0 * h) as u8;
+    let tint = crate::theme::lerp_color(
+        Color32::from_rgba_unmultiplied(34, 34, 40, a),
+        Color32::from_white_alpha(a),
+        m,
+    );
+    Style::regular(corner, Some(tint), lerp(0.90, 0.08, m), alpha)
 }
 
 /// Glass preset for text inputs: a restrained edge and shadow keep hint text easy
@@ -277,23 +289,25 @@ pub fn input(corner: impl Into<Corner>, light: bool, hover: f32, alpha: f32) -> 
 
 /// Liquid Glass preset for floating surfaces (menus, modals, drag previews, floating bars).
 pub fn panel(corner: impl Into<Corner>, light: bool, alpha: f32) -> Style {
-    let tint = if light {
-        Color32::from_rgba_unmultiplied(245, 245, 248, 128)
-    } else {
-        Color32::from_rgba_unmultiplied(26, 26, 32, 132)
-    };
-    Style::thick(corner, Some(tint), if light { 0.08 } else { 0.90 }, alpha)
+    let m = mix_for(light);
+    let tint = crate::theme::lerp_color(
+        Color32::from_rgba_unmultiplied(26, 26, 32, 132),
+        Color32::from_rgba_unmultiplied(245, 245, 248, 128),
+        m,
+    );
+    Style::thick(corner, Some(tint), lerp(0.90, 0.08, m), alpha)
 }
 
 /// A restrained floating surface for text-heavy panels and menus. It keeps a soft
 /// blur and mild edge refraction without splitting colors around text.
 pub fn quiet_panel(corner: impl Into<Corner>, light: bool, alpha: f32) -> Style {
-    let tint = if light {
-        Color32::from_rgba_unmultiplied(248, 248, 248, 100)
-    } else {
-        Color32::from_rgba_unmultiplied(28, 28, 28, 116)
-    };
-    let mut style = Style::thick(corner, Some(tint), if light { 0.08 } else { 0.90 }, alpha);
+    let m = mix_for(light);
+    let tint = crate::theme::lerp_color(
+        Color32::from_rgba_unmultiplied(28, 28, 28, 116),
+        Color32::from_rgba_unmultiplied(248, 248, 248, 100),
+        m,
+    );
+    let mut style = Style::thick(corner, Some(tint), lerp(0.90, 0.08, m), alpha);
     style.material.refraction = 12.0;
     style.material.outer_refraction = 2.0;
     style.material.dispersion = 0.0;
@@ -1492,7 +1506,7 @@ pub fn liquid_toggle(
     store_thumb(ui.ctx(), id, d);
 
     let t = ((d.pos.value - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
-    let off = if light { Color32::from_black_alpha(38) } else { Color32::from_white_alpha(52) };
+    let off = crate::theme::mix_color(Color32::from_white_alpha(52), Color32::from_black_alpha(38));
     let track_col = crate::theme::with_alpha(crate::theme::lerp_color(off, accent, t), fade);
     ui.painter().rect_filled(track, track.height() * 0.5, track_col);
 

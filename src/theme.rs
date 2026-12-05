@@ -23,64 +23,118 @@ const TEXT_FAINT_LIGHT: Color32 = Color32::from_rgb(124, 118, 132);
 pub const RED: Color32 = Color32::from_rgb(0xF2, 0x36, 0x4D);
 pub const BLUE: Color32 = Color32::from_rgb(0x3D, 0x8B, 0xFF);
 
-/// Light or dark, as the app picked it for what's being drawn (see `set_mode`): the
-/// colours below follow it. Now playing always draws dark, over the album art.
-static LIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Light or dark blend (`0.0` = dark, `1.0` = light), stored as `f32` bits.
+/// Now playing always draws dark, over the album art.
+static LIGHT_MIX: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static SELECTION_ACCENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+pub fn light_mix() -> f32 {
+    f32::from_bits(LIGHT_MIX.load(std::sync::atomic::Ordering::Relaxed)).clamp(0.0, 1.0)
+}
+
+/// Foreground ink blend: holds dark/light contrast across the transition and crossfades
+/// swiftly through the midpoint so text never lingers gray-on-gray.
+pub fn ink_mix() -> f32 {
+    let m = light_mix();
+    if m <= 0.0 {
+        0.0
+    } else if m >= 1.0 {
+        1.0
+    } else {
+        let t = ((m - 0.38) / 0.24).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    }
+}
 
 pub fn light() -> bool {
-    LIGHT.load(std::sync::atomic::Ordering::Relaxed)
+    light_mix() >= 0.5
+}
+
+pub fn mix_color(dark: Color32, light: Color32) -> Color32 {
+    let m = light_mix();
+    if m <= 0.0 {
+        dark
+    } else if m >= 1.0 {
+        light
+    } else {
+        lerp_color(dark, light, m)
+    }
+}
+
+pub fn mix_ink(dark: Color32, light: Color32) -> Color32 {
+    let m = ink_mix();
+    if m <= 0.0 {
+        dark
+    } else if m >= 1.0 {
+        light
+    } else {
+        lerp_color(dark, light, m)
+    }
+}
+
+pub fn mix_f32(dark: f32, light: f32) -> f32 {
+    dark + (light - dark) * light_mix()
+}
+
+pub fn set_selection_accent(c: Color32) {
+    SELECTION_ACCENT.store(u32::from_le_bytes(c.to_array()), std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Swap the active appearance blend without touching `ctx.global_style`.
+/// Useful for secondary viewports and dark overlays that should not thrash shared styles.
+pub fn push_mode_mix(mix: f32) -> f32 {
+    let clamped = mix.clamp(0.0, 1.0);
+    f32::from_bits(LIGHT_MIX.swap(clamped.to_bits(), std::sync::atomic::Ordering::Relaxed)).clamp(0.0, 1.0)
+}
+
+/// Draw what follows light or dark: the colours here and egui's style (menus, fields,
+/// text) stay in sync without rebuilding `Visuals` on every frame.
+pub fn set_mode_mix(ctx: &egui::Context, mix: f32) -> f32 {
+    let prev = push_mode_mix(mix);
+    sync_visuals(ctx);
+    prev
 }
 
 /// Draw what follows light or dark: the colours here and egui's style (menus, fields,
 /// text) change together. Returns the mode before, to go back to.
 pub fn set_mode(ctx: &egui::Context, light: bool) -> bool {
-    let was = LIGHT.swap(light, std::sync::atomic::Ordering::Relaxed);
-    // Each native viewport has its own egui style even though the active appearance
-    // flag is shared. Keep this viewport's popup and widget colors in sync every time.
-    let current = visuals();
-    if ctx.global_style().visuals != current {
-        ctx.global_style_mut(|s| s.visuals = current);
-    }
-    was
+    let prev = set_mode_mix(ctx, if light { 1.0 } else { 0.0 });
+    prev >= 0.5
 }
 
 /// Main text.
 pub fn text() -> Color32 {
-    if light() { TEXT_LIGHT } else { TEXT }
+    mix_ink(TEXT, TEXT_LIGHT)
 }
 
 /// Sidebar item labels: pure black on light pages, pure white on dark ones.
 pub fn label() -> Color32 {
-    if light() { Color32::BLACK } else { Color32::WHITE }
+    mix_ink(Color32::WHITE, Color32::BLACK)
 }
 
 /// Text and icons on a fill of the main text colour (a primary button, a selected chip).
 pub fn on_text() -> Color32 {
-    if light() { Color32::WHITE } else { Color32::from_gray(15) }
+    mix_ink(Color32::from_gray(15), Color32::WHITE)
 }
 
 /// Least important text: counts, hints, placeholders.
 pub fn text_faint() -> Color32 {
-    if light() { TEXT_FAINT_LIGHT } else { TEXT_FAINT }
+    mix_ink(TEXT_FAINT, TEXT_FAINT_LIGHT)
 }
 
 /// The window's base colour, under the background.
 pub fn bg() -> Color32 {
-    if light() { BG_LIGHT } else { BG }
+    mix_color(BG, BG_LIGHT)
 }
 
 /// Menus and popups: frosted glass blur style with translucent tint.
 pub fn menu_fill() -> Color32 {
-    if light() {
-        Color32::from_white_alpha(218)
-    } else {
-        Color32::from_rgba_unmultiplied(28, 28, 28, 224)
-    }
+    mix_color(Color32::from_rgba_unmultiplied(28, 28, 28, 224), Color32::from_white_alpha(218))
 }
 
 /// Dialogs and cards that float over the page.
 pub fn surface_fill() -> Color32 {
-    if light() { Color32::from_rgb(252, 251, 253) } else { Color32::from_rgb(0x11, 0x11, 0x11) }
+    mix_color(Color32::from_rgb(0x11, 0x11, 0x11), Color32::from_rgb(252, 251, 253))
 }
 
 /// Theme preset multiplier for every glass surface (f32 bits; 1.0 by default).
@@ -89,14 +143,14 @@ static GLASS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0
 /// White at `a` opacity, for glassy surfaces over the background (black in light mode).
 pub fn glass(a: f32) -> Color32 {
     let k = f32::from_bits(GLASS.load(std::sync::atomic::Ordering::Relaxed));
-    let a = ((a * k).min(1.0) * 255.0) as u8;
-    if light() { Color32::from_black_alpha(a) } else { Color32::from_white_alpha(a) }
+    let alpha = ((a * k).min(1.0) * 255.0) as u8;
+    mix_color(Color32::from_white_alpha(alpha), Color32::from_black_alpha(alpha))
 }
 
 /// A panel over the background (sidebar, player bar, queue): darker than the page at
 /// `a`, or in light mode lighter.
 pub fn panel(a: f32) -> Color32 {
-    if light() { Color32::from_white_alpha((a.clamp(0.0, 1.0) * 255.0) as u8) } else { shade(a) }
+    mix_color(shade(a), Color32::from_white_alpha((a.clamp(0.0, 1.0) * 255.0) as u8))
 }
 
 /// The active theme's secondary text colour, set with its chrome (read very often).
@@ -104,11 +158,8 @@ static DIM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(u32
 
 /// Secondary text colour (themes may tint it).
 pub fn text_dim() -> Color32 {
-    if light() {
-        return TEXT_DIM_LIGHT;
-    }
     let [r, g, b, a] = DIM.load(std::sync::atomic::Ordering::Relaxed).to_le_bytes();
-    Color32::from_rgba_premultiplied(r, g, b, a)
+    mix_ink(Color32::from_rgba_premultiplied(r, g, b, a), TEXT_DIM_LIGHT)
 }
 
 /// Light, dark, or whichever the system uses (Settings › Appearance › Mode).
@@ -1336,8 +1387,48 @@ pub fn apply_chrome(ctx: &egui::Context, p: &crate::preset::Preset) {
     install_fonts(ctx, &p.app.font);
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct VisualsKey {
+    light: bool,
+    settled: bool,
+    preset: usize,
+    glass: u32,
+    dim: u32,
+    selection_accent: u32,
+}
+
+static LAST_VISUALS: std::sync::Mutex<Option<VisualsKey>> = std::sync::Mutex::new(None);
+
+fn visuals_key() -> VisualsKey {
+    use std::sync::atomic::Ordering::Relaxed;
+    let m = light_mix();
+    VisualsKey {
+        light: m >= 0.5,
+        settled: m <= 0.0 || m >= 1.0,
+        preset: std::ptr::from_ref(crate::preset::active()) as usize,
+        glass: GLASS.load(Relaxed),
+        dim: DIM.load(Relaxed),
+        selection_accent: SELECTION_ACCENT.load(Relaxed),
+    }
+}
+
+pub fn sync_visuals(ctx: &egui::Context) {
+    let key = visuals_key();
+    {
+        let mut last = LAST_VISUALS.lock_unpoisoned();
+        if *last == Some(key) {
+            return;
+        }
+        *last = Some(key);
+    }
+    let current = visuals();
+    ctx.global_style_mut(|s| s.visuals = current);
+}
+
 pub fn install_style(ctx: &egui::Context) {
     ctx.set_theme(egui::Theme::Dark);
+    let key = visuals_key();
+    let v = visuals();
     ctx.global_style_mut(|s| {
         s.spacing.item_spacing = egui::vec2(8.0, 6.0);
         s.spacing.button_padding = egui::vec2(14.0, 7.0);
@@ -1350,10 +1441,11 @@ pub fn install_style(ctx: &egui::Context) {
         s.text_styles.insert(egui::TextStyle::Button, semibold(14.0));
         s.text_styles.insert(egui::TextStyle::Heading, bold(22.0));
         s.text_styles.insert(egui::TextStyle::Small, regular(12.0));
-        s.visuals = visuals();
+        s.visuals = v;
         s.interaction.selectable_labels = false;
         s.animation_time = 0.18 * SPEED;
     });
+    *LAST_VISUALS.lock_unpoisoned() = Some(key);
 }
 
 /// egui's colours and shapes for the current mode and the active preset's chrome.
@@ -1364,17 +1456,18 @@ fn visuals() -> egui::Visuals {
     v.window_fill = menu_fill();
     v.extreme_bg_color = glass(0.08);
     v.override_text_color = Some(text());
-    v.selection.bg_fill = p.accent(RED);
+    let sel_bits = SELECTION_ACCENT.load(std::sync::atomic::Ordering::Relaxed);
+    v.selection.bg_fill = if sel_bits != 0 {
+        Color32::from_rgba_premultiplied(sel_bits as u8, (sel_bits >> 8) as u8, (sel_bits >> 16) as u8, (sel_bits >> 24) as u8)
+    } else {
+        p.accent(RED)
+    };
     v.hyperlink_color = text();
     v.interact_cursor = Some(egui::CursorIcon::PointingHand);
     v.window_corner_radius = egui::CornerRadius::same(10);
     // The built-in look's menus are shaped like the system's with frosted glass corners.
     v.menu_corner_radius = egui::CornerRadius::same(10);
-    v.window_stroke = if light() {
-        egui::Stroke::new(1.0, Color32::from_black_alpha(35))
-    } else {
-        egui::Stroke::new(1.0, glass(0.14))
-    };
+    v.window_stroke = egui::Stroke::new(1.0, mix_color(glass(0.14), Color32::from_black_alpha(35)));
     v.popup_shadow = if light() {
         egui::epaint::Shadow { offset: [0, 6], blur: 24, spread: 1, color: Color32::from_black_alpha(45) }
     } else {

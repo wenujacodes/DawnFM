@@ -227,24 +227,21 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
 
-    let light = app.light_pages(&ctx);
-    let appearance = ctx.animate_bool_with_time(
-        egui::Id::unique(("preferences-appearance", app.settings_window_visit)),
-        light,
-        0.24,
-    );
-    let blend = appearance * appearance * (3.0 - 2.0 * appearance);
-    let previous_mode = theme::set_mode(&ctx, blend >= 0.5);
+    let now_instant = std::time::Instant::now();
+    let (changed_before, blend) = app.sync_appearance_fade(&ctx, now_instant);
+    let accent = app.accent_fade.update(app.target_accent(blend), now_instant);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("accent"), accent));
+    let colour_before = crate::preset::colour().id;
+    let prev_mix = theme::push_mode_mix(blend);
     show(app, ui);
     shell::toast(app, &ctx, ctx.input(|input| input.time));
-    if blend > 0.0 && blend < 1.0 {
-        // Hide the palette swap at the midpoint, including popups and native-style controls.
-        let wash = theme::lerp_color(Color32::from_gray(21), Color32::WHITE, blend);
-        let opacity = 1.0 - (2.0 * blend - 1.0).abs();
-        ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("preferences-theme-fade")))
-            .rect_filled(ctx.viewport_rect(), 0.0, theme::with_alpha(wash, opacity));
+    theme::push_mode_mix(prev_mix);
+    let (changed_after, _) = app.sync_appearance_fade(&ctx, now_instant);
+    let colour_changed = crate::preset::colour().id != colour_before;
+    if app.appearance_animating() || changed_before || changed_after || colour_changed {
+        ctx.request_repaint();
+        ctx.request_repaint_of(ViewportId::ROOT);
     }
-    theme::set_mode(&ctx, previous_mode);
 
     // Settings edits may affect the player. Scrolling and hover animations can
     // stay entirely in this viewport.
@@ -307,11 +304,8 @@ fn show(app: &mut App, ui: &mut Ui) {
     let id = egui::Id::unique("preferences-navigation");
     let mut nav: Navigation = ui.data(|data| data.get_temp(id)).unwrap_or_default();
     let now = ui.input(|input| input.time);
-    let (pane, toolbar) = if theme::light() {
-        (Color32::WHITE, Color32::from_gray(248))
-    } else {
-        (Color32::from_gray(21), Color32::from_gray(28))
-    };
+    let pane = theme::mix_color(Color32::from_gray(21), Color32::WHITE);
+    let toolbar = theme::mix_color(Color32::from_gray(28), Color32::from_gray(248));
 
     let header = egui::Panel::top("preferences-toolbar")
         .resizable(false)
@@ -399,11 +393,8 @@ fn tab_button(ui: &mut Ui, tab: Tab, width: f32, selected: bool) -> egui::Respon
         egui::Stroke::new(1.0, theme::glass(0.12 * selection)),
         egui::StrokeKind::Inside,
     );
-    let (normal, active) = if theme::light() {
-        (Color32::from_gray(90), Color32::from_gray(22))
-    } else {
-        (Color32::from_gray(174), Color32::from_gray(244))
-    };
+    let normal = theme::mix_ink(Color32::from_gray(174), Color32::from_gray(90));
+    let active = theme::mix_ink(Color32::from_gray(244), Color32::from_gray(22));
     let foreground = theme::lerp_color(normal, active, selection);
     let center = pos2(rect.center().x, rect.top() + 21.0);
     if let Some(glyph) = glyph {

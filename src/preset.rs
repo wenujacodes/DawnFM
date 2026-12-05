@@ -413,6 +413,18 @@ impl Preset {
         hex(spec).unwrap_or(from_cover)
     }
 
+    pub fn solid_for(&self, light: bool) -> Color32 {
+        if light {
+            return Color32::WHITE;
+        }
+        let dark = Color32::from_rgb(0x11, 0x11, 0x11);
+        let solid = if self.id == DEFAULT_ID { colour().solid } else { &self.background.solid };
+        if solid == "#0b090b" || solid == "#0c0a0e" || solid == "#1E1F20" || solid == "#111111" || solid == "#1E1F22" {
+            return dark;
+        }
+        hex(solid).unwrap_or(dark)
+    }
+
     pub fn solid(&self) -> Color32 {
         let solid = if self.id == DEFAULT_ID { colour().solid } else { &self.background.solid };
         if solid == "#0b090b" || solid == "#0c0a0e" || solid == "#1E1F20" || solid == "#111111" || solid == "#1E1F22" {

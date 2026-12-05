@@ -134,7 +134,7 @@ fn test_minimal_controls_overlay_over_shader_without_glass_card() {
         app.np_open = true;
         runner.step_time(1.0);
         let (_, full_output) = runner.run_frame(|ctx| {
-            nowplaying::overlay(&mut app, ctx, 1.0, viewport);
+            nowplaying::overlay(&mut app, ctx, 1.0, viewport, 1.0);
         });
         let rects = extract_rect_shapes(&full_output.shapes);
         let card_containers: Vec<_> = rects

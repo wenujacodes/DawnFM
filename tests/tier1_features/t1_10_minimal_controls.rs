@@ -21,7 +21,7 @@ fn test_controls_glass_card_eliminated() {
 
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 780.0));
     let (_ret, full_output) = runner.run_frame(|ctx| {
-        nowplaying::overlay(&mut app, ctx, 1.0, screen);
+        nowplaying::overlay(&mut app, ctx, 1.0, screen, 1.0);
     });
 
     let controls_rect: Rect = runner
@@ -64,12 +64,12 @@ fn test_controls_positioned_below_artwork() {
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 780.0));
     // Run initial frame to trigger anim_bool
     runner.run_frame(|ctx| {
-        nowplaying::overlay(&mut app, ctx, 0.0, screen);
+        nowplaying::overlay(&mut app, ctx, 0.0, screen, 1.0);
     });
     runner.step_time(1.0);
 
     runner.run_frame(|ctx| {
-        nowplaying::overlay(&mut app, ctx, 1.0, screen);
+        nowplaying::overlay(&mut app, ctx, 1.0, screen, 1.0);
     });
 
     let art_rect: Rect = runner
@@ -103,7 +103,7 @@ fn test_minimal_controls_contain_play_pause() {
 
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 780.0));
     let (_, full_output) = runner.run_frame(|ctx| {
-        nowplaying::overlay(&mut app, ctx, 1.0, screen);
+        nowplaying::overlay(&mut app, ctx, 1.0, screen, 1.0);
     });
 
     let controls_rect: Rect = runner
@@ -117,7 +117,7 @@ fn test_minimal_controls_contain_play_pause() {
     runner.click_mouse(transport_center);
 
     runner.run_frame(|ctx| {
-        nowplaying::overlay(&mut app, ctx, 1.1, screen);
+        nowplaying::overlay(&mut app, ctx, 1.1, screen, 1.0);
     });
 
     // Clicks on transport play button dispatch TogglePlay action or seek actions
@@ -137,12 +137,12 @@ fn test_minimal_controls_contain_scrub_bar() {
     let screen = Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 780.0));
     // Run initial frame to trigger anim_bool
     runner.run_frame(|ctx| {
-        nowplaying::overlay(&mut app, ctx, 0.0, screen);
+        nowplaying::overlay(&mut app, ctx, 0.0, screen, 1.0);
     });
     runner.step_time(1.0);
 
     let (_, full_output) = runner.run_frame(|ctx| {
-        nowplaying::overlay(&mut app, ctx, 1.0, screen);
+        nowplaying::overlay(&mut app, ctx, 1.0, screen, 1.0);
     });
 
     let controls_rect: Rect = runner
@@ -194,7 +194,7 @@ fn test_now_playing_sleeve_minimizes_when_playing_and_expands_on_hover() {
     runner.step_time(1.0);
 
     let (_, full_output) = runner.run_frame(|ctx| {
-        nowplaying::overlay(&mut app, ctx, 1.0, screen);
+        nowplaying::overlay(&mut app, ctx, 1.0, screen, 1.0);
     });
 
     let controls_rect: Rect = runner
@@ -221,12 +221,12 @@ fn test_now_playing_sleeve_minimizes_when_playing_and_expands_on_hover() {
     // Now hover directly over the controls rect
     runner.move_mouse(controls_rect.center());
     runner.run_frame(|ctx| {
-        nowplaying::overlay(&mut app, ctx, 1.1, screen);
+        nowplaying::overlay(&mut app, ctx, 1.1, screen, 1.0);
     });
     runner.step_time(0.5);
 
     let (_, full_output_hovered) = runner.run_frame(|ctx| {
-        nowplaying::overlay(&mut app, ctx, 1.6, screen);
+        nowplaying::overlay(&mut app, ctx, 1.6, screen, 1.0);
     });
 
     // On hover, controls expand: seek bar is now rendered

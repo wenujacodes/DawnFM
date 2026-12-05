@@ -545,22 +545,18 @@ pub fn circle_action(ui: &mut Ui, glyph: CircleGlyph, name: &str, active: bool) 
         press.apply(&mut style);
         crate::glass::paint(ui, resp.id.with("blur"), draw_r, style);
     } else {
-        let shadow_alpha = if light { (25.0 + 10.0 * h) as u8 } else { (42.0 + 14.0 * h) as u8 };
+        let shadow_alpha = theme::mix_f32(42.0 + 14.0 * h, 25.0 + 10.0 * h) as u8;
         let r = draw_r.height() * 0.5;
         ui.painter().circle_filled(draw_r.center() + vec2(0.0, 1.5), r, Color32::from_black_alpha(shadow_alpha));
-        let fill = if light {
-            theme::lerp_color(Color32::from_black_alpha(15), Color32::from_black_alpha(28), h)
-        } else {
-            theme::glass(0.12 + 0.08 * h)
-        };
+        let fill = theme::mix_color(
+            theme::glass(0.12 + 0.08 * h),
+            theme::lerp_color(Color32::from_black_alpha(15), Color32::from_black_alpha(28), h),
+        );
         ui.painter().circle_filled(draw_r.center(), r, fill);
     }
 
-    let color = if theme::light() {
-        Color32::from_rgb(0x18, 0x14, 0x1c)
-    } else {
-        theme::lerp_color(Color32::from_white_alpha(225), Color32::WHITE, h.max(active as u8 as f32))
-    };
+    let dark_fg = theme::lerp_color(Color32::from_white_alpha(225), Color32::WHITE, h.max(active as u8 as f32));
+    let color = theme::mix_ink(dark_fg, Color32::from_rgb(0x18, 0x14, 0x1c));
     let c = draw_r.center();
     match glyph {
         CircleGlyph::Char(g) => widgets::icon_at(ui, c, g, 16.0 * press.scale, color),
@@ -682,8 +678,8 @@ pub fn share_more_pill(
         }
         crate::glass::paint_at(ui, glass_slot, ui.scope_id().with((id_salt, "pill-blur")), draw_pill, style);
     } else {
-        let pill_shadow = if light { 18 } else { 35 };
-        let pill_fill = if light { Color32::from_black_alpha(15) } else { theme::glass(0.12) };
+        let pill_shadow = theme::mix_f32(35.0, 18.0) as u8;
+        let pill_fill = theme::mix_color(theme::glass(0.12), Color32::from_black_alpha(15));
         let r = draw_pill.height() * 0.5;
         ui.painter().set(glass_slot, egui::Shape::Vec(vec![
             egui::Shape::rect_filled(draw_pill.translate(vec2(0.0, 1.0)), r, Color32::from_black_alpha(pill_shadow)),
@@ -705,24 +701,22 @@ pub fn share_more_pill(
         held_side,
         25.0,
         27.0,
-        |vis| if light { Color32::from_black_alpha((22.0 * vis) as u8) } else { Color32::from_white_alpha((34.0 * vis) as u8) },
-        Some(|vis: f32| if light { Color32::from_white_alpha((90.0 * vis) as u8) } else { Color32::from_white_alpha((30.0 * vis) as u8) }),
+        |vis| theme::mix_color(Color32::from_white_alpha((34.0 * vis) as u8), Color32::from_black_alpha((22.0 * vis) as u8)),
+        Some(|vis: f32| theme::mix_color(Color32::from_white_alpha((30.0 * vis) as u8), Color32::from_white_alpha((90.0 * vis) as u8))),
     );
 
     let shift = draw_pill.center() - pill_rect.center();
-    let share_fg = if light {
-        Color32::from_rgb(0x18, 0x14, 0x1c)
-    } else {
-        theme::lerp_color(theme::lerp_color(theme::text_dim(), theme::text(), 0.5), Color32::WHITE, press_share.hover)
-    };
+    let share_fg = theme::mix_ink(
+        theme::lerp_color(theme::lerp_color(theme::text_dim(), theme::text(), 0.5), Color32::WHITE, press_share.hover),
+        Color32::from_rgb(0x18, 0x14, 0x1c),
+    );
     widgets::icon_at(ui, share_rect.center() + shift, icon::SHARE, 15.0 * press_share.scale, share_fg);
 
     let more_h = press_more.hover.max(more_open as u8 as f32);
-    let more_fg = if light {
-        Color32::from_rgb(0x18, 0x14, 0x1c)
-    } else {
-        theme::lerp_color(theme::lerp_color(theme::text_dim(), theme::text(), 0.5), Color32::WHITE, more_h)
-    };
+    let more_fg = theme::mix_ink(
+        theme::lerp_color(theme::lerp_color(theme::text_dim(), theme::text(), 0.5), Color32::WHITE, more_h),
+        Color32::from_rgb(0x18, 0x14, 0x1c),
+    );
     for i in -1..=1 {
         ui.painter().circle_filled(more_rect.center() + shift + vec2(i as f32 * 4.5 * press_more.scale, 0.0), 1.6 * press_more.scale, more_fg);
     }
@@ -1811,7 +1805,8 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             let (img, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
             let radius = theme::card_radius() + 2.0;
             // Light mode needs a far softer shadow: the dark one reads as a grey halo.
-            let (blur, alpha) = if theme::light() { (26.0, 0.14) } else { (40.0, 0.5) };
+            let blur = theme::mix_f32(40.0, 26.0);
+            let alpha = theme::mix_f32(0.5, 0.14);
             widgets::soft_shadow(ui, img, radius, blur, alpha);
             paint_cover(ui, img, &c.thumbs, radius, 1.0);
             if let Some(s) = &sprite {
@@ -2435,34 +2430,24 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let sh = press_share.hover;
     let draw_share = press_share.rect;
     if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-        let tint = if light_hero {
-            Color32::from_white_alpha((44.0 + 28.0 * sh) as u8)
-        } else {
-            Color32::from_rgba_unmultiplied(26, 28, 34, (44.0 + 28.0 * sh) as u8)
-        };
-        let mut style = crate::glass::Style::clear(crate::glass::Corner::Capsule, Some(tint), if light_hero { 0.10 } else { 0.88 }, 1.0);
+        let a = (44.0 + 28.0 * sh) as u8;
+        let tint = theme::mix_color(Color32::from_rgba_unmultiplied(26, 28, 34, a), Color32::from_white_alpha(a));
+        let mut style = crate::glass::Style::clear(crate::glass::Corner::Capsule, Some(tint), theme::mix_f32(0.88, 0.10), 1.0);
         press_share.apply(&mut style);
         crate::glass::paint(ui, share_resp.id.with("glass"), draw_share, style);
     } else {
-        let share_shadow = if light_hero { 18 } else { 35 };
+        let share_shadow = theme::mix_f32(35.0, 18.0) as u8;
         let r = draw_share.height() * 0.5;
         ui.painter().circle_filled(draw_share.center() + vec2(0.0, 1.0), r, Color32::from_black_alpha(share_shadow));
-        let share_fill = if light_hero {
-            if share_resp.hovered() { Color32::from_black_alpha(26) } else { Color32::from_black_alpha(15) }
-        } else if share_resp.hovered() {
-            theme::glass(0.20)
-        } else {
-            theme::glass(0.12)
-        };
+        let share_fill = theme::mix_color(
+            theme::glass(if share_resp.hovered() { 0.20 } else { 0.12 }),
+            if share_resp.hovered() { Color32::from_black_alpha(26) } else { Color32::from_black_alpha(15) },
+        );
         ui.painter().circle_filled(draw_share.center(), r, share_fill);
     }
     // On a dark hero the icon stays pure white so it never disappears into the
     // artwork; light heroes keep the dark icon.
-    let share_fg = if light_hero {
-        Color32::from_rgb(0x18, 0x14, 0x1c)
-    } else {
-        Color32::WHITE
-    };
+    let share_fg = theme::mix_ink(Color32::WHITE, Color32::from_rgb(0x18, 0x14, 0x1c));
     widgets::icon_at(ui, draw_share.center(), icon::SHARE, 15.0 * press_share.scale, share_fg);
     if share_resp.clicked() {
         acts.push(Action::ShareAt(artist_target.clone(), draw_share));
@@ -2482,20 +2467,13 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let play_resp = named(ui.interact(play_rect, ui.scope_id().with("hero_play"), Sense::click()), play_name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let play_h = play_resp.hovered();
     let h_val = play_h as u8 as f32;
-    let light = theme::light();
-    let (play_bg, glyph_col) = if light {
-        (
-            theme::lerp_color(Color32::from_rgb(0x18, 0x18, 0x1c), Color32::BLACK, h_val),
-            Color32::WHITE,
-        )
-    } else {
-        (
-            theme::lerp_color(Color32::from_rgb(0xf2, 0xf2, 0xf6), Color32::WHITE, h_val),
-            Color32::from_rgb(0x14, 0x14, 0x18),
-        )
-    };
+    let play_bg = theme::mix_color(
+        theme::lerp_color(Color32::from_rgb(0xf2, 0xf2, 0xf6), Color32::WHITE, h_val),
+        theme::lerp_color(Color32::from_rgb(0x18, 0x18, 0x1c), Color32::BLACK, h_val),
+    );
+    let glyph_col = theme::mix_ink(Color32::from_rgb(0x14, 0x14, 0x18), Color32::WHITE);
     // Soft drop shadow
-    ui.painter().circle_filled(play_center + vec2(0.0, 1.5), 24.0, Color32::from_black_alpha(if light { 25 } else { 45 }));
+    ui.painter().circle_filled(play_center + vec2(0.0, 1.5), 24.0, Color32::from_black_alpha(theme::mix_f32(45.0, 25.0) as u8));
     ui.painter().circle_filled(play_center, 24.0, play_bg);
     widgets::play_pause_glyph(ui, play_center, 8.5, glyph_col, playing);
     if play_resp.clicked() {
@@ -2535,17 +2513,16 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         let h = press.hover;
         let draw_pill = press.rect;
         if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-            let mut style = crate::glass::control(crate::glass::Corner::Capsule, light, h, 1.0);
+            let mut style = crate::glass::control(crate::glass::Corner::Capsule, theme::light(), h, 1.0);
             press.apply(&mut style);
             crate::glass::paint(ui, resp.id.with("glass"), draw_pill, style);
         } else {
             // Soft drop shadow
-            ui.painter().rect_filled(draw_pill.translate(vec2(0.0, 1.5)), 17.0, Color32::from_black_alpha(if light { 25 } else { 42 }));
-            let fill = if light {
-                theme::lerp_color(Color32::from_black_alpha(15), Color32::from_black_alpha(28), h)
-            } else {
-                theme::glass(0.14 + 0.09 * h)
-            };
+            ui.painter().rect_filled(draw_pill.translate(vec2(0.0, 1.5)), 17.0, Color32::from_black_alpha(theme::mix_f32(42.0, 25.0) as u8));
+            let fill = theme::mix_color(
+                theme::glass(0.14 + 0.09 * h),
+                theme::lerp_color(Color32::from_black_alpha(15), Color32::from_black_alpha(28), h),
+            );
             ui.painter().rect_filled(draw_pill, 17.0, fill);
         }
         let mut x = draw_pill.left() + 16.0;
@@ -3504,8 +3481,6 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                     if resp.clicked() {
                         crate::preset::set_colour(c.id);
                         app.colour_chosen = true;
-                        // egui's own colours (the text selection) follow.
-                        theme::apply_chrome(ui.ctx(), app.look());
                     }
                 }
             });
@@ -3900,10 +3875,8 @@ fn option_row(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
     }
     let fg = if over {
         Color32::WHITE
-    } else if theme::light() {
-        Color32::from_rgb(32, 32, 32)
     } else {
-        Color32::from_rgb(235, 235, 235)
+        theme::mix_ink(Color32::from_rgb(235, 235, 235), Color32::from_rgb(32, 32, 32))
     };
     if selected {
         widgets::icon_at(ui, pos2(rect.left() + 12.0, rect.center().y), theme::icon::CHECK, 12.5, fg);
@@ -4013,7 +3986,7 @@ pub(super) fn preference_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
         });
     ui.add_space(8.0);
     let (divider, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-    ui.painter().rect_filled(divider, 0.0, theme::glass(if theme::light() { 0.09 } else { 0.12 }));
+    ui.painter().rect_filled(divider, 0.0, theme::glass(theme::mix_f32(0.12, 0.09)));
     ui.add_space(8.0);
 }
 
