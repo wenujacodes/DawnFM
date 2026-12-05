@@ -2171,10 +2171,11 @@ impl eframe::App for App {
         self.sync_look();
         let look = self.look();
         // Now playing is dark; once it's most of the way up, so is the player bar under it.
+        let opening = self.np_open && self.current().is_some();
         let slide = ctx.animate_bool_with_time(
             egui::Id::unique("np-open"),
-            self.np_open && self.current().is_some(),
-            0.32,
+            opening,
+            if opening { 0.18 } else { 0.32 },
         );
         // Ease both ends so lowering the lyrics settles as gently as raising them.
         let np = slide * slide * (3.0 - 2.0 * slide);
