@@ -1,7 +1,7 @@
 //! Page bodies. Every page fades and slides in when navigated to.
 
 use crate::sync::MutexExt;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 
 use egui::{Align2, Color32, Rect, RichText, Sense, Ui, Vec2, pos2, vec2};
@@ -864,11 +864,11 @@ fn card_row(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &mut Vec<A
 /// song starts its radio. Returns whether the arrows reached the end.
 #[allow(clippy::too_many_arguments)]
 fn song_grid(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, tracks: &[Track], rows: usize) -> bool {
-    song_grid_inner(ui, rows_ctx, liked, acts, id, title, strap, tracks, rows, false)
+    song_grid_inner(ui, rows_ctx, liked, acts, id, title, strap, tracks, rows, false, None)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn song_grid_inner(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, tracks: &[Track], rows: usize, pick: bool) -> bool {
+fn song_grid_inner(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, tracks: &[Track], rows: usize, pick: bool, feedback: Option<&HashMap<String, crate::ytm::RecommendationMenu>>) -> bool {
     let (l, r) = shelf_header(ui, id, title, strap, None, true);
     let nudge = r as i32 - l as i32;
     let col_w = feed_tile(ui, false);
@@ -881,7 +881,7 @@ fn song_grid_inner(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: 
                 ui.vertical(|ui| {
                     for (i, t) in col.iter().enumerate() {
                         let o = RowOpts { pick, ..rows_ctx.opts(liked, t, None, false) };
-                        if track_row(ui, t, &o, acts).clicked() {
+                        if widgets::track_row_with_feedback(ui, t, &o, feedback.and_then(|menus| menus.get(&t.id)), acts).clicked() {
                             picked = Some(c * rows + i);
                         }
                     }
@@ -1172,11 +1172,18 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
     let rows = Rows::new(app, now);
     let Some(h) = &app.home else { return };
+    let feedback = (!app.spotify_mode && app.logged_in).then_some(&h.feedback);
     if h.shelves.is_empty() {
         ui.add_space(40.0);
         ui.label(RichText::new("Nothing here yet").color(theme::text_dim()));
     }
     let is_mood = active_mood.is_some();
+    if !app.spotify_mode && app.logged_in && !is_mood {
+        if pill(ui, "My Supermix", Some(icon::PLAY), false).clicked() {
+            app.actions.push(Action::PlayCollection(Target::Playlist(crate::ytm::SUPERMIX.into()), false));
+        }
+        ui.add_space(10.0);
+    }
     let mut more_picks = None;
     for (i, s) in h.shelves.iter().enumerate() {
         if is_mood {
@@ -1218,12 +1225,12 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                         let is_pinned = pinned.iter().any(|saved| saved.target == c.target);
                         // Home shows no play or view counts.
                         let c = Card { subtitle: without_counts(&c.subtitle), ..(*c).clone() };
-                        card(ui, &c, tile, is_liked, Some(is_pinned), acts);
+                        widgets::card_with_feedback(ui, &c, tile, is_liked, Some(is_pinned), feedback.and_then(|menus| menus.get(c.target.id())), acts);
                     }
                 });
             }
             ShelfKind::Songs { tracks, rows: n } => {
-                let reached_end = song_grid(ui, &rows, &app.liked, &mut app.actions, &id, &s.title, s.strapline.as_deref(), tracks, *n);
+                let reached_end = song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id, &s.title, s.strapline.as_deref(), tracks, *n, false, feedback);
                 if !is_mood && s.title == "Quick picks" && reached_end && !h.picks_loading && !h.picks_expanded {
                     more_picks = tracks.last().map(|t| t.id.clone());
                 }
@@ -1386,7 +1393,7 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     // 4. Songs (multi-column 3-row compact song grid)
     if !r.tracks.is_empty() {
         let id_songs = format!("s-songs-{}", app.page_visit);
-        song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id_songs, "Songs", None, &r.tracks, 3, pick);
+        song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id_songs, "Songs", None, &r.tracks, 3, pick, None);
     }
     // 5. Playlists
     card_row(ui, &format!("s-pl-{}", app.page_visit), "Playlists", &r.playlists, &mut app.actions);

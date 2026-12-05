@@ -2,16 +2,44 @@
 //! itself gets (see `ytmapi.rs` for the transport): home feed, search, albums,
 //! playlists, artists, radio, charts, the library, and edits to it.
 
+use std::collections::HashMap;
+
 use serde_json::{Value, json};
 
 use crate::backend::{ArtistPage, ArtistSub, Collection};
 use crate::model::{Card, Chip, Link, Shelf, ShelfKind, Target, Thumb, Track};
 use crate::ytmapi::Api;
 
+/// YouTube Music resolves this ID for the current listener.
+pub const SUPERMIX: &str = "RDTMAK5uy_kset8DisdE7LSD4TNjEVvrKRTmG7a56sY";
+
 pub struct HomePage {
     pub chips: Vec<Chip>,
     pub shelves: Vec<Shelf>,
     pub continuation: Option<String>,
+    pub feedback: HashMap<String, RecommendationMenu>,
+}
+
+#[derive(Default)]
+pub struct RecommendationMenu {
+    pub epoch: u64,
+    pub not_interested: Option<String>,
+    pub hide_artist: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum RecommendationAction {
+    NotInterested,
+    HideArtist,
+}
+
+impl RecommendationAction {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::NotInterested => "Not interested",
+            Self::HideArtist => "Don’t recommend artist",
+        }
+    }
 }
 
 pub async fn home(api: &Api, params: Option<&str>, auth: bool) -> anyhow::Result<HomePage> {
@@ -19,10 +47,11 @@ pub async fn home(api: &Api, params: Option<&str>, auth: bool) -> anyhow::Result
     if let Some(p) = params {
         body["params"] = json!(p);
     }
-    Ok(parse_home(&api.call("browse", body, auth).await?))
+    let epoch = auth.then(|| api.epoch());
+    Ok(parse_home(&api.call("browse", body, auth).await?, epoch))
 }
 
-fn parse_home(v: &Value) -> HomePage {
+fn parse_home(v: &Value, epoch: Option<u64>) -> HomePage {
     let sec = &v["contents"]["singleColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"];
     let chips = arr(&sec["header"]["chipCloudRenderer"]["chips"])
         .iter()
@@ -34,13 +63,79 @@ fn parse_home(v: &Value) -> HomePage {
             Some(Chip { title: text(&c["text"])?, params: ep["browseEndpoint"]["params"].as_str().map(str::to_owned), selected })
         })
         .collect();
-    HomePage { chips, shelves: shelves(&sec["contents"]), continuation: continuation(sec) }
+    HomePage {
+        chips,
+        shelves: shelves(&sec["contents"]),
+        continuation: continuation(sec),
+        feedback: epoch.map_or_else(HashMap::new, |epoch| home_feedback(&sec["contents"], epoch)),
+    }
 }
 
 pub async fn home_more(api: &Api, token: &str, auth: bool) -> anyhow::Result<HomePage> {
+    let epoch = auth.then(|| api.epoch());
     let v = api.call("browse", json!({ "continuation": token }), auth).await?;
     let sec = &v["continuationContents"]["sectionListContinuation"];
-    Ok(HomePage { chips: vec![], shelves: shelves(&sec["contents"]), continuation: continuation(sec) })
+    Ok(HomePage {
+        chips: vec![],
+        shelves: shelves(&sec["contents"]),
+        continuation: continuation(sec),
+        feedback: epoch.map_or_else(HashMap::new, |epoch| home_feedback(&sec["contents"], epoch)),
+    })
+}
+
+/// Feedback tokens are scoped to the recommendation and the account that received it.
+fn home_feedback(contents: &Value, epoch: u64) -> HashMap<String, RecommendationMenu> {
+    let mut feedback = HashMap::<String, RecommendationMenu>::new();
+    for section in arr(contents) {
+        for item in arr(&section["musicCarouselShelfRenderer"]["contents"]) {
+            let row = &item["musicResponsiveListItemRenderer"];
+            let card = &item["musicTwoRowItemRenderer"];
+            let renderer = if row.is_null() { card } else { row };
+            let mut menu = RecommendationMenu { epoch, ..Default::default() };
+            for option in arr(&renderer["menu"]["menuRenderer"]["items"]) {
+                let entry = option.get("menuServiceItemRenderer")
+                    .or_else(|| option.get("menuNavigationItemRenderer"))
+                    .unwrap_or(&Value::Null);
+                let Some(label) = text(&entry["text"]) else { continue };
+                let slot = match label.trim().replace('’', "'").to_ascii_lowercase().as_str() {
+                    "not interested" => &mut menu.not_interested,
+                    "don't recommend artist" | "hide artist recommendations" => &mut menu.hide_artist,
+                    _ => continue,
+                };
+                if let Some(token) = feedback_token(&entry["serviceEndpoint"]).or_else(|| feedback_token(&entry["navigationEndpoint"])) {
+                    *slot = Some(token.to_owned());
+                }
+            }
+            if menu.not_interested.is_none() && menu.hide_artist.is_none() {
+                continue;
+            }
+            let id = if row.is_null() {
+                two_row(card).map(|c| c.target.id().to_owned())
+            } else {
+                list_item(row).map(|t| t.id)
+            };
+            if let Some(id) = id {
+                let saved = feedback.entry(id).or_insert_with(|| RecommendationMenu { epoch, ..Default::default() });
+                saved.not_interested = saved.not_interested.take().or(menu.not_interested);
+                saved.hide_artist = saved.hide_artist.take().or(menu.hide_artist);
+            }
+        }
+    }
+    feedback
+}
+
+fn feedback_token(command: &Value) -> Option<&str> {
+    command["feedbackEndpoint"]["feedbackToken"]
+        .as_str()
+        .filter(|token| !token.is_empty())
+        .or_else(|| arr(&command["commandExecutorCommand"]["commands"]).iter().find_map(feedback_token))
+        .or_else(|| arr(&command["signalServiceEndpoint"]["actions"]).iter().find_map(feedback_token))
+}
+
+pub async fn recommendation_feedback(api: &Api, token: &str, epoch: u64) -> anyhow::Result<()> {
+    let response = api.call_signed_in_at(epoch, "feedback", json!({ "feedbackTokens": [token] })).await?;
+    anyhow::ensure!(response["feedbackResponses"][0]["isProcessed"] == true, "YouTube Music didn’t accept the feedback");
+    Ok(())
 }
 
 // ----------------------------------------------------------------------- search
@@ -679,18 +774,64 @@ pub async fn playlist(api: &Api, id: &str, auth: bool, limit: Option<usize>) -> 
 /// A playlist's first page (about 100 songs), the next page's token, and how many
 /// songs to stop at: `limit` (`None`: all), or fewer when the header says so.
 pub async fn playlist_start(api: &Api, id: &str, auth: bool, limit: Option<usize>) -> anyhow::Result<(Collection, Option<String>, usize)> {
-    let v = api.call("browse", json!({ "browseId": format!("VL{id}") }), auth).await?;
+    let result = api.call("browse", json!({ "browseId": format!("VL{id}") }), auth).await;
+    let v = match result {
+        Ok(v) => v,
+        Err(error) if id.starts_with("RD") => {
+            return mix(api, id, auth, limit).await.map_err(|mix_error| mix_error.context(format!("mix browse failed: {error}")));
+        }
+        Err(error) => return Err(error),
+    };
     let Some((mut pl, token, count)) = parse_playlist(&v, id) else {
         // A session Google has revoked still gets answers, just signed-out ones.
         anyhow::ensure!(!(auth && api.account().is_some() && crate::ytmapi::logged_out(&v)), "Your YouTube sign-in has expired");
+        if id.starts_with("RD") {
+            return mix(api, id, auth, limit).await;
+        }
         anyhow::bail!("YouTube Music returned an empty playlist");
     };
+    if id.starts_with("RD") && pl.tracks.is_empty() && token.is_none() {
+        return mix(api, id, auth, limit).await;
+    }
     // Mixes (RD…) continue without end: stop at the length the header gives, or at 500.
     let all = count.map_or(if id.starts_with("RD") { 500 } else { usize::MAX }, |c| c as usize);
     let limit = limit.map_or(all, |l| l.min(all));
     pl.tracks.truncate(limit);
     pl.set_ids.truncate(limit);
     Ok((pl, token, limit))
+}
+
+/// Some generated mixes have a watch queue but no browsable playlist.
+async fn mix(api: &Api, id: &str, auth: bool, limit: Option<usize>) -> anyhow::Result<(Collection, Option<String>, usize)> {
+    let limit = limit.unwrap_or(50);
+    let first = api.call("next", json!({
+        "playlistId": id,
+        "enablePersistentPlaylistPanel": true,
+        "isAudioOnly": true,
+        "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
+    }), auth).await?;
+    let panel = watch_panel(&first);
+    let mut tracks: Vec<Track> = extend_radio(api, panel, auth, limit).await?;
+    anyhow::ensure!(!tracks.is_empty(), "YouTube Music returned an empty mix");
+    tracks.truncate(limit);
+    let title = text(&panel["title"])
+        .or_else(|| panel["title"].as_str().map(str::to_owned))
+        .unwrap_or_else(|| if id == SUPERMIX { "My Supermix".into() } else { "YouTube Music Mix".into() });
+    let collection = Collection {
+        id: id.to_owned(),
+        is_album: false,
+        save_id: None,
+        title,
+        subtitle: "YouTube Music".into(),
+        artists: Vec::new(),
+        description: None,
+        thumbs: tracks.first().map(|track| track.thumbs.clone()).unwrap_or_default(),
+        set_ids: vec![None; tracks.len()],
+        tracks,
+        count: None,
+        owned: false,
+    };
+    Ok((collection, None, limit))
 }
 
 /// The playlist page after `token`: its songs, their entry ids, and the next token.
@@ -907,11 +1048,19 @@ pub async fn radio(api: &Api, video_id: &str, auth: bool, limit: usize) -> anyho
         "tunerSettingValue": "AUTOMIX_SETTING_NORMAL",
     });
     let v = api.call("next", body, auth).await?;
-    let panel = &v["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0]
-        ["tabRenderer"]["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"];
+    extend_radio(api, watch_panel(&v), auth, limit).await
+}
+
+fn watch_panel(v: &Value) -> &Value {
+    &v["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0]
+        ["tabRenderer"]["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"]
+}
+
+async fn extend_radio(api: &Api, panel: &Value, auth: bool, limit: usize) -> anyhow::Result<Vec<Track>> {
     let (mut items, mut token) = panel_page(panel);
+    let mut seen = std::collections::HashSet::new();
     while radio_tracks(&items).count() < limit {
-        let Some(t) = token.take() else { break };
+        let Some(t) = token.take().filter(|t| seen.insert(t.clone())) else { break };
         let body = json!({ "continuation": t, "enablePersistentPlaylistPanel": true, "isAudioOnly": true });
         let v = api.call("next", body, auth).await?;
         let (more, next) = panel_page(&v["continuationContents"]["playlistPanelContinuation"]);
@@ -973,7 +1122,10 @@ fn panel_page(panel: &Value) -> (Vec<(Track, bool)>, Option<String>) {
             Some((panel_item(r)?, is_video(r)))
         })
         .collect();
-    let token = panel["continuations"][0]["nextRadioContinuationData"]["continuation"].as_str().map(str::to_owned);
+    let next = &panel["continuations"][0];
+    let token = next["nextRadioContinuationData"]["continuation"].as_str()
+        .or_else(|| next["nextContinuationData"]["continuation"].as_str())
+        .map(str::to_owned);
     (tracks, token)
 }
 
@@ -1555,7 +1707,9 @@ fn two_row(r: &Value) -> Option<Card> {
     let subtitle = text(&r["subtitle"]).unwrap_or_default();
     let thumbs = thumbs(&r["thumbnailRenderer"]["musicThumbnailRenderer"]);
     let nav = &r["navigationEndpoint"];
-    let target = if let Some(video_id) = nav["watchEndpoint"]["videoId"].as_str() {
+    let target = if let Some(playlist) = nav["watchPlaylistEndpoint"]["playlistId"].as_str() {
+        Target::Playlist(playlist.to_owned())
+    } else if let Some(video_id) = nav["watchEndpoint"]["videoId"].as_str() {
         Target::Song(Track {
             id: video_id.to_owned(),
             title: title.clone(),
@@ -1568,7 +1722,7 @@ fn two_row(r: &Value) -> Option<Card> {
             music_video: music_video(&[nav]),
             explicit: is_explicit(&r["subtitleBadges"]) || is_explicit(&r["badges"]),
         })
-    } else if let Some(playlist) = nav["watchPlaylistEndpoint"]["playlistId"].as_str() {
+    } else if let Some(playlist) = nav["watchEndpoint"]["playlistId"].as_str() {
         Target::Playlist(playlist.to_owned())
     } else {
         target(nav)?
@@ -1984,6 +2138,44 @@ mod tests {
         assert_eq!(names(&t), ["mei ehara"]);
         assert_eq!(t.plays, Some(37_000));
         assert_eq!(t.album.as_ref().map(|a| a.name.as_str()), Some("Sway"));
+    }
+
+    #[test]
+    fn home_recommendation_menu_keeps_only_supported_feedback() {
+        let mut entry: Value = serde_json::from_str(QUICK_PICK).unwrap();
+        entry["musicResponsiveListItemRenderer"]["menu"] = json!({"menuRenderer": {"items": [
+            {"menuServiceItemRenderer": {
+                "text": {"runs": [{"text": "Not interested"}]},
+                "serviceEndpoint": {"feedbackEndpoint": {"feedbackToken": "dismiss-item"}}
+            }},
+            {"menuServiceItemRenderer": {
+                "text": {"runs": [{"text": "Don’t recommend artist"}]},
+                "serviceEndpoint": {"commandExecutorCommand": {"commands": [
+                    {"feedbackEndpoint": {"feedbackToken": "dismiss-artist"}}
+                ]}}
+            }},
+            {"menuServiceItemRenderer": {
+                "text": {"runs": [{"text": "Report"}]},
+                "serviceEndpoint": {"feedbackEndpoint": {"feedbackToken": "report"}}
+            }}
+        ]}});
+        let sections = json!([{"musicCarouselShelfRenderer": {"contents": [entry]}}]);
+        let menus = home_feedback(&sections, 42);
+        let menu = &menus["ccOWvt_7Xig"];
+        assert_eq!(menu.epoch, 42);
+        assert_eq!(menu.not_interested.as_deref(), Some("dismiss-item"));
+        assert_eq!(menu.hide_artist.as_deref(), Some("dismiss-artist"));
+    }
+
+    #[test]
+    fn generated_mix_card_opens_as_a_playlist() {
+        let mut card = json!({
+            "title": {"runs": [{"text": "My Supermix"}]},
+            "navigationEndpoint": {"watchEndpoint": {"playlistId": SUPERMIX}}
+        });
+        assert_eq!(two_row(&card).unwrap().target, Target::Playlist(SUPERMIX.to_owned()));
+        card["navigationEndpoint"]["watchEndpoint"]["videoId"] = json!("start-song");
+        assert!(matches!(two_row(&card).unwrap().target, Target::Song(t) if t.id == "start-song"));
     }
 
     #[test]

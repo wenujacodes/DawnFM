@@ -166,6 +166,11 @@ impl App {
                 self.share_pending = Some(share_url(&target));
                 self.toast("Link copied");
             }
+            Action::RecommendationFeedback { id, token, epoch, action } => {
+                if !self.spotify_mode && self.logged_in {
+                    self.backend.request(Req::RecommendationFeedback { id, token, epoch, action });
+                }
+            }
             Action::ViewCredits(track) => {
                 if crate::spotify::is_spotify_id(&track.id) && self.signed_in_for(&track.id) {
                     self.backend.request(Req::SpotifyCredits(track.id.clone()));

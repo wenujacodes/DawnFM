@@ -118,6 +118,15 @@ pub enum Target {
     Artist(String),
 }
 
+impl Target {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Song(track) => &track.id,
+            Self::Album(id) | Self::Playlist(id) | Self::Artist(id) => id,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Card {
     pub title: String,

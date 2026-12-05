@@ -126,6 +126,7 @@ pub enum Action {
     LikeMany(Vec<Track>, bool),
     Share(Target),
     ShareAt(Target, egui::Rect),
+    RecommendationFeedback { id: String, token: String, epoch: u64, action: crate::ytm::RecommendationAction },
     AddToPlaylist(Vec<Track>),
     /// Rows (indices into the open playlist) to take out of it.
     RemoveFromPlaylist(Vec<usize>),
@@ -217,6 +218,7 @@ pub struct HomeState {
     pub chips: Vec<Chip>,
     pub shelves: Vec<Shelf>,
     pub continuation: Option<String>,
+    pub feedback: HashMap<String, crate::ytm::RecommendationMenu>,
     /// When the next shelves were requested (app time, s), while they load.
     pub loading_more: Option<f64>,
     pub picks_loading: bool,

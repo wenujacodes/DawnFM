@@ -241,8 +241,32 @@ impl App {
             Resp::HomeMore(page) => {
                 if let Some(h) = &mut self.home {
                     h.shelves.extend(page.shelves);
+                    h.feedback.extend(page.feedback);
                     h.continuation = page.continuation;
                     h.loading_more = None;
+                }
+            }
+            Resp::RecommendationFeedback { id, action } => {
+                if !self.spotify_mode && let Some(home) = &mut self.home {
+                    home.feedback.remove(&id);
+                    home.shelves.retain_mut(|shelf| match &mut shelf.kind {
+                        crate::model::ShelfKind::Cards(cards) => {
+                            cards.retain(|card| card.target.id() != id);
+                            !cards.is_empty()
+                        }
+                        crate::model::ShelfKind::Songs { tracks, .. } => {
+                            tracks.retain(|track| track.id != id);
+                            !tracks.is_empty()
+                        }
+                    });
+                    let params = home.chips.iter().find(|chip| chip.selected).and_then(|chip| chip.params.clone());
+                    if matches!(action, crate::ytm::RecommendationAction::HideArtist) {
+                        self.backend.request(Req::Home(params));
+                    }
+                    self.toast(match action {
+                        crate::ytm::RecommendationAction::NotInterested => "Recommendation removed",
+                        crate::ytm::RecommendationAction::HideArtist => "Artist hidden from recommendations",
+                    });
                 }
             }
             Resp::Explore(e) => {
@@ -738,6 +762,7 @@ impl App {
             chips,
             shelves: Self::reorder_home_shelves(page.shelves, is_mood),
             continuation: page.continuation,
+            feedback: page.feedback,
             loading_more: None,
             picks_loading: false,
             picks_expanded: false,

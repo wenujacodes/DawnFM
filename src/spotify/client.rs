@@ -348,6 +348,7 @@ impl SpotifyClient {
             chips: Vec::new(),
             shelves,
             continuation: None,
+            feedback: Default::default(),
         })
     }
 

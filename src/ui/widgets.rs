@@ -908,6 +908,10 @@ fn cover_xfade(ui: &Ui, site: egui::Id, rect: Rect, radius: f32, url: &str, uv: 
 
 /// Album/playlist/artist/song card with hover zoom, scrim and a play button.
 pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pinned: Option<bool>, acts: &mut Vec<Action>) {
+    card_with_feedback(ui, c, width, liked, pinned, None, acts);
+}
+
+pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool, pinned: Option<bool>, feedback: Option<&crate::ytm::RecommendationMenu>, acts: &mut Vec<Action>) {
     let height = width + 58.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
     reflect_shelf_cover(ui, Rect::from_min_size(rect.min, Vec2::splat(width)), &c.thumbs);
@@ -972,7 +976,10 @@ pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pinned: Option<bool>
         }
     }
     // Right-click anywhere on the tile opens its menu.
-    context_menu(&resp, |ui| card_menu_contents(ui, c, liked, pinned, acts));
+    context_menu(&resp, |ui| {
+        card_menu_contents(ui, c, liked, pinned, acts);
+        recommendation_menu(ui, c.target.id(), feedback, acts);
+    });
 
     if play_hit {
         match &c.target {
@@ -1035,6 +1042,17 @@ fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pinned: Option<bool>, 
                 acts.push(Action::Share(t.clone()));
             }
             ui.add_space(2.0);
+        }
+    }
+}
+
+fn recommendation_menu(ui: &mut Ui, id: &str, feedback: Option<&crate::ytm::RecommendationMenu>, acts: &mut Vec<Action>) {
+    use crate::ytm::RecommendationAction::{HideArtist, NotInterested};
+    let Some(menu) = feedback else { return };
+    menu_separator(ui);
+    for (action, token) in [(NotInterested, &menu.not_interested), (HideArtist, &menu.hide_artist)] {
+        if let Some(token) = token && menu_action(ui, None, action.label()) {
+            acts.push(Action::RecommendationFeedback { id: id.to_owned(), token: token.clone(), epoch: menu.epoch, action });
         }
     }
 }
@@ -1467,6 +1485,10 @@ fn favourite_star(ui: &Ui, slot: Rect, id: egui::Id, track: &Track, liked: bool,
 
 /// Song row: cover (or index), title, artists, album, duration. Click plays.
 pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) -> Response {
+    track_row_with_feedback(ui, t, o, None, acts)
+}
+
+pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedback: Option<&crate::ytm::RecommendationMenu>, acts: &mut Vec<Action>) -> Response {
     let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), ROW_H), Sense::hover());
     if o.number.is_none() {
         let cover = Rect::from_min_size(pos2(rect.left() + 10.0, rect.center().y - 20.0), Vec2::splat(40.0));
@@ -1597,7 +1619,10 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
                 ui.painter().line_segment([pos2(handle_x - 6.0, cy + dy), pos2(handle_x + 6.0, cy + dy)], stroke);
             }
         }
-        context_menu(&resp, |ui| track_row_menu(ui, t, o, acts));
+        context_menu(&resp, |ui| {
+            track_row_menu(ui, t, o, acts);
+            recommendation_menu(ui, &t.id, feedback, acts);
+        });
         return resp;
     }
     // Other rows: title + artists, then album, then plays when there's room.
@@ -1652,7 +1677,10 @@ pub fn track_row(ui: &mut Ui, t: &Track, o: &RowOpts, acts: &mut Vec<Action>) ->
         }
     }
     // Right-click anywhere on the row opens its menu.
-    context_menu(&resp, |ui| track_row_menu(ui, t, o, acts));
+    context_menu(&resp, |ui| {
+        track_row_menu(ui, t, o, acts);
+        recommendation_menu(ui, &t.id, feedback, acts);
+    });
     resp
 }
 

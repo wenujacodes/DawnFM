@@ -311,6 +311,15 @@ impl Api {
         self.call_as(endpoint, body, &account).await
     }
 
+    pub(crate) async fn call_signed_in_at(&self, epoch: u64, endpoint: &str, body: Value) -> anyhow::Result<Value> {
+        let account = {
+            let slot = self.account.read_unpoisoned();
+            anyhow::ensure!(self.epoch() == epoch, "Your YouTube Music account changed");
+            slot.clone().ok_or_else(|| anyhow::anyhow!("sign in first"))?
+        };
+        self.call_as(endpoint, body, &account).await
+    }
+
     /// Like `call_signed_in`, as the Google account's own channel whichever channel the
     /// app acts as.
     pub async fn call_as_google_account(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {

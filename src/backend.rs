@@ -43,6 +43,7 @@ pub enum Req {
     Suggest { query: String, round: u64 },
     /// Remove a past search (its token) from the account's history.
     ForgetSearch(String),
+    RecommendationFeedback { id: String, token: String, epoch: u64, action: ytm::RecommendationAction },
     /// `load` comes back with the album, so an older answer can't replace a newer one.
     Album { id: String, load: u64 },
     Artist(String),
@@ -131,6 +132,7 @@ impl Req {
             Req::Search(_) => "Search",
             Req::Suggest { .. } => "Suggest",
             Req::ForgetSearch(_) => "Removing the search",
+            Req::RecommendationFeedback { .. } => "Sending recommendation feedback",
             Req::Album { .. } => "Loading album",
             Req::Artist(_) => "Loading artist",
             Req::Playlist { .. } => "Loading playlist",
@@ -393,6 +395,7 @@ pub enum Resp {
     },
     /// A past search left the account's history; the list already shows it gone.
     SearchForgotten,
+    RecommendationFeedback { id: String, action: ytm::RecommendationAction },
     Error(String),
 }
 
@@ -403,6 +406,7 @@ impl Resp {
             self,
             Resp::Home(_)
                 | Resp::HomeMore(_)
+                | Resp::RecommendationFeedback { .. }
                 | Resp::QuickPicksMore { .. }
                 | Resp::Suggest { .. }
                 | Resp::Library(_)
@@ -850,6 +854,10 @@ impl Backend {
                 Req::ForgetSearch(token) => {
                     ytm::forget_search(api, &token).await?;
                     Resp::SearchForgotten
+                }
+                Req::RecommendationFeedback { id, token, epoch, action } => {
+                    ytm::recommendation_feedback(api, &token, epoch).await?;
+                    Resp::RecommendationFeedback { id, action }
                 }
                 Req::Album { id, load } if crate::spotify::is_spotify_id(&id) => {
                     Resp::Collection { load, c: self.spotify.album_page(&id).await?, more: false }
