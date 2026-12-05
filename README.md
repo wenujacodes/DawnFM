@@ -30,7 +30,7 @@
   </tr>
 </table>
 
-## Not Your Typical Music App
+## Not Your Typical Music app.
 
 Most desktop music players force a compromise. Official apps feel like slow, cluttered browser windows full of podcasts, upsells, and ads. Third-party players usually skin an embedded webpage or lock you inside one ecosystem.
 
