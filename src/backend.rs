@@ -529,8 +529,48 @@ pub async fn like_many(api: &ytmapi::Api, ids: Vec<String>, like: bool, mut prog
     (done, failed)
 }
 
-/// A video id and its stream buffer.
-type StreamSlot = Arc<std::sync::Mutex<Option<(String, Arc<Shared>)>>>;
+/// Preferred quality for streaming or downloading.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Quality {
+    #[default]
+    Auto,
+    Low,
+    Normal,
+    High,
+}
+
+impl Quality {
+    pub const OPTIONS: [(Self, &'static str); 4] = [
+        (Self::Auto, "Auto"),
+        (Self::Low, "Low"),
+        (Self::Normal, "Normal"),
+        (Self::High, "High"),
+    ];
+
+    pub fn prefers_high(self) -> bool {
+        matches!(self, Self::Auto | Self::High)
+    }
+
+    fn aac_itags(self) -> &'static [u64] {
+        match self {
+            Self::Low => &[139, 140, 141],
+            Self::Normal => &[140, 139, 141],
+            Self::Auto | Self::High => &[141, 140, 139],
+        }
+    }
+
+    fn public_itags(self, download: bool) -> &'static [u64] {
+        match (self, download) {
+            (Self::Low, true) => &[139, 140],
+            (Self::Low, false) => &[249, 250, 139, 140, 251],
+            (_, true) => &[140, 139],
+            (_, false) => &[251, 140, 139],
+        }
+    }
+}
+
+/// A video ID, the quality requested for it, and its stream buffer.
+type StreamSlot = Arc<std::sync::Mutex<Option<(String, Quality, Arc<Shared>)>>>;
 type SongCell = Arc<tokio::sync::OnceCell<Option<Track>>>;
 
 /// How long playback waits for a music video's matching song version.
@@ -560,9 +600,8 @@ pub struct Backend {
     /// Whether the signed-in account has Premium; checked once per sign-in. A failed
     /// check is retried no sooner than `PREMIUM_RETRY` later.
     premium: Arc<tokio::sync::Mutex<Result<bool, Option<std::time::Instant>>>>,
-    /// High quality: with Premium, every song goes through the signed-in web player
-    /// for its 256 kbps stream instead of the anonymous 128 kbps one.
-    hq: Arc<std::sync::atomic::AtomicBool>,
+    streaming_quality: Arc<std::sync::Mutex<Quality>>,
+    download_quality: Arc<std::sync::Mutex<Quality>>,
     /// The listener's hi-res addons, in the order their links were given.
     hires: Arc<std::sync::RwLock<Vec<Arc<hires::Client>>>>,
     /// Ask the addons for Dolby Atmos renditions when they offer one.
@@ -604,7 +643,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), hq: Default::default(), hires: Default::default(), atmos: Default::default(), reverted: Default::default(), songs: Default::default(), spotify, spotify_matches: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), streaming_quality: Default::default(), download_quality: Default::default(), hires: Default::default(), atmos: Default::default(), reverted: Default::default(), songs: Default::default(), spotify, spotify_matches: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -1256,18 +1295,19 @@ impl Backend {
         let meta = song.clone().or_else(|| song_of.clone()).or(track);
         let video_id = song.map_or(video_id, |s| s.id);
         // Let the playing song finish downloading first: it gets the whole bandwidth.
-        let playing = self.current.lock_unpoisoned().as_ref().map(|(_, s)| s.clone());
+        let playing = self.current.lock_unpoisoned().as_ref().map(|(_, _, s)| s.clone());
         if let Some(s) = playing {
             s.finished().await;
         }
+        let quality = *self.streaming_quality.lock_unpoisoned();
         if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation
-            || self.prefetched.lock_unpoisoned().as_ref().is_some_and(|(id, _)| *id == video_id)
+            || self.prefetched.lock_unpoisoned().as_ref().is_some_and(|(id, q, _)| *id == video_id && *q == quality)
         {
             return Ok(());
         }
         log::debug!("prefetch {video_id}");
-        let shared = self.open_stream(&video_id, true, meta.as_ref()).await?;
-        if let Some((_, old)) = self.prefetched.lock_unpoisoned().replace((video_id, shared)) {
+        let shared = self.open_stream(&video_id, true, meta.as_ref(), quality).await?;
+        if let Some((_, _, old)) = self.prefetched.lock_unpoisoned().replace((video_id, quality, shared)) {
             old.cancel();
         }
         Ok(())
@@ -1331,8 +1371,8 @@ impl Backend {
                 self.current
                     .lock_unpoisoned()
                     .as_ref()
-                    .filter(|(id, _)| id == &video_id)
-                    .map(|(_, s)| (s.duration_ms / 1000) as u32)
+                    .filter(|(id, _, _)| id == &video_id)
+                    .map(|(_, _, s)| (s.duration_ms / 1000) as u32)
                     .filter(|&d| d > 0)
             });
             if let Some(fb) = self.lyrics.fetch_fallback(ytm_id.as_deref(), &t.title, &artist, dur).await {
@@ -1384,12 +1424,13 @@ impl Backend {
             return Ok(());
         }
         let video_id = song.as_ref().map_or(listed, |s| s.id.as_str()).to_owned();
+        let quality = *self.streaming_quality.lock_unpoisoned();
         let prefetched = self.prefetched.lock_unpoisoned().take();
         // A reverted song must not replay its buffered hi-res copy: it re-resolves to YouTube.
         let reverted = self.reverted.lock_unpoisoned().contains(&video_id);
-        let replay = self.current.lock_unpoisoned().take().filter(|(id, s)| !reverted && *id == video_id && s.is_complete()).map(|(_, s)| s);
+        let replay = self.current.lock_unpoisoned().take().filter(|(id, q, s)| !reverted && *id == video_id && *q == quality && s.is_complete()).map(|(_, _, s)| s);
         let ready = match prefetched {
-            Some((id, s)) if id == video_id => Some(s),
+            Some((id, q, s)) if id == video_id && q == quality => Some(s),
             // Replaying the current song keeps the next one's prefetch.
             other if replay.is_some() => {
                 *self.prefetched.lock_unpoisoned() = other;
@@ -1397,7 +1438,7 @@ impl Backend {
             }
             // Playback went elsewhere: that prefetch is moot.
             other => {
-                if let Some((_, s)) = other {
+                if let Some((_, _, s)) = other {
                     s.cancel();
                 }
                 None
@@ -1412,7 +1453,7 @@ impl Backend {
                 if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation {
                     return Ok(());
                 }
-                match self.open_stream(&video_id, false, meta.as_ref()).await {
+                match self.open_stream(&video_id, false, meta.as_ref(), quality).await {
                     Ok(s) => s,
                     Err(e) => return Err(e),
                 }
@@ -1427,7 +1468,7 @@ impl Backend {
             }
         }
         let video_id = video_id.as_str();
-        *self.current.lock_unpoisoned() = Some((video_id.to_owned(), shared.clone()));
+        *self.current.lock_unpoisoned() = Some((video_id.to_owned(), quality, shared.clone()));
         log::debug!("play {video_id} (gen {generation}): stream open in {:?}", t0.elapsed());
         if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation {
             shared.cancel();
@@ -1638,50 +1679,54 @@ impl Backend {
         ytm::searched_song(&self.api, video).await
     }
 
-    async fn open_stream(&self, video_id: &str, prefetch: bool, track: Option<&Track>) -> anyhow::Result<Arc<Shared>> {
+    async fn open_stream(&self, video_id: &str, prefetch: bool, track: Option<&Track>, quality: Quality) -> anyhow::Result<Arc<Shared>> {
         let id = video_id.to_owned();
         if let Some(shared) = tokio::task::spawn_blocking(move || crate::downloads::open(&id)).await? {
             return Ok(shared);
         }
-        let (source, s) = self.resolve(video_id, false, track, true).await?;
+        let (source, s) = self.resolve(video_id, false, track, quality).await?;
         // Atmos arrives already decoded: a complete buffer, no download to run.
         if let Some(data) = s.data {
             return Ok(Shared::from_bytes_with_format(data, s.duration_ms, s.loudness_db, s.format, s.info));
         }
+        let refresh = self.refresher(source, video_id, &s, track.cloned());
         let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, prefetch);
         self.rt.spawn(stream::download(
             self.http(),
             s.url,
             s.user_agent,
             shared.clone(),
-            Some(self.refresher(source, video_id, s.format, track.cloned())),
+            Some(refresh),
             s.ranging,
         ));
         Ok(shared)
     }
 
     /// Resolves a fresh URL from the same source and format, for a download that got a 403.
-    fn refresher(&self, source: Source, video_id: &str, format: stream::Format, track: Option<Track>) -> stream::Refresh {
+    fn refresher(&self, source: Source, video_id: &str, stream: &ResolvedStream, track: Option<Track>) -> stream::Refresh {
+        let (format, itag, size) = (stream.format.clone(), stream.itag, stream.size);
         let (this, id) = (self.clone(), video_id.to_owned());
         Arc::new(move || {
             let (this, id, track) = (this.clone(), id.clone(), track.clone());
             let format = format.clone();
             Box::pin(async move {
-                let s = this.resolve_from(source, &id, format.clone(), track.as_ref()).await?;
+                let s = this.resolve_from(source, &id, itag.as_slice(), track.as_ref()).await?;
                 // The buffer is laid out for the format it started with.
-                anyhow::ensure!(s.format == format, "the stream changed format");
+                anyhow::ensure!(s.format == format && s.size == size, "the stream changed format or length");
                 Ok(s.url)
             })
         })
     }
 
-    /// Download a song into the downloads folder, at the best quality the account gets.
+    /// Download a tagged AAC file at the selected quality.
     async fn download(&self, t: &Track, for_video: Option<String>, job: &crate::downloads::DownloadJob) -> anyhow::Result<PathBuf> {
-        let (source, s) = self.resolve(&t.id, true, Some(t), false).await?;
+        let quality = *self.download_quality.lock_unpoisoned();
+        let (source, s) = self.resolve(&t.id, true, Some(t), quality).await?;
+        let refresh = self.refresher(source, &t.id, &s, Some(t.clone()));
         log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
         let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, false);
         job.set_stream(shared.clone());
-        stream::download(self.http(), s.url, s.user_agent, shared.clone(), Some(self.refresher(source, &t.id, s.format, None)), s.ranging).await;
+        stream::download(self.http(), s.url, s.user_agent, shared.clone(), Some(refresh), s.ranging).await;
         if let Some(e) = shared.error() {
             anyhow::bail!("{e}");
         }
@@ -1694,15 +1739,13 @@ impl Backend {
         tokio::task::spawn_blocking(move || crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video)).await?
     }
 
-    /// Find a stream URL, trying the fastest source that can play the song. `best`
-    /// (downloads) takes the high quality stream whatever the setting, and waits for
-    /// the solver it needs. Playback without Premium takes Opus where there is one;
-    /// downloads stay AAC, which saves as a tagged .m4a. `allow_hires`: try the listener's
-    /// addon source first (playback only).
-    async fn resolve(&self, video_id: &str, best: bool, track: Option<&Track>, allow_hires: bool) -> anyhow::Result<(Source, ResolvedStream)> {
+    /// Downloads stay AAC for tagging. Auto and High can use the higher quality
+    /// sources, while Low and Normal select from the standard streaming formats.
+    async fn resolve(&self, video_id: &str, download: bool, track: Option<&Track>, quality: Quality) -> anyhow::Result<(Source, ResolvedStream)> {
         // The listener's addons answer for the songs they have; when they miss, YouTube plays.
         let reverted = self.reverted.lock_unpoisoned().contains(video_id);
-        let hires = if allow_hires && !reverted { self.hires.read_unpoisoned().clone() } else { Vec::new() };
+        let high = quality.prefers_high();
+        let hires = if !download && high && !reverted { self.hires.read_unpoisoned().clone() } else { Vec::new() };
         if let Some(track) = track
             && !hires.is_empty()
         {
@@ -1724,8 +1767,7 @@ impl Backend {
             None
         };
         let video_id = mapped.as_ref().map_or(video_id, |t| t.id.as_str());
-        let hq = best || self.hq.load(Ordering::Relaxed);
-        if best
+        if high && (download || quality == Quality::High)
             && !self.jsc.ready()
             && let Some(session) = self.api.account()
             && self.is_premium(&session).await
@@ -1737,43 +1779,42 @@ impl Backend {
         // install, a new player version: ~5 s or more), play standard quality at once.
         // Without Premium it's never prepared, and standard quality is all there is.
         let solver_ready = self.jsc.ready();
-        if hq && !solver_ready && self.api.account().is_some() && !self.known_not_premium() {
+        if high && !solver_ready && self.api.account().is_some() && !self.known_not_premium() {
             log::info!("{video_id}: solver not ready yet, standard quality for now");
             self.warm_signed_in();
         }
-        if hq
+        if high
             && solver_ready
             && let Some(session) = self.api.account()
             && self.is_premium(&session).await
         {
-            match self.resolve_from(Source::WebMusic, video_id, stream::Format::Aac, None).await {
+            match self.resolve_from(Source::WebMusic, video_id, quality.aac_itags(), None).await {
                 Ok(s) => return Ok((Source::WebMusic, s)),
                 // Not fatal: the usual 128 kbps stream still plays.
                 Err(e) => log::warn!("high quality stream failed for {video_id} ({e:#}); using standard quality"),
             }
         }
-        let opus = if best { stream::Format::Aac } else { stream::Format::Opus };
-        match self.resolve_from(Source::VisionOs, video_id, opus, None).await {
+        match self.resolve_from(Source::VisionOs, video_id, quality.public_itags(download), None).await {
             Ok(s) => Ok((Source::VisionOs, s)),
             // Age-restricted or Premium-only: only signed-in web players get it.
             Err(e) if needs_account(&e) => {
                 log::info!("{video_id} needs a signed-in player ({e:#})");
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
                 if self.is_premium(&session).await {
-                    match self.resolve_from(Source::WebMusic, video_id, stream::Format::Aac, None).await {
+                    match self.resolve_from(Source::WebMusic, video_id, quality.aac_itags(), None).await {
                         Ok(s) => return Ok((Source::WebMusic, s)),
                         Err(e) => log::warn!("web music player failed ({e:#}); using yt-dlp"),
                     }
                 }
-                Ok((Source::YtDlp, self.resolve_from(Source::YtDlp, video_id, stream::Format::Aac, None).await?))
+                Ok((Source::YtDlp, self.resolve_from(Source::YtDlp, video_id, quality.aac_itags(), None).await?))
             }
             Err(e) => Err(e),
         }
     }
 
-    /// `format`: the container the caller needs (the visionOS player picks Opus or AAC
-    /// from it). The hi-res source re-resolves by searching for `track` again.
-    async fn resolve_from(&self, source: Source, video_id: &str, format: stream::Format, track: Option<&Track>) -> anyhow::Result<ResolvedStream> {
+    /// The format IDs are in preference order. Refreshes pass only the original ID.
+    /// The hi-res source re-resolves by searching for `track` again.
+    async fn resolve_from(&self, source: Source, video_id: &str, itags: &[u64], track: Option<&Track>) -> anyhow::Result<ResolvedStream> {
         let mapped = if crate::spotify::is_spotify_id(video_id) {
             Some(self.resolve_spotify_ytm(video_id, track).await?)
         } else {
@@ -1781,6 +1822,7 @@ impl Backend {
         };
         let video_id = mapped.as_ref().map_or(video_id, |t| t.id.as_str());
         let plain = |s: innertube::Stream, ua: &str| ResolvedStream {
+            itag: Some(s.itag),
             url: s.url,
             size: s.size,
             duration_ms: s.duration_ms,
@@ -1792,18 +1834,18 @@ impl Backend {
             data: None,
         };
         Ok(match source {
-            Source::VisionOs => plain(self.visionos_stream(video_id, format == stream::Format::Opus).await?, innertube::UA),
+            Source::VisionOs => plain(self.visionos_stream(video_id, itags).await?, innertube::UA),
             Source::WebMusic => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("signed out"))?;
-                plain(session.audio_stream(&self.http(), &self.jsc, video_id).await?, webmusic::UA)
+                plain(session.audio_stream(&self.http(), &self.jsc, video_id, itags).await?, webmusic::UA)
             }
             Source::YtDlp => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
-                let s = ytdlp::resolve(&self.http(), &self.data_dir, &session.cookie, video_id).await?;
+                let s = ytdlp::resolve(&self.http(), &self.data_dir, &session.cookie, video_id, itags).await?;
                 // Cookies Google replaced while yt-dlp used the session.
                 self.api.keep(&session, s.replaced.iter().map(String::as_str));
                 // yt-dlp's JSON doesn't carry YouTube's loudness figure.
-                ResolvedStream { url: s.url, size: s.size, duration_ms: s.duration_ms, user_agent: s.user_agent, loudness_db: None, format: stream::Format::Aac, info: None, ranging: stream::Ranging::Query, data: None }
+                ResolvedStream { itag: s.itag, url: s.url, size: s.size, duration_ms: s.duration_ms, user_agent: s.user_agent, loudness_db: None, format: stream::Format::Aac, info: None, ranging: stream::Ranging::Query, data: None }
             }
             Source::HiRes => {
                 let track = track.ok_or_else(|| anyhow::anyhow!("no song to look up"))?;
@@ -1831,6 +1873,7 @@ impl Backend {
             match joined {
                 Ok((_, Ok(Some(found)))) => {
                     return Some(ResolvedStream {
+                        itag: None,
                         url: found.url,
                         size: found.size,
                         duration_ms: found.duration_ms,
@@ -1894,16 +1937,16 @@ impl Backend {
         }
     }
 
-    async fn visionos_stream(&self, video_id: &str, opus: bool) -> anyhow::Result<innertube::Stream> {
+    async fn visionos_stream(&self, video_id: &str, itags: &[u64]) -> anyhow::Result<innertube::Stream> {
         let vd = self.api.visitor_data(false).await?;
-        match innertube::audio_stream(&self.http(), video_id, &vd, opus).await {
+        match innertube::audio_stream_with_itags(&self.http(), video_id, &vd, itags).await {
             Ok(s) => Ok(s),
             Err(e) if needs_account(&e) => Err(e),
             Err(e) => {
                 // A stale/flagged visitor ID is the usual cause; retry once with a fresh one.
                 log::info!("visionOS player: {e:#}; retrying with new visitor data");
                 let vd = self.api.visitor_data(true).await?;
-                innertube::audio_stream(&self.http(), video_id, &vd, opus).await
+                innertube::audio_stream_with_itags(&self.http(), video_id, &vd, itags).await
             }
         }
     }
@@ -1928,8 +1971,12 @@ impl Backend {
         &self.data_dir
     }
 
-    pub fn set_high_quality(&self, on: bool) {
-        self.hq.store(on, Ordering::Relaxed);
+    pub fn set_streaming_quality(&self, quality: Quality) {
+        *self.streaming_quality.lock_unpoisoned() = quality;
+    }
+
+    pub fn set_download_quality(&self, quality: Quality) {
+        *self.download_quality.lock_unpoisoned() = quality;
     }
 
     /// Prefer a Dolby Atmos rendition from the hi-res sources when they offer one.
@@ -2110,6 +2157,7 @@ enum Source {
 }
 
 struct ResolvedStream {
+    itag: Option<u64>,
     url: String,
     size: u64,
     duration_ms: u64,

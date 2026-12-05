@@ -1252,7 +1252,7 @@ pub(crate) fn options_menu(
         sleep_options(app, ui);
         // Quality toggle at the bottom: revert when hi-res is playing, upgrade when not.
         let hires_playing = app.audio_info.as_ref().is_some_and(|(_, i)| i.lossless() || i.atmos);
-        if hires_playing || !app.hires_sources.is_empty() {
+        if hires_playing || (app.streaming_quality.prefers_high() && !app.hires_sources.is_empty()) {
             menu_divider(ui);
             if hires_playing {
                 if widgets::menu_action(ui, None, "Revert quality") {
@@ -1569,7 +1569,7 @@ fn rate_text(hz: u32) -> String {
     if hz.is_multiple_of(1000) { format!("{} kHz", hz / 1000) } else { format!("{:.1} kHz", hz as f64 / 1000.0) }
 }
 
-fn size_text(bytes: u64) -> String {
+pub(super) fn size_text(bytes: u64) -> String {
     if bytes >= 1024 * 1024 { format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0)) } else { format!("{:.0} KB", bytes as f64 / 1024.0) }
 }
 

@@ -8,6 +8,7 @@ mod actions;
 mod collections;
 mod dev;
 mod dialogs;
+mod disk_cache;
 mod glyphs;
 mod integrations;
 mod jam;
@@ -425,7 +426,9 @@ pub struct App {
     /// Turn loud tracks down to YouTube's loudness target.
     normalize: bool,
     log_volume: bool,
-    high_quality: bool,
+    streaming_quality: crate::backend::Quality,
+    download_quality: crate::backend::Quality,
+    disk_cache: disk_cache::DiskCache,
     /// The song version playing in place of the current music video.
     playing_as: Option<PlayingAs>,
     /// The output device picked in settings (cpal's id and its name, for when it's not
@@ -710,7 +713,15 @@ impl App {
         crate::lastfm::init(backend.data_dir());
         let logged_in = backend.is_logged_in();
         // Before any request: a song started at launch (dev hooks) must see this setting.
-        backend.set_high_quality(get("high_quality").is_none_or(|v| v == "1"));
+        let streaming_quality = get("streaming_quality").and_then(|v| serde_json::from_str(&v).ok())
+            .unwrap_or_else(|| match get("high_quality").as_deref() {
+                Some("0") => crate::backend::Quality::Normal,
+                _ => crate::backend::Quality::Auto,
+            });
+        let download_quality = get("download_quality").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        backend.set_streaming_quality(streaming_quality);
+        backend.set_download_quality(download_quality);
+        let disk_cache = disk_cache::DiskCache::new(&backend, get("cache_retention_days").and_then(|v| v.parse().ok()).unwrap_or(0));
         // Before any request: a song started at launch must see the hi-res source too.
         let hires_source = get("hires_source").unwrap_or_default();
         let hires_sources: Vec<String> = hires_source.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
@@ -851,7 +862,9 @@ impl App {
             autoplay: get("autoplay").is_none_or(|v| v == "1"),
             normalize: get("normalize").is_none_or(|v| v == "1"),
             log_volume: get("log_volume").is_none_or(|v| v == "1"),
-            high_quality: get("high_quality").is_none_or(|v| v == "1"),
+            streaming_quality,
+            download_quality,
+            disk_cache,
             playing_as: None,
             output_device: get("output_device").filter(|d| !d.is_empty()).map(|id| (id, get("output_device_name").unwrap_or_default())),
             output_devices: Vec::new(),
@@ -2755,7 +2768,9 @@ impl eframe::App for App {
         storage.set_string("account_cache", cache.and_then(|c| serde_json::to_string(&c).ok()).unwrap_or_default());
         storage.set_string("normalize", b(self.normalize));
         storage.set_string("log_volume", b(self.log_volume));
-        storage.set_string("high_quality", b(self.high_quality));
+        storage.set_string("streaming_quality", serde_json::to_string(&self.streaming_quality).unwrap_or_default());
+        storage.set_string("download_quality", serde_json::to_string(&self.download_quality).unwrap_or_default());
+        storage.set_string("cache_retention_days", self.disk_cache.days().to_string());
         let folder = crate::downloads::folder();
         storage.set_string("download_dir", if folder == crate::downloads::default_folder() { String::new() } else { folder.display().to_string() });
         let (device, device_name) = self.output_device.clone().unzip();

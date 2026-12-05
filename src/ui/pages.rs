@@ -2948,7 +2948,8 @@ fn settings_body(app: &mut App, ui: &mut Ui) {
     settings_appearance(app, ui);
     settings_playback(app, ui);
     settings_audio(app, ui);
-    settings_downloads(ui);
+    settings_downloads(app, ui);
+    settings_cache(app, ui);
     settings_window(app, ui);
     settings_connections(app, ui);
     if !app.spotify_mode {
@@ -3276,6 +3277,13 @@ fn settings_playback(app: &mut App, ui: &mut Ui) {
 fn settings_audio(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Audio quality", None);
     preference_card(ui, |ui| {
+        setting_row(ui, "Streaming quality", Some("Applies when the next stream starts. Auto balances startup time and quality."), |ui| {
+            if let Some(quality) = settings_choice(ui, "Streaming quality", app.streaming_quality, &crate::backend::Quality::OPTIONS) {
+                app.streaming_quality = quality;
+                app.backend.set_streaming_quality(quality);
+            }
+        });
+        divider(ui);
         setting_row(ui, "Volume normalization", Some("Turn loud songs down to the same level, like YouTube Music does."), |ui| {
             if toggle(ui, &mut app.normalize, "Volume normalization").changed() {
                 app.audio.set_normalize(app.normalize);
@@ -3288,7 +3296,7 @@ fn settings_audio(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Hi-Res audio", Some("Addon servers that serve hi-res copies of songs. When one has the song, its copy plays instead of YouTube's, and its quality shows in the player."), |_| {});
+        setting_row(ui, "Hi-Res audio", Some("Auto and High can play hi-res copies from your addon servers when available."), |_| {});
         divider(ui);
         ui.add_space(12.0);
         hires_sources_editor(app, ui);
@@ -3358,15 +3366,22 @@ fn live_sources(app: &App) -> String {
 }
 
 /// Settings › Downloads.
-fn settings_downloads(ui: &mut Ui) {
+fn settings_downloads(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Downloads", None);
     ui.label(
-        RichText::new("Download songs from their menu. They're saved at the best quality your account gets, tagged with their cover art, and play from the file, even offline.")
+        RichText::new("Download songs from their menu to listen offline.")
             .font(theme::regular(11.0))
             .color(theme::text_dim()),
     );
     ui.add_space(12.0);
     preference_card(ui, |ui| {
+        setting_row(ui, "Download quality", Some("Applies to new downloads. Auto uses the best AAC audio your account can access."), |ui| {
+            if let Some(quality) = settings_choice(ui, "Download quality", app.download_quality, &crate::backend::Quality::OPTIONS) {
+                app.download_quality = quality;
+                app.backend.set_download_quality(quality);
+            }
+        });
+        divider(ui);
         let folder = crate::downloads::folder().display().to_string();
         setting_row(ui, "Download folder", Some(&folder), |ui| {
             if pill(ui, "Change", None, false).clicked() {
@@ -3378,6 +3393,50 @@ fn settings_downloads(ui: &mut Ui) {
             }
         });
     });
+}
+
+fn settings_cache(app: &mut App, ui: &mut Ui) {
+    let cache = &mut app.disk_cache;
+    cache.update(&app.backend, ui.ctx());
+    section_label(ui, "Cache", None);
+    preference_card(ui, |ui| {
+        let usage = if cache.clearing {
+            "Clearing…".to_owned()
+        } else if cache.error {
+            "Couldn’t access all cached files".to_owned()
+        } else {
+            cache.bytes.map_or_else(|| "Calculating…".to_owned(), super::nowplaying::size_text)
+        };
+        setting_row(ui, "Disk cache", Some(&usage), |ui| {
+            ui.add_enabled_ui(!cache.clearing, |ui| {
+                if pill(ui, "Clear cache", None, false).clicked() {
+                    cache.clear(&app.backend, ui.ctx());
+                }
+            });
+        });
+        divider(ui);
+        setting_row(ui, "Auto-delete cache", Some("Remove cached artwork, motion covers, and lyric translations after this age."), |ui| {
+            if let Some(days) = settings_choice(ui, "Auto-delete cache", cache.days(), &super::disk_cache::RETENTION) {
+                cache.set_days(days);
+            }
+        });
+    });
+}
+
+fn settings_choice<T: Copy + PartialEq>(ui: &mut Ui, label: &str, current: T, options: &[(T, &str)]) -> Option<T> {
+    let value = options.iter().find(|(choice, _)| *choice == current).map_or("", |(_, value)| *value);
+    let button = dropdown_button(ui, value, 136.0, label);
+    let mut picked = None;
+    widgets::popup_menu(&button, None, |ui| {
+        ui.set_width(136.0);
+        for &(choice, name) in options {
+            if option_row(ui, name, choice == current).clicked() {
+                picked = Some(choice);
+                ui.close();
+            }
+        }
+    });
+    picked
 }
 
 

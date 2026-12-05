@@ -55,7 +55,8 @@ impl Tab {
             Self::Playback => {
                 super::settings_playback(app, ui);
                 super::settings_audio(app, ui);
-                super::settings_downloads(ui);
+                super::settings_downloads(app, ui);
+                super::settings_cache(app, ui);
             }
             Self::Connections => {
                 super::settings_account(app, ui);

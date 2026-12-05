@@ -281,7 +281,7 @@ impl Session {
             || logo["tooltipText"].to_string().to_lowercase().contains("premium"))
     }
 
-    pub async fn audio_stream(&self, http: &reqwest::Client, solver: &Solver, video_id: &str) -> anyhow::Result<Stream> {
+    pub async fn audio_stream(&self, http: &reqwest::Client, solver: &Solver, video_id: &str, itags: &[u64]) -> anyhow::Result<Stream> {
         let player = solver.player(http).await?;
         let body = json!({
             "context": {"client": {"clientName": "WEB_REMIX", "clientVersion": VERSION, "hl": "en", "gl": "US"}},
@@ -297,9 +297,9 @@ impl Session {
         }
         // 141 is Premium's 256 kbps AAC-LC; 140 is the usual 128 kbps.
         let formats = resp["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
-        let f = [141, 140, 139]
+        let (itag, f) = itags
             .iter()
-            .find_map(|itag| formats.iter().find(|f| f["itag"] == *itag))
+            .find_map(|&itag| formats.iter().find(|f| f["itag"] == itag).map(|f| (itag, f)))
             .ok_or_else(|| anyhow::anyhow!("no AAC stream in web player response"))?;
         log::info!("web music: {video_id} itag {} ({} kbps)", f["itag"], f["bitrate"].as_u64().unwrap_or(0) / 1000);
         let size = f["contentLength"].as_str().and_then(|s| s.parse().ok()).ok_or_else(|| anyhow::anyhow!("unknown stream size"))?;
@@ -329,7 +329,7 @@ impl Session {
             pairs.push((sp, sig));
         }
         url.query_pairs_mut().clear().extend_pairs(pairs);
-        Ok(Stream { url: url.into(), size, duration_ms, loudness_db, opus: false })
+        Ok(Stream { itag, url: url.into(), size, duration_ms, loudness_db, opus: false })
     }
 }
 

@@ -21,6 +21,7 @@ const ASSET: &str = "yt-dlp_macos";
 const MAX_AGE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 pub struct Stream {
+    pub itag: Option<u64>,
     pub url: String,
     pub size: u64,
     pub duration_ms: u64,
@@ -82,11 +83,16 @@ fn sum_for(sums: &str, file: &str) -> Option<String> {
     })
 }
 
-pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, video_id: &str) -> anyhow::Result<Stream> {
+pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, video_id: &str, itags: &[u64]) -> anyhow::Result<Stream> {
     let bin = ensure(http, data_dir).await?;
     let data_dir = data_dir.to_owned();
     let (cookie, video_id) = (cookie.to_owned(), video_id.to_owned());
-    let mut s = tokio::task::spawn_blocking(move || run(&bin, &data_dir, &video_id, &cookie)).await??;
+    let mut formats: Vec<String> = itags.iter().map(u64::to_string).collect();
+    if itags.len() != 1 {
+        formats.push("bestaudio[ext=m4a]".to_owned());
+    }
+    let formats = formats.join("/");
+    let mut s = tokio::task::spawn_blocking(move || run(&bin, &data_dir, &video_id, &cookie, &formats)).await??;
     // The range downloader needs the exact size; yt-dlp sometimes only estimates it.
     if s.size == 0 {
         let head = http.head(&s.url).header("User-Agent", &s.user_agent).send().await?.error_for_status()?;
@@ -97,7 +103,7 @@ pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, vide
     Ok(s)
 }
 
-fn run(bin: &Path, data_dir: &Path, video_id: &str, cookie: &str) -> anyhow::Result<Stream> {
+fn run(bin: &Path, data_dir: &Path, video_id: &str, cookie: &str, formats: &str) -> anyhow::Result<Stream> {
     // Unique name per call; removed on every exit path by the guard below.
     let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let jar = data_dir.join(format!("cookies-{nonce}.txt"));
@@ -117,7 +123,7 @@ fn run(bin: &Path, data_dir: &Path, video_id: &str, cookie: &str) -> anyhow::Res
     std::fs::write(&jar, txt)?;
 
     let mut cmd = Command::new(bin);
-    cmd.args(["--js-runtimes", "node", "--no-warnings", "--no-playlist", "--no-cache-dir", "-f", "140/bestaudio[ext=m4a]", "-j", "--cookies"])
+    cmd.args(["--js-runtimes", "node", "--no-warnings", "--no-playlist", "--no-cache-dir", "-f", formats, "-j", "--cookies"])
         .arg(&jar)
         .args(crate::proxy::ytdlp_args())
         .arg(format!("https://music.youtube.com/watch?v={video_id}"));
@@ -183,6 +189,7 @@ fn run(bin: &Path, data_dir: &Path, video_id: &str, cookie: &str) -> anyhow::Res
         })
         .collect();
     Ok(Stream {
+        itag: v["format_id"].as_str().and_then(|id| id.parse().ok()),
         replaced,
         url: v["url"].as_str().ok_or_else(|| anyhow::anyhow!("yt-dlp returned no URL"))?.to_owned(),
         size: v["filesize"].as_u64().unwrap_or(0),
