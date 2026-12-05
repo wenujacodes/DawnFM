@@ -153,15 +153,22 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
     // Header: on the window buttons' line, when the app draws them.
     let header_top = area.top() + if is_fullscreen { 16.0 } else { 6.0 };
     let header = Rect::from_min_size(pos2(area.left() + 20.0, header_top), vec2(area.width() - 40.0, 42.0));
+    let header_right = area.right() - 20.0 - super::titlebar::right_gap(ui.ctx(), header, 0.0);
+    let volume_size = vec2(144.0, 32.0);
+    let header_volume = Rect::from_min_size(pos2(header_right - volume_size.x, header_top), volume_size);
+    let volume_rect = if cfg!(windows) {
+        Rect::from_min_size(pos2(area.left() + 24.0, area.bottom() - 18.0 - volume_size.y), volume_size)
+    } else {
+        header_volume
+    };
 
-    // Fullscreen auto-hide after 5.0s of mouse inactivity: top pills, bottom-right pill, and controls disappear together
+    // Fullscreen auto-hide after five seconds away from the controls.
     let controls_rect: Rect = ui.ctx().data(|d| d.get_temp(egui::Id::unique("np-controls-rect"))).unwrap_or(Rect::NOTHING);
     let tl_rect: Rect = ui.ctx().data(|d| d.get_temp(egui::Id::unique("np-top-left-rect"))).unwrap_or(Rect::NOTHING);
-    let tr_rect: Rect = ui.ctx().data(|d| d.get_temp(egui::Id::unique("np-top-right-rect"))).unwrap_or(Rect::NOTHING);
     let br_rect: Rect = ui.ctx().data(|d| d.get_temp(egui::Id::unique("np-bottom-right-rect"))).unwrap_or(Rect::NOTHING);
     let controls_hovered = ui.rect_contains_pointer(controls_rect)
         || ui.rect_contains_pointer(tl_rect)
-        || ui.rect_contains_pointer(tr_rect)
+        || ui.rect_contains_pointer(volume_rect)
         || ui.rect_contains_pointer(br_rect);
     let busy = app.seek_drag.is_some() || egui::Popup::is_any_open(ui.ctx());
     let idle = now - app.mouse_last_moved >= 5.0;
@@ -189,7 +196,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
 
     let mut close = false;
 
-    let content = Rect::from_min_max(pos2(area.left() + 32.0, header.bottom() + 12.0), pos2(area.right() - 32.0, area.bottom() - 24.0));
+    // Leave a row for the Windows volume pill below the art and transport.
+    let bottom_margin = if cfg!(windows) { 62.0 } else { 24.0 };
+    let content = Rect::from_min_max(pos2(area.left() + 32.0, header.bottom() + 12.0), pos2(area.right() - 32.0, area.bottom() - bottom_margin));
     let ppp = ui.ctx().pixels_per_point();
     let p = if panel_tab == NpTab::Lyrics && no_lyrics { 0.0 } else { shown };
     // Whichever is leaving slides and fades out over the first 45%, then the other
@@ -358,8 +367,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
 
         let ov_w = (content.width() - 16.0).clamp(240.0, 400.0);
         let ov_x = (area.center().x - ov_w * 0.5).max(area.left() + 20.0);
-        let clears_br = ov_x + ov_w <= area.right() - 108.0;
-        let ov_y = if clears_br { area.bottom() - 190.0 } else { area.bottom() - 220.0 };
+        let clears_pills = ov_x + ov_w <= area.right() - 108.0
+            && (!cfg!(windows) || ov_x >= volume_rect.right() + 12.0);
+        let ov_y = if clears_pills { area.bottom() - 190.0 } else { area.bottom() - 220.0 };
         let card = Rect::from_min_size(pos2(ov_x - 12.0, ov_y - 12.0), vec2(ov_w + 24.0, 196.0));
         let mut ov_ui = ui.new_child(egui::UiBuilder::new().id_salt("np-narrow-overlay").max_rect(card));
         sleeve(app, &mut ov_ui, ov_x, ov_w, ov_y, &track, no_lyrics, now, overlay_alpha, true);
@@ -446,14 +456,10 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
             }
         }
 
-        // 2. Top-right Sound Level / Volume pill: [ ───●  🔊 ]
-        let r_gap = super::titlebar::right_gap(ui.ctx(), header, 0.0);
-        let tr_right = area.right() - 20.0 - r_gap;
-        let tr_rect = Rect::from_min_size(pos2(tr_right - 144.0, header_top), vec2(144.0, 32.0));
-        ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("np-top-right-rect"), tr_rect));
-        paint_np_capsule(ui, "np-tr-glass", tr_rect, bg_light);
+        // 2. Volume pill.
+        paint_np_capsule(ui, "np-volume-glass", volume_rect, bg_light);
 
-        let slider_rect = Rect::from_min_max(pos2(tr_rect.left() + 14.0, tr_rect.top()), pos2(tr_rect.right() - 34.0, tr_rect.bottom()));
+        let slider_rect = Rect::from_min_max(pos2(volume_rect.left() + 14.0, volume_rect.top()), pos2(volume_rect.right() - 34.0, volume_rect.bottom()));
         let vol = app.audio.volume();
         let vsense = if interactive { Sense::click_and_drag() } else { Sense::hover() };
         let vresp = named(ui.interact(slider_rect, ui.scope_id().with("np-vol-slider"), vsense), "Volume");
@@ -472,7 +478,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
             app.audio.set_volume(((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0));
         }
 
-        let icon_rect = Rect::from_min_max(pos2(tr_rect.right() - 32.0, tr_rect.top()), pos2(tr_rect.right() - 4.0, tr_rect.bottom()));
+        let icon_rect = Rect::from_min_max(pos2(volume_rect.right() - 32.0, volume_rect.top()), pos2(volume_rect.right() - 4.0, volume_rect.bottom()));
         let vol_btn = named(ui.interact(icon_rect, ui.scope_id().with("np-vol-mute"), if interactive { Sense::click() } else { Sense::hover() }), "Volume");
         let vol_btn = if interactive { vol_btn.on_hover_cursor(egui::CursorIcon::PointingHand) } else { vol_btn };
         let step = super::glyphs::volume_step(vol);
@@ -486,7 +492,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
                 app.audio.set_volume(ui.data(|d| d.get_temp::<f32>(stash)).unwrap_or(0.6));
             }
         }
-        if interactive && ui.rect_contains_pointer(tr_rect) {
+        if interactive && ui.rect_contains_pointer(volume_rect) {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 app.audio.set_volume((vol + scroll / 600.0).clamp(0.0, 1.0));
@@ -494,7 +500,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
         }
 
         if cover_hidden {
-            let opt_r = Rect::from_center_size(pos2(tr_rect.left() - 24.0, tr_rect.center().y), Vec2::splat(32.0));
+            let opt_r = Rect::from_center_size(pos2(header_volume.left() - 24.0, header_volume.center().y), Vec2::splat(32.0));
             if interactive {
                 options_menu(app, ui, opt_r, &heard, app.np_tab == NpTab::Lyrics && !no_lyrics, None);
             }
