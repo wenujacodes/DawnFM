@@ -227,9 +227,23 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
         ctx.send_viewport_cmd(ViewportCommand::Focus);
     }
 
-    let previous_mode = theme::set_mode(&ctx, app.light_pages(&ctx));
+    let light = app.light_pages(&ctx);
+    let appearance = ctx.animate_bool_with_time(
+        egui::Id::unique(("preferences-appearance", app.settings_window_visit)),
+        light,
+        0.24,
+    );
+    let blend = appearance * appearance * (3.0 - 2.0 * appearance);
+    let previous_mode = theme::set_mode(&ctx, blend >= 0.5);
     show(app, ui);
     shell::toast(app, &ctx, ctx.input(|input| input.time));
+    if blend > 0.0 && blend < 1.0 {
+        // Hide the palette swap at the midpoint, including popups and native-style controls.
+        let wash = theme::lerp_color(Color32::from_gray(21), Color32::WHITE, blend);
+        let opacity = 1.0 - (2.0 * blend - 1.0).abs();
+        ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::unique("preferences-theme-fade")))
+            .rect_filled(ctx.viewport_rect(), 0.0, theme::with_alpha(wash, opacity));
+    }
     theme::set_mode(&ctx, previous_mode);
 
     // Settings edits may affect the player. Scrolling and hover animations can
