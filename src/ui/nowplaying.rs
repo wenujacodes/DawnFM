@@ -137,7 +137,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
 
     // The side panel (lyrics / up next) slides in and out when its chip is toggled.
     // Linear 0..1 over the transition; each part eases its own slice of it.
-    let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("np-panel"), app.np_tab != NpTab::Art, 0.6 * theme::SPEED);
+    let shown = ui.ctx().animate_bool_with_time(egui::Id::unique("np-panel"), app.np_tab != NpTab::Art, 0.72 * theme::SPEED);
     if shown > 0.0 && shown < 1.0 {
         // Every frame while sliding, not the now-playing view's usual 30 fps.
         super::animate(ui.ctx());
@@ -169,7 +169,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64) {
         (1.0 - theme::ease_out(q / 0.45), theme::ease_out((q - 0.3) / 0.7))
     };
     // The cover gliding between its two places (wide layouts): a gentle S-curve.
-    let glide = p * p * (3.0 - 2.0 * p);
+    let glide = theme::ease_in_out(p);
     let lyrics_only = narrow || (cs.layout == Layout::LyricsOnly && !split_queue);
     // reCover: the backdrop cover sits on the left, so the lyrics take the right side.
     let beside_cover = !narrow && cs.layout == Layout::LyricsOnly && !split_queue && look.background.mode == crate::preset::BgMode::CoverFullbleed;
