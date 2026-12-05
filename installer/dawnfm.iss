@@ -24,6 +24,7 @@
 [Setup]
 AppId={{9B73C488-8422-4B1D-8FE9-DAWNFM2024}}
 AppName={#MyAppName}
+AppVerName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppPublisher={#MyAppPublisher}
 AppPublisherURL={#MyAppURL}
