@@ -54,6 +54,8 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
         let was_settings = ui.ctx().data(|d| d.get_temp::<bool>(was_settings_id)).unwrap_or(false);
         if was_settings && !is_settings {
             app.set_capturing_shortcut(None);
+            app.lastfm_error = None;
+            app.lastfm_custom_open = crate::lastfm::has_custom_credentials();
         }
         ui.ctx().data_mut(|d| d.insert_temp(was_settings_id, is_settings));
     }
@@ -4125,28 +4127,37 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
             }
         });
 
-        let key_err_toast = app.toast.as_ref().and_then(|(msg, ts)| {
+        let lastfm_err = app.lastfm_error.as_deref();
+        let has_key_err = lastfm_err.is_some_and(|msg| {
             let lower = msg.to_lowercase();
-            (lower.contains("last.fm")
-                && (lower.contains("api key")
-                    || lower.contains("error 10")
-                    || lower.contains("error 26")
-                    || lower.contains("suspended")))
-            .then_some(*ts)
+            lower.contains("api key")
+                || lower.contains("error 10")
+                || lower.contains("error 26")
+                || lower.contains("suspended")
         });
-        let seen_err_id = ui.scope_id().with("lastfm-key-err-ts");
-        let key_err_flag_id = ui.scope_id().with("lastfm-key-err-active");
-        if let Some(ts) = key_err_toast {
-            let prev: Option<f64> = ui.data(|d| d.get_temp(seen_err_id));
-            if prev != Some(ts) {
+        let auto_expand_id = ui.scope_id().with("lastfm-err-expanded");
+        if has_key_err {
+            if !ui.data(|d| d.get_temp::<bool>(auto_expand_id)).unwrap_or(false) {
                 app.lastfm_custom_open = true;
-                ui.data_mut(|d| {
-                    d.insert_temp(seen_err_id, ts);
-                    d.insert_temp(key_err_flag_id, true);
-                });
+                ui.data_mut(|d| d.insert_temp(auto_expand_id, true));
             }
+        } else {
+            ui.data_mut(|d| d.remove::<bool>(auto_expand_id));
         }
-        let has_key_err = ui.data(|d| d.get_temp::<bool>(key_err_flag_id)).unwrap_or(false);
+        let amber = theme::mix_ink(Color32::from_rgb(0xFF, 0xB8, 0x4D), Color32::from_rgb(0xB4, 0x53, 0x09));
+        if let Some(err) = lastfm_err {
+            egui::Frame::new()
+                .fill(amber.gamma_multiply(0.12))
+                .stroke(egui::Stroke::new(1.0, amber.gamma_multiply(0.45)))
+                .corner_radius(8.0)
+                .inner_margin(egui::Margin::symmetric(10, 7))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let g = widgets::galley_wrapped(ui, err, theme::regular(11.5), amber, ui.available_width(), 4);
+                    ui.label(g);
+                });
+            ui.add_space(6.0);
+        }
         let has_custom = crate::lastfm::has_custom_credentials();
 
         let toggle_label = if has_custom {
@@ -4157,7 +4168,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         let (toggle_rect, toggle_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
         let toggle_resp = named(toggle_resp, toggle_label).on_hover_cursor(egui::CursorIcon::PointingHand);
         let toggle_fg = if has_key_err {
-            theme::mix_ink(Color32::from_rgb(0xFF, 0xB8, 0x4D), Color32::from_rgb(0xB4, 0x53, 0x09))
+            amber
         } else if toggle_resp.hovered() {
             theme::text()
         } else {
@@ -4217,12 +4228,11 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
                                 } else {
                                     "Saved custom Last.fm API credentials"
                                 };
+                                app.lastfm_error = None;
                                 ui.data_mut(|d| {
                                     d.remove::<String>(err_id);
-                                    d.remove::<bool>(key_err_flag_id);
                                     d.insert_temp(status_id, msg.to_owned());
                                 });
-                                app.toast(msg);
                             }
                             Err(e) => {
                                 ui.data_mut(|d| {
@@ -4236,13 +4246,12 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
                         crate::lastfm::clear_custom_credentials();
                         app.lastfm_key_input.clear();
                         app.lastfm_secret_input.clear();
+                        app.lastfm_error = None;
                         let msg = "Cleared custom Last.fm API credentials";
                         ui.data_mut(|d| {
                             d.remove::<String>(err_id);
-                            d.remove::<bool>(key_err_flag_id);
                             d.insert_temp(status_id, msg.to_owned());
                         });
-                        app.toast(msg);
                     }
                     if let Some(err) = ui.data(|d| d.get_temp::<String>(err_id)) {
                         ui.add_space(4.0);
@@ -4255,9 +4264,11 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         }
 
         if connect {
+            app.lastfm_error = None;
             app.lastfm_sign_in();
         }
         if disconnect {
+            app.lastfm_error = None;
             app.lastfm_sign_out();
         }
     });

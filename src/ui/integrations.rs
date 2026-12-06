@@ -91,11 +91,26 @@ impl App {
         if let Some(r) = result {
             match r {
                 Ok(name) => {
-                    self.toast(format!("Scrobbling to Last.fm as {name}"));
+                    self.lastfm_error = None;
+                    let settings_open = self.page == Page::Settings || {
+                        #[cfg(target_os = "macos")]
+                        {
+                            self.settings_window_open
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        {
+                            false
+                        }
+                    };
+                    if !settings_open {
+                        self.toast(format!("Scrobbling to Last.fm as {name}"));
+                    }
                     self.lastfm_user = Some(name);
                     self.scrobble = None;
                 }
-                Err(e) => self.toast(format!("Last.fm sign-in failed: {e}")),
+                Err(e) => {
+                    self.lastfm_error = Some(e);
+                }
             }
             #[cfg(target_os = "macos")]
             if self.settings_window_open {
@@ -181,6 +196,7 @@ impl App {
         if self.lastfm_busy.swap(true, Ordering::Relaxed) {
             return;
         }
+        self.lastfm_error = None;
         let (busy, result, http, backend) = (self.lastfm_busy.clone(), self.lastfm_result.clone(), self.backend.http(), self.backend.clone());
         self.backend.spawn(async move {
             let r = crate::lastfm::sign_in(&http).await.map_err(|e| format!("{e:#}"));
@@ -193,6 +209,7 @@ impl App {
     pub(in crate::ui) fn lastfm_sign_out(&mut self) {
         crate::lastfm::sign_out();
         self.lastfm_user = None;
+        self.lastfm_error = None;
         self.scrobble = None;
     }
 

@@ -201,6 +201,8 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
     if close {
         crate::images::pin_textures(false);
         app.set_capturing_shortcut(None);
+        app.lastfm_error = None;
+        app.lastfm_custom_open = crate::lastfm::has_custom_credentials();
         app.settings_window_open = false;
         app.settings_window_focus = false;
         ctx.request_repaint_of(ViewportId::ROOT);
