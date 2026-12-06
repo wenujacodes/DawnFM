@@ -3347,7 +3347,9 @@ fn settings_audio(app: &mut App, ui: &mut Ui) {
         hires_sources_editor(app, ui);
         ui.add_space(10.0);
         divider(ui);
-        setting_row(ui, "Prefer Dolby Atmos", Some("Ask the hi-res sources for a Dolby Atmos copy when they offer one. Falls back to the best stereo copy when the stream's codec can't be decoded."), |ui| {
+        let atmos_tex = widgets::quality_icon_texture(ui, true);
+        let atmos_logo = egui::Image::new(&atmos_tex).tint(theme::text());
+        setting_row_with_logo(ui, "Prefer Dolby Atmos", Some("Ask the hi-res sources for a Dolby Atmos copy when they offer one. Falls back to the best stereo copy when the stream's codec can't be decoded."), Some(atmos_logo), |ui| {
             if toggle(ui, &mut app.prefer_atmos, "Prefer Dolby Atmos").changed() {
                 app.backend.set_prefer_atmos(app.prefer_atmos);
             }
@@ -3708,7 +3710,7 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
     let mut discord_enabled = app.discord_enabled;
     section_label(ui, "Connections", None);
     preference_card(ui, |ui| {
-        let discord_logo = egui::Image::new(egui::include_image!("../../assets/icon/social/discord.png"));
+        let discord_logo = egui::Image::new(egui::include_image!("../../assets/icon/social/discord.png")).tint(theme::text());
         setting_row_with_logo(ui, "Discord", Some("Show what you're playing on your Discord profile."), Some(discord_logo), |ui| {
             toggle(ui, &mut discord_enabled, "Discord");
         });
