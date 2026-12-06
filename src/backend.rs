@@ -100,6 +100,13 @@ pub enum Req {
     AddToPlaylist { playlist_id: String, video_ids: Vec<String> },
     /// `(videoId, setVideoId)` entries to take out of the playlist.
     RemoveFromPlaylist { playlist_id: String, items: Vec<(String, String)> },
+    MovePlaylistTrack {
+        playlist_id: String,
+        set_video_id: Option<String>,
+        before_set_video_id: Option<String>,
+        from: usize,
+        to: usize,
+    },
     DeletePlaylist(String),
     /// A playlist's collaboration settings and invite link.
     Collaboration(String),
@@ -164,6 +171,7 @@ impl Req {
             Req::EditPlaylist { .. } => "Edit playlist",
             Req::AddToPlaylist { .. } => "Add to playlist",
             Req::RemoveFromPlaylist { .. } => "Remove from playlist",
+            Req::MovePlaylistTrack { .. } => "Edit playlist",
             Req::DeletePlaylist(_) => "Delete playlist",
             Req::Collaboration(_) => "Loading collaboration",
             Req::SetCollaboration { .. } => "Collaboration",
@@ -884,8 +892,7 @@ impl Backend {
                 }
                 Req::Album { id, load } => Resp::Collection { load, c: ytm::album(api, &id).await?, more: false },
                 Req::Playlist { id, load, stream: false } if crate::spotify::is_spotify_id(&id) => {
-                    let (c, _) = self.spotify.playlist_page(&id, 0, 100).await?;
-                    Resp::Collection { load, c, more: false }
+                    Resp::Collection { load, c: self.spotify.playlist_full(&id).await?, more: false }
                 }
                 Req::Playlist { id, load, stream: false } => Resp::Collection { load, c: ytm::playlist(api, &id, me, None).await?, more: false },
                 Req::Playlist { id, load, stream: true } if crate::spotify::is_spotify_id(&id) => {
@@ -1089,6 +1096,18 @@ impl Backend {
                 Req::RemoveFromPlaylist { playlist_id, items } => {
                     ytm::remove_videos(api, &playlist_id, &items).await?;
                     Resp::PlaylistChanged { id: playlist_id, message: "Removed from playlist" }
+                }
+                Req::MovePlaylistTrack { playlist_id, set_video_id, before_set_video_id, from, to } => {
+                    if from != to {
+                        if crate::spotify::is_spotify_id(&playlist_id) {
+                            let insert_before = crate::spotify::client::reorder_insert_before(from, to);
+                            self.spotify.reorder_playlist(&playlist_id, from, insert_before).await?;
+                        } else {
+                            let set_id = set_video_id.as_deref().ok_or_else(|| anyhow::anyhow!("Missing playlist entry id"))?;
+                            ytm::move_video(api, &playlist_id, set_id, before_set_video_id.as_deref()).await?;
+                        }
+                    }
+                    return Ok(None);
                 }
                 Req::DeletePlaylist(id) => {
                     ytm::delete_playlist(api, &id).await?;

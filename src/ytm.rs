@@ -1644,6 +1644,25 @@ pub async fn remove_videos(api: &Api, playlist_id: &str, items: &[(String, Strin
     Ok(())
 }
 
+fn move_video_action(set_video_id: &str, before_set_video_id: Option<&str>) -> Value {
+    let mut action = json!({
+        "action": "ACTION_MOVE_VIDEO_BEFORE",
+        "setVideoId": set_video_id,
+    });
+    if let Some(before_id) = before_set_video_id {
+        action["movedSetVideoIdPredecessor"] = json!(before_id);
+    }
+    action
+}
+
+/// Move one entry inside an owned YouTube Music playlist immediately before
+/// `before_set_video_id`, or to the end of the playlist when `before_set_video_id` is `None`.
+pub async fn move_video(api: &Api, playlist_id: &str, set_video_id: &str, before_set_video_id: Option<&str>) -> anyhow::Result<()> {
+    let actions = [move_video_action(set_video_id, before_set_video_id)];
+    write(api, "browse/edit_playlist", json!({"playlistId": playlist_id, "actions": actions})).await?;
+    Ok(())
+}
+
 pub async fn delete_playlist(api: &Api, id: &str) -> anyhow::Result<()> {
     let response = write(api, "playlist/delete", json!({"playlistId": id})).await?;
     let deleted_id = arr(&response["command"]["commandExecutorCommand"]["commands"])
@@ -2904,6 +2923,19 @@ mod tests {
             ]
         });
         assert!(!list_item(&clean_item).expect("track").explicit);
+    }
+
+    #[test]
+    fn move_video_action_serializes_before_and_end_positions() {
+        let before = move_video_action("set-moved", Some("set-target"));
+        assert_eq!(before["action"], "ACTION_MOVE_VIDEO_BEFORE");
+        assert_eq!(before["setVideoId"], "set-moved");
+        assert_eq!(before["movedSetVideoIdPredecessor"], "set-target");
+
+        let to_end = move_video_action("set-moved", None);
+        assert_eq!(to_end["action"], "ACTION_MOVE_VIDEO_BEFORE");
+        assert_eq!(to_end["setVideoId"], "set-moved");
+        assert!(to_end.get("movedSetVideoIdPredecessor").is_none());
     }
 }
 

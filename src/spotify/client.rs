@@ -1379,6 +1379,24 @@ impl SpotifyClient {
         Ok((col.tracks, col.set_ids, more))
     }
 
+    /// Fetch every page of a Spotify playlist, merging `tracks`, `set_ids`, and `track_dates`.
+    pub async fn playlist_full(&self, id: &str) -> Result<Collection> {
+        const PAGE_SIZE: usize = 100;
+        let (mut col, mut more) = self.playlist_page(id, 0, PAGE_SIZE).await?;
+        let mut offset = col.tracks.len();
+        while more {
+            let (page, next_more) = self.playlist_page(id, offset, PAGE_SIZE).await?;
+            let count = page.tracks.len();
+            if count == 0 {
+                break;
+            }
+            offset += count;
+            more = next_more;
+            merge_playlist_page(&mut col, page);
+        }
+        Ok(col)
+    }
+
     pub async fn library(&self) -> Result<(Library, Option<Vec<Card>>)> {
         let username = self
             .signed_in_username()
@@ -2106,6 +2124,11 @@ impl SpotifyClient {
         Ok(self.web_request(Method::POST, &url).await?.json(&body).send().await?.error_for_status()?)
     }
 
+    async fn web_put(&self, path: &str, body: Value) -> Result<reqwest::Response> {
+        let url = format!("https://api.spotify.com/v1/{path}");
+        Ok(self.web_request(Method::PUT, &url).await?.json(&body).send().await?.error_for_status()?)
+    }
+
     pub async fn create_playlist(&self, title: &str, tracks: &[String]) -> Result<String> {
         let uris = playlist_track_uris(tracks)?;
         let playlist: Value = self.web_post("me/playlists", serde_json::json!({"name": title, "public": false})).await?.json().await?;
@@ -2118,6 +2141,28 @@ impl SpotifyClient {
         let uri = canonical_uri(playlist).context("Invalid Spotify playlist")?;
         let id = uri.strip_prefix("spotify:playlist:").context("Invalid Spotify playlist")?;
         self.append_playlist_items(id, &playlist_track_uris(tracks)?).await
+    }
+
+    /// Reorder a single track (`range_length: 1`) in an owned Spotify playlist.
+    ///
+    /// Spotify's `PUT playlists/{id}/items` interprets `insert_before` in the
+    /// *pre-removal* list: moving `from` down to final index `to` (`from < to`)
+    /// requires `insert_before = to + 1`, whereas moving up (`from > to`) uses
+    /// `insert_before = to`.
+    pub async fn reorder_playlist(
+        &self,
+        playlist: &str,
+        range_start: usize,
+        insert_before: usize,
+    ) -> Result<()> {
+        let uri = canonical_uri(playlist).context("Invalid Spotify playlist")?;
+        let id = uri.strip_prefix("spotify:playlist:").context("Invalid Spotify playlist")?;
+        self.web_put(
+            &format!("playlists/{id}/items"),
+            reorder_playlist_body(range_start, insert_before),
+        )
+        .await?;
+        Ok(())
     }
 
     async fn append_playlist_items(&self, id: &str, uris: &[String]) -> Result<()> {
@@ -2978,6 +3023,26 @@ fn format_count(n: u64) -> String {
     out.chars().rev().collect()
 }
 
+fn merge_playlist_page(target: &mut Collection, page: Collection) {
+    target.tracks.extend(page.tracks);
+    target.set_ids.extend(page.set_ids);
+    for (k, v) in page.track_dates {
+        target.track_dates.entry(k).or_insert(v);
+    }
+}
+
+pub(crate) fn reorder_insert_before(from: usize, to: usize) -> usize {
+    if from < to { to + 1 } else { to }
+}
+
+fn reorder_playlist_body(range_start: usize, insert_before: usize) -> Value {
+    serde_json::json!({
+        "range_start": range_start,
+        "insert_before": insert_before,
+        "range_length": 1,
+    })
+}
+
 /// A readable label for a social link key from Spotify's artist about payload.
 fn social_label(key: &str) -> String {
     match key.to_ascii_lowercase().as_str() {
@@ -3176,5 +3241,88 @@ mod tests {
         let (tr, rd) = parse_track_with_release_date("spotify:track:test", &raw).unwrap();
         assert_eq!(tr.title, "Out of Time");
         assert_eq!(rd.as_deref(), Some("2022-01-07"));
+    }
+
+    #[test]
+    fn reorder_playlist_body_and_insert_before_match_spotify_api() {
+        assert_eq!(reorder_insert_before(1, 3), 4);
+        assert_eq!(reorder_insert_before(3, 1), 1);
+        assert_eq!(reorder_insert_before(0, 4), 5);
+        assert_eq!(reorder_insert_before(4, 0), 0);
+
+        let body = reorder_playlist_body(1, reorder_insert_before(1, 3));
+        assert_eq!(
+            body,
+            serde_json::json!({
+                "range_start": 1,
+                "insert_before": 4,
+                "range_length": 1,
+            })
+        );
+    }
+
+    #[test]
+    fn merge_playlist_page_combines_tracks_set_ids_and_track_dates() {
+        let make_track = |id: &str| Track {
+            id: id.to_string(),
+            title: id.to_string(),
+            artists: Vec::new(),
+            album: None,
+            duration: None,
+            thumbs: Vec::new(),
+            track_nr: None,
+            plays: None,
+            music_video: false,
+            explicit: false,
+        };
+        let mut base = Collection {
+            id: "spotify:playlist:test".to_string(),
+            is_album: false,
+            save_id: None,
+            title: "Test".to_string(),
+            subtitle: "Owner".to_string(),
+            artists: Vec::new(),
+            description: None,
+            thumbs: Vec::new(),
+            tracks: vec![make_track("spotify:track:1")],
+            set_ids: vec![None],
+            count: Some(2),
+            owned: true,
+            track_dates: HashMap::from([(
+                "spotify:track:1".to_string(),
+                TrackDates {
+                    release_date: Some("2022-01-07".to_string()),
+                    added_at: Some("2024-01-01T00:00:00Z".to_string()),
+                },
+            )]),
+        };
+        let page2 = Collection {
+            id: "spotify:playlist:test".to_string(),
+            is_album: false,
+            save_id: None,
+            title: "Test".to_string(),
+            subtitle: "Owner".to_string(),
+            artists: Vec::new(),
+            description: None,
+            thumbs: Vec::new(),
+            tracks: vec![make_track("spotify:track:2")],
+            set_ids: vec![None],
+            count: Some(2),
+            owned: true,
+            track_dates: HashMap::from([(
+                "spotify:track:2".to_string(),
+                TrackDates {
+                    release_date: Some("2023-05-01".to_string()),
+                    added_at: Some("2024-02-01T00:00:00Z".to_string()),
+                },
+            )]),
+        };
+        merge_playlist_page(&mut base, page2);
+        assert_eq!(base.tracks.len(), 2);
+        assert_eq!(base.set_ids.len(), 2);
+        assert_eq!(
+            base.track_dates.get("spotify:track:2").and_then(|d| d.added_at.as_deref()),
+            Some("2024-02-01T00:00:00Z")
+        );
     }
 }
