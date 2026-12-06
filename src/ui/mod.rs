@@ -623,7 +623,6 @@ pub struct App {
     // window
     /// Settings › Window: draw with wgpu (Vulkan) from the next start (renderer.rs).
     pub(super) wgpu_renderer: bool,
-    /// The app icon (`appicon::ALL` id) shown on the window.
     /// Closing for real (Quit from the menu, restart to update): don't hide.
     exiting: bool,
     /// Minimized, or hidden: the window's geometry isn't worth saving.
@@ -708,11 +707,7 @@ impl App {
         // Dev hook: YTM_FONT=<font name> tries a font without saving it.
         theme::set_font_choice(&dev_var("YTM_FONT").map(str::to_owned).or_else(|| get("font")).unwrap_or_default());
         let discord_enabled = get("discord_enabled").is_none_or(|v| v == "1");
-        let app_icon = crate::appicon::load(backend.data_dir());
         let wgpu_renderer = crate::renderer::load(backend.data_dir()) == crate::renderer::Renderer::Wgpu;
-        // Updates reinstall the shortcuts with the classic icon: always put ours back,
-        // and keep the Start menu link pointing at this exe.
-        crate::appicon::sync_shortcuts(app_icon, backend.data_dir());
         crate::downloads::init(backend.data_dir(), &get("download_dir").unwrap_or_default());
         crate::lastfm::init(backend.data_dir());
         let logged_in = backend.is_logged_in();

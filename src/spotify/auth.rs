@@ -215,11 +215,11 @@ impl SpotifyAuth {
         if let Some(u) = self.signed_in_username().await {
             match self.tokens(http).await {
                 Ok(_) => {
-                    log::info!("spotify session restored for {u}");
+                    log::info!("spotify session restored");
                     return Ok(Some(u));
                 }
                 Err(e) => {
-                    log::warn!("spotify session restore failed for {u}: {e:#}");
+                    log::warn!("spotify session restore failed: {e:#}");
                     return Err(e);
                 }
             }
@@ -835,7 +835,7 @@ async fn login5_email_round(
         }
         let resp = ProtoReader::parse(&raw)?;
         if let Some(ok) = parse_login5_ok(&resp)? {
-            log::info!("spotify login5 email signed in user={}", ok.username);
+            log::info!("spotify login5 email signed in");
             return Ok(Login5Round::Ok(ok));
         }
         if let Some(err_code) = resp.number(2) {
@@ -911,7 +911,7 @@ async fn login5_auto_hashcash(
         }
         let resp = ProtoReader::parse(&raw).map_err(|e| (false, e))?;
         if let Some(ok) = parse_login5_ok(&resp).map_err(|e| (false, e))? {
-            log::info!("spotify login5 signed in user={}", ok.username);
+            log::info!("spotify login5 signed in");
             return Ok(ok);
         }
         if let Some(err_code) = resp.number(2) {

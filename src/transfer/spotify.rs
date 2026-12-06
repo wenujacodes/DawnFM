@@ -749,6 +749,6 @@ mod library_live {
             println!("ITEM {}", &s[..s.len().min(600)]);
         }
         let acc = c.account().await.unwrap();
-        println!("parsed {} entries: {:?}", acc.library.len(), acc.library.iter().take(8).map(|e| &e.name).collect::<Vec<_>>());
+        println!("parsed {} entries", acc.library.len());
     }
 }

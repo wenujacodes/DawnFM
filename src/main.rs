@@ -56,7 +56,7 @@ fn main() -> eframe::Result {
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false)
-        .with_icon(appicon::get(appicon::load(&data_dir())).icon_data().expect("bundled icons are valid PNGs"));
+        .with_icon(appicon::icon_data().expect("bundled icon is valid PNG"));
     // An opaque Windows surface keeps the desktop out of the live resize.
     #[cfg(not(windows))]
     {
@@ -156,7 +156,7 @@ fn main() -> eframe::Result {
                 fullscreen::set_hwnd(h);
                 ui::set_titlebar_hwnd(h);
                 // eframe sets only the small icon; the taskbar button wants the big one.
-                appicon::set_window_icon(appicon::get(appicon::load(backend.data_dir())));
+                appicon::set_window_icon();
             }
             let media = media::Media::new(hwnd(cc), media_tx, wake);
 
