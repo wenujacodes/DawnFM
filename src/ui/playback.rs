@@ -168,11 +168,15 @@ impl App {
     }
 
     fn prefetch_hi_res_cover(&self, track: &Track) {
+        let mut seen = std::collections::HashSet::new();
         let mut urls = Vec::new();
-        if let Some(t) = crate::model::pick_thumb(&track.thumbs, 1600) {
-            urls.push(crate::model::sized(&t.url, 1600));
-            urls.push(crate::model::sized(&t.url, 1200));
-            urls.push(crate::model::sized(&t.url, 960));
+        for px in [1600, 1200, 960, 720, 544] {
+            if let Some(t) = crate::model::pick_thumb(&track.thumbs, px) {
+                let url = crate::model::sized(&t.url, px);
+                if seen.insert(url.clone()) {
+                    urls.push(url);
+                }
+            }
         }
         if !urls.is_empty() {
             crate::images::prefetch_thumbs(&self.backend, urls);

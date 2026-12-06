@@ -24,7 +24,7 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f3
     let entering = ctx.data_mut(|data| {
         let was_open = data.get_temp::<bool>(open_id).unwrap_or(false);
         data.insert_temp(open_id, app.np_open);
-        app.np_open && (!was_open || t < 1.0)
+        app.np_open && !was_open
     });
     // The player brings its own transport, so it takes the whole window: the capsule
     // under it belongs to the pages it covers.
@@ -275,6 +275,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
             let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(card));
             cui.multiply_opacity(1.0 - art_vis);
             sleeve(app, &mut cui, card.left() + 20.0, w, card.top() + 16.0, &track, no_lyrics, now, controls_alpha, false);
+        } else if beside_cover {
+            // Hidden while Art is up: preload the full-height beside cover so switching to Lyrics has zero cold delay.
+            widgets::preload_cover(ui.ctx(), &track.thumbs, (area.height() * ppp) as u32);
         }
         if beside_cover { Rect::from_min_max(pos2(content.left() + content.width() * 0.46, content.top()), content.max) } else { content }
     } else {

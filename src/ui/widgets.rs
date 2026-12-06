@@ -590,17 +590,16 @@ fn resizing(ctx: &egui::Context) -> bool {
 }
 
 /// The cover URL to paint at `px`: that size once it has loaded, else the size shown
-/// last for the same cover. A cover that changes size (going full screen, resizing the
-/// window) keeps showing instead of blanking until the new size arrives, or for good
-/// if that download fails.
+/// last for the same cover. A cover that changes size (opening Now Playing, going full
+/// screen, resizing the window) keeps showing any cached resolution instead of blanking
+/// until the new size arrives, or for good if that download fails.
 fn steady_url(ctx: &egui::Context, base: &str, px: u32) -> String {
     let want = sized(base, px);
     let id = egui::Id::unique(("cover-shown", base));
-    // Mid-resize, a cover that has a picture keeps it cleanly — but never stretch a tiny
-    // thumbnail (< 544px) into a fullscreen / large album cover.
+    // Mid-resize, a cover that has a picture keeps it cleanly instead of starting a
+    // download for every intermediate size.
     if resizing(ctx)
         && let Some(shown) = ctx.data(|d| d.get_temp::<u32>(id))
-        && (shown >= 544 || px <= 360)
     {
         return sized(base, shown);
     }
@@ -610,8 +609,8 @@ fn steady_url(ctx: &egui::Context, base: &str, px: u32) -> String {
         return want;
     }
     match ctx.data(|d| d.get_temp::<u32>(id)) {
-        Some(shown) if shown != px && (shown >= 544 || px <= 360) => sized(base, shown),
-        _ => want,
+        Some(shown) => sized(base, shown),
+        None => want,
     }
 }
 
@@ -1557,9 +1556,10 @@ pub fn download_batch_row(ui: &mut Ui, batch: &crate::downloads::DownloadBatchPr
     paint_cover(ui, cover, thumbs, theme::thumb_radius(), 1.0);
 
     let chev_x = ring_rect.left() - 10.0;
-    let chev_icon = if expanded { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
+    let chev_pos = pos2(chev_x, rect.center().y);
     let chev_color = if response.hovered() { theme::text() } else { theme::text_dim() };
-    icon_at(ui, pos2(chev_x, rect.center().y), chev_icon, 11.0, chev_color);
+    let chev_icon = if expanded { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
+    icon_at(ui, chev_pos, chev_icon, 11.0, chev_color);
 
     let x = cover.right() + 10.0;
     let width = (chev_x - x - 8.0).max(20.0);
@@ -2271,6 +2271,58 @@ mod tests {
             assert_eq!(covers, ["current-cover"]);
         });
         output.textures_delta.clear();
+    }
+
+    #[test]
+    fn steady_url_falls_back_to_cached_smaller_size_while_hires_loads() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use egui::load::{SizeHint, SizedTexture, TextureLoadResult, TextureLoader, TexturePoll};
+
+        struct Loader {
+            hires_uri: String,
+            hires_ready: Arc<AtomicBool>,
+        }
+
+        impl TextureLoader for Loader {
+            fn id(&self) -> &str {
+                "test-steady-url-loader"
+            }
+
+            fn load(&self, _ctx: &egui::Context, uri: &str, _options: egui::TextureOptions, _size_hint: SizeHint) -> TextureLoadResult {
+                if uri == self.hires_uri && !self.hires_ready.load(Ordering::Relaxed) {
+                    return Ok(TexturePoll::Pending { size: None });
+                }
+                Ok(TexturePoll::Ready {
+                    texture: SizedTexture::new(egui::TextureId::default(), Vec2::splat(120.0)),
+                })
+            }
+
+            fn forget(&self, _uri: &str) {}
+            fn forget_all(&self) {}
+            fn byte_size(&self) -> usize { 0 }
+        }
+
+        let base = "https://lh3.googleusercontent.com/test-cover=w120-h120-l90-rj";
+        let small = sized(base, 120);
+        let hires = sized(base, 544);
+        let hires_ready = Arc::new(AtomicBool::new(false));
+        let ctx = egui::Context::default();
+        ctx.add_texture_loader(Arc::new(Loader { hires_uri: hires.clone(), hires_ready: hires_ready.clone() }));
+
+        let frame = |px: u32| -> String {
+            let mut chosen = String::new();
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                chosen = steady_url(ui.ctx(), base, px);
+            });
+            output.textures_delta.clear();
+            chosen
+        };
+
+        assert_eq!(frame(120), small);
+        assert_eq!(frame(544), small);
+        hires_ready.store(true, Ordering::Relaxed);
+        assert_eq!(frame(544), hires);
     }
 
     #[test]
