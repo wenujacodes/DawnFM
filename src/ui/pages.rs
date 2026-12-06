@@ -1843,7 +1843,7 @@ fn top_results_grid(ui: &mut Ui, cards: &[Card], liked: &HashSet<String>, pick: 
 
 fn coll_sort_label(sort: super::CollSort) -> &'static str {
     match sort {
-        super::CollSort::Default => "Default",
+        super::CollSort::Default => "Custom order",
         super::CollSort::Title => "Title",
         super::CollSort::Artist => "Artist",
         super::CollSort::Album => "Album",
@@ -2328,7 +2328,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             widgets::icon_at(ui, pos2(sort_press.rect.right() - 12.0, sort_press.rect.center().y), sort_chev, 12.5, sort_fg);
 
             let mut sort_options = vec![
-                (super::CollSort::Default, "Default"),
+                (super::CollSort::Default, "Custom order"),
                 (super::CollSort::Title, "Title"),
                 (super::CollSort::Artist, "Artist"),
                 (super::CollSort::Album, "Album"),
@@ -5067,5 +5067,6 @@ mod tests {
         assert_eq!(super::collection_sort_indices(&playlist, "", CollSort::ReleaseDate, false), vec![1, 0, 2]);
         // Filter + sort keeps original track indices.
         assert_eq!(super::collection_sort_indices(&playlist, "a", CollSort::Duration, false), vec![1, 2, 0]);
+        assert_eq!(super::coll_sort_label(CollSort::Default), "Custom order");
     }
 }
