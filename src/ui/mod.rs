@@ -2573,7 +2573,6 @@ impl eframe::App for App {
             };
             // The sidebar first, so it runs the window's full height: the player floats
             // over the main section only, and the page content scrolls under it.
-            let reflection_slot = native_sidebar.then(|| ui.painter().add(egui::Shape::Noop));
             let side = egui::Panel::left("nav").resizable(false)
                 .exact_size(shell::SIDEBAR_W)
                 .frame(side_frame)
@@ -2633,11 +2632,6 @@ impl eframe::App for App {
                         shell::sidebar(self, ui);
                     }
                 });
-            if native_sidebar {
-                ctx.data_mut(|d| {
-                    d.insert_temp(widgets::underlay_id().with("bounds"), side.response.rect);
-                });
-            }
             self.scroll_panes.push(side.response.rect);
             let section = ui.available_rect_before_wrap();
             const DRAWER_W: f32 = 340.0;
@@ -2669,15 +2663,6 @@ impl eframe::App for App {
                     }
                     pages::page(self, ui, now);
                 });
-            if let Some(slot) = reflection_slot {
-                ctx.data_mut(|d| {
-                    d.remove::<egui::Rect>(widgets::underlay_id().with("bounds"));
-                });
-                let underlay = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Shape>>(widgets::underlay_id()));
-                if let Some(shapes) = underlay {
-                    ui.painter().with_clip_rect(side.response.rect).set(slot, egui::Shape::Vec(shapes));
-                }
-            }
             // The player: a frosted strip over the bottom of the main section, staying left
             // of any open right-side overlay drawer.
             if self.page != Page::Settings && np < 0.99 {

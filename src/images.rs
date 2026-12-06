@@ -297,8 +297,6 @@ impl BytesLoader for HttpImages {
 pub const TEXTURE_BUDGET: usize = 36 * 1024 * 1024;
 
 struct Texture {
-    reflection: [egui::Color32; 16],
-    reflection_texture: Option<TextureHandle>,
     handle: TextureHandle,
     options: TextureOptions,
     size: Vec2,
@@ -343,21 +341,6 @@ impl TextureLoader for Textures {
             ImagePoll::Pending { size } => Ok(TexturePoll::Pending { size }),
             ImagePoll::Ready { image } => {
                 let size = image.source_size;
-                // A small box-filtered copy keeps shelf reflections soft at any UI scale.
-                let reflection = std::array::from_fn(|cell| {
-                    let mut rgb = [0u32; 3];
-                    for y in 0..4 {
-                        for x in 0..4 {
-                            let col = (cell % 4 * 8 + 2 * x + 1) * image.size[0] / 32;
-                            let row = (cell / 4 * 8 + 2 * y + 1) * image.size[1] / 32;
-                            let pixel = image[(col, row)];
-                            rgb[0] += u32::from(pixel.r());
-                            rgb[1] += u32::from(pixel.g());
-                            rgb[2] += u32::from(pixel.b());
-                        }
-                    }
-                    egui::Color32::from_rgb((rgb[0]/16) as u8, (rgb[1]/16) as u8, (rgb[2]/16) as u8)
-                });
                 let handle = ctx.load_texture(uri, image, options);
                 let texture = SizedTexture::new(handle.id(), size);
                 let loaders = ctx.loaders();
@@ -369,7 +352,7 @@ impl TextureLoader for Textures {
                 }
                 let mut state = self.state.lock_unpoisoned();
                 let last_used = Instant::now();
-                state.cache.insert(uri.to_owned(), Texture { handle, options, size, last_used, reflection, reflection_texture: None });
+                state.cache.insert(uri.to_owned(), Texture { handle, options, size, last_used });
                 Ok(TexturePoll::Ready { texture })
             }
         }
@@ -434,16 +417,6 @@ impl Textures {
 
 static TEXTURES: std::sync::OnceLock<Arc<Textures>> = std::sync::OnceLock::new();
 static HTTP_IMAGES: std::sync::OnceLock<Arc<HttpImages>> = std::sync::OnceLock::new();
-
-pub fn shelf_reflection(ctx: &egui::Context, uri: &str) -> Option<egui::TextureId> {
-    let mut state = TEXTURES.get()?.state.lock_unpoisoned();
-    let texture = state.cache.get_mut(uri)?;
-    texture.last_used = Instant::now();
-    let handle = texture.reflection_texture.get_or_insert_with(|| {
-        ctx.load_texture("shelf-reflection", egui::ColorImage::new([4, 4], texture.reflection.to_vec()), TextureOptions::LINEAR)
-    });
-    Some(handle.id())
-}
 
 pub fn register_textures(t: Arc<Textures>) {
     let _ = TEXTURES.set(t);
