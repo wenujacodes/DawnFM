@@ -137,11 +137,8 @@ impl App {
                 self.play_opened(id.clone(), shuffled);
             }
         }
-        if !more && self.pending_album_download.as_deref() == Some(id.as_str()) {
-            self.pending_album_download = None;
-            if let Some(tracks) = self.opened(&id).map(|opened| opened.c.tracks.clone()).filter(|tracks| !tracks.is_empty()) {
-                self.actions.push(super::Action::DownloadMany(tracks));
-            }
+        if !more {
+            self.finish_pending_download(&id);
         }
     }
 
@@ -158,6 +155,9 @@ impl App {
             log::debug!("hearts: {} liked", self.liked.len());
         }
         self.fill_queue(&id, load, page.tracks, more);
+        if !more {
+            self.finish_pending_download(&id);
+        }
         if let Some(done) = page.done {
             self.load_done(&id, done);
         }
@@ -165,6 +165,22 @@ impl App {
 
     /// An album or playlist load ended. One that changed meanwhile loads again; one that
     /// failed before anything came leaves its page with the retry.
+    fn finish_pending_download(&mut self, id: &str) {
+        if self.pending_album_download.as_deref() != Some(id) {
+            return;
+        }
+        self.pending_album_download = None;
+        if let Some(opened) = self.opened(id)
+            && !opened.c.tracks.is_empty()
+        {
+            let title = (!opened.c.title.trim().is_empty())
+                .then(|| opened.c.title.clone())
+                .unwrap_or_else(|| if opened.c.is_album { "Album" } else { "Playlist" }.to_owned());
+            let tracks = opened.c.tracks.clone();
+            self.download_batch_many(Some(title), tracks);
+        }
+    }
+
     fn load_done(&mut self, id: &str, done: Done) {
         match done {
             Done::Kept => {}
@@ -175,7 +191,7 @@ impl App {
                 }
                 if self.pending_album_download.as_deref() == Some(id) {
                     self.pending_album_download = None;
-                    self.toast("Couldn't load album for download");
+                    self.toast("Couldn't load list for download");
                 }
                 if self.page_list() == Some(id) {
                     self.loading = false;

@@ -1830,6 +1830,19 @@ fn top_results_grid(ui: &mut Ui, cards: &[Card], liked: &HashSet<String>, pick: 
                             if widgets::menu_action(ui, None, "Open") {
                                 acts.push(Action::Open(t.clone()));
                             }
+                            match t {
+                                Target::Album(id) => {
+                                    if widgets::menu_action(ui, Some(icon::DOWNLOAD), "Download album") {
+                                        acts.push(Action::DownloadAlbum(id.clone()));
+                                    }
+                                }
+                                Target::Playlist(id) => {
+                                    if widgets::menu_action(ui, Some(icon::DOWNLOAD), "Download playlist") {
+                                        acts.push(Action::DownloadPlaylist(id.clone()));
+                                    }
+                                }
+                                _ => {}
+                            }
                             widgets::menu_separator(ui);
                             if widgets::menu_action(ui, None, "Copy link") {
                                 acts.push(Action::Share(t.clone()));
@@ -2156,17 +2169,29 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         acts.push(Action::SaveCollection(save_id, !saved));
                     }
                 }
-                if is_album && !tracks.is_empty() && !more {
-                    let (glyph, label) = if all_downloaded {
-                        (icon::FOLDER_OPEN, "Show downloaded album in folder")
+                if !tracks.is_empty() {
+                    let (glyph, label) = if all_downloaded && !more {
+                        (
+                            icon::FOLDER_OPEN,
+                            if is_album { "Show downloaded album in folder" } else { "Show downloaded playlist in folder" },
+                        )
                     } else {
-                        (icon::DOWNLOAD, "Download album")
+                        (
+                            icon::DOWNLOAD,
+                            if is_album { "Download album" } else { "Download playlist" },
+                        )
                     };
                     let download = circle_action(ui, CircleGlyph::Char(glyph), label, false);
                     controls = controls.union(download.rect);
                     if download.clicked() {
-                        if all_downloaded {
+                        if all_downloaded && !more {
                             crate::downloads::open_folder();
+                        } else if more {
+                            acts.push(if is_album {
+                                Action::DownloadAlbum(id.to_owned())
+                            } else {
+                                Action::DownloadPlaylist(id.to_owned())
+                            });
                         } else {
                             acts.push(Action::DownloadMany(tracks.to_vec()));
                         }
@@ -2235,14 +2260,18 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         widgets::menu_separator(ui);
                     }
                     any = true;
-                    if all_downloaded {
+                    if all_downloaded && !more {
                         if widgets::menu_action(ui, None, "Show in folder") {
                             crate::downloads::open_folder();
                         }
                     } else if (!is_album || !more)
-                        && widgets::menu_action(ui, None, if is_album { "Download album" } else { "Download" })
+                        && widgets::menu_action(ui, None, if is_album { "Download album" } else { "Download playlist" })
                     {
-                        acts.push(Action::DownloadMany(tracks.to_vec()));
+                        if !is_album && more {
+                            acts.push(Action::DownloadPlaylist(coll_id.clone()));
+                        } else {
+                            acts.push(Action::DownloadMany(tracks.to_vec()));
+                        }
                     }
                     if (!is_album || !more)
                         && widgets::menu_action(ui, None, if is_album { "Save album to playlist" } else { "Save to playlist" })

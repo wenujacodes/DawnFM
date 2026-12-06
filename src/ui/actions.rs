@@ -197,21 +197,8 @@ impl App {
             Action::DownloadMany(tracks) => {
                 self.download_batch_many(None, tracks);
             }
-            Action::DownloadAlbum(id) => {
-                if let Some(opened) = self.opened(&id)
-                    && !opened.c.tracks.is_empty()
-                {
-                    let title = (!opened.c.title.trim().is_empty())
-                        .then(|| opened.c.title.clone())
-                        .unwrap_or_else(|| if opened.c.is_album { "Album" } else { "Playlist" }.to_owned());
-                    let tracks = opened.c.tracks.clone();
-                    self.download_batch_many(Some(title), tracks);
-                } else {
-                    self.pending_album_download = Some(id.clone());
-                    self.toast("Loading album for download…");
-                    self.load_list(&id, true, false);
-                }
-            }
+            Action::DownloadAlbum(id) => self.download_collection(id, true),
+            Action::DownloadPlaylist(id) => self.download_collection(id, false),
             Action::AddToPlaylist(tracks) => {
                 let Some(first) = tracks.first() else { return };
                 let spotify = crate::spotify::is_spotify_id(&first.id);
@@ -384,6 +371,27 @@ impl App {
                 }
                 self.play_current_at(at, false);
             }
+        }
+    }
+
+    fn download_collection(&mut self, id: String, is_album: bool) {
+        if !self.receiving(&id)
+            && let Some(opened) = self.opened(&id)
+            && !opened.c.tracks.is_empty()
+        {
+            let title = (!opened.c.title.trim().is_empty())
+                .then(|| opened.c.title.clone())
+                .unwrap_or_else(|| if opened.c.is_album { "Album" } else { "Playlist" }.to_owned());
+            let tracks = opened.c.tracks.clone();
+            self.download_batch_many(Some(title), tracks);
+        } else {
+            self.pending_album_download = Some(id.clone());
+            self.toast(if is_album {
+                "Loading album for download…"
+            } else {
+                "Loading playlist for download…"
+            });
+            self.load_list(&id, is_album, !is_album);
         }
     }
 

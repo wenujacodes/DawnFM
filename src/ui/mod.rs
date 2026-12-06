@@ -147,6 +147,7 @@ pub enum Action {
     Download(Track),
     DownloadMany(Vec<Track>),
     DownloadAlbum(String),
+    DownloadPlaylist(String),
     NewPlaylist(Vec<Track>),
     EditPlaylist,
     /// The open playlist's collaboration settings.

@@ -1030,10 +1030,18 @@ fn card_menu_contents(ui: &mut Ui, c: &Card, liked: bool, pinned: Option<bool>, 
                     acts.push(Action::TogglePin(c.clone()));
                 }
             }
-            if let Target::Album(id) = t {
-                if menu_action(ui, Some(icon::DOWNLOAD), "Download album") {
-                    acts.push(Action::DownloadAlbum(id.clone()));
+            match t {
+                Target::Album(id) => {
+                    if menu_action(ui, Some(icon::DOWNLOAD), "Download album") {
+                        acts.push(Action::DownloadAlbum(id.clone()));
+                    }
                 }
+                Target::Playlist(id) => {
+                    if menu_action(ui, Some(icon::DOWNLOAD), "Download playlist") {
+                        acts.push(Action::DownloadPlaylist(id.clone()));
+                    }
+                }
+                _ => {}
             }
             menu_separator(ui);
             if menu_action(ui, None, "Copy link") {
