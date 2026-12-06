@@ -8,7 +8,7 @@
 //! shadow.
 
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use eframe::glow::{self, HasContext};
 use egui::{Color32, Rect, Vec2, vec2};
@@ -321,10 +321,9 @@ pub fn quiet_panel(corner: impl Into<Corner>, light: bool, alpha: f32) -> Style 
     style
 }
 
-/// Keep framebuffer copies on the player. Utility windows use flat controls.
-fn use_framebuffer(ui: &egui::Ui) -> bool {
-    ui.ctx().viewport_id() == egui::ViewportId::ROOT
-        && crate::renderer::active() == crate::renderer::Renderer::OpenGl
+/// Use live framebuffer captures in any OpenGL (`glow`) viewport, including utility windows.
+fn use_framebuffer(_ui: &egui::Ui) -> bool {
+    crate::renderer::active() == crate::renderer::Renderer::OpenGl
 }
 
 /// Paint real Liquid Glass at `rect` into `ui`'s painter.
@@ -377,12 +376,15 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
         return egui::Shape::Noop;
     }
 
+    let viewport = ui.ctx().viewport_id();
     let prog_cell: Arc<Mutex<GlPrograms>> = ui.ctx().data_mut(|d| {
-        d.get_temp_mut_or_insert_with(egui::Id::unique("liquid-glass-programs"), || Arc::new(Mutex::new(GlPrograms::default())))
-            .clone()
+        d.get_temp_mut_or_insert_with(egui::Id::unique(("liquid-glass-programs", viewport)), || {
+            Arc::new(Mutex::new(GlPrograms::default()))
+        })
+        .clone()
     });
     let target_cell: Arc<Mutex<GlassTarget>> = ui.ctx().data_mut(|d| {
-        d.get_temp_mut_or_insert_with(id, || Arc::new(Mutex::new(GlassTarget::default())))
+        d.get_temp_mut_or_insert_with(id.with(viewport), || Arc::new(Mutex::new(GlassTarget::default())))
             .clone()
     });
 
@@ -413,10 +415,12 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
         }
         let gl = painter.gl();
         let mut progs = prog_cell.lock_unpoisoned();
+        progs.ensure_context(gl);
         if progs.failed {
             return;
         }
         let mut target = target_cell.lock_unpoisoned();
+        target.ensure_context(gl);
         unsafe {
             if progs.state.is_none() {
                 match GlProgramState::new(gl) {
@@ -594,14 +598,26 @@ fn fallback_shape(rect: Rect, style: Style, presence: f32) -> egui::Shape {
     let size = rect.size().max(Vec2::splat(1.0));
     let (rad, _) = style.corner.resolve(size);
     let r = rad.x.min(rad.y).clamp(0.0, 255.0) as u8;
+    let d = style.darkness.clamp(0.0, 1.0);
     let base = if let Some(t) = style.tint {
         t.gamma_multiply(presence)
-    } else if style.darkness < 0.5 {
+    } else if d < 0.5 {
         Color32::from_white_alpha((175.0 * presence) as u8)
     } else {
         Color32::from_rgba_unmultiplied(28, 28, 32, (175.0 * presence) as u8)
     };
-    egui::Shape::rect_filled(rect, r, base)
+    let rim_alpha = (style.material.rim.clamp(0.0, 1.0) * lerp(26.0, 38.0, d) * presence) as u8;
+    let stroke = if rim_alpha > 0 {
+        let rim = crate::theme::lerp_color(
+            Color32::from_black_alpha(rim_alpha),
+            Color32::from_white_alpha(rim_alpha),
+            d,
+        );
+        egui::Stroke::new(1.0, rim)
+    } else {
+        egui::Stroke::NONE
+    };
+    egui::epaint::RectShape::new(rect, r, base, stroke, egui::StrokeKind::Inside).into()
 }
 
 unsafe fn bound_tex_on(gl: &glow::Context, unit: u32) -> Option<glow::NativeTexture> {
@@ -619,10 +635,30 @@ fn lerp_vec2(a: Vec2, b: Vec2, t: f32) -> Vec2 {
     vec2(lerp(a.x, b.x, t), lerp(a.y, b.y, t))
 }
 
+fn same_gl_context(slot: &mut Option<Weak<glow::Context>>, gl: &Arc<glow::Context>) -> bool {
+    let matches = slot
+        .as_ref()
+        .is_some_and(|w| w.strong_count() > 0 && std::ptr::eq(w.as_ptr(), Arc::as_ptr(gl)));
+    if !matches {
+        *slot = Some(Arc::downgrade(gl));
+    }
+    matches
+}
+
 #[derive(Default)]
 struct GlPrograms {
+    gl_ctx: Option<Weak<glow::Context>>,
     state: Option<GlProgramState>,
     failed: bool,
+}
+
+impl GlPrograms {
+    fn ensure_context(&mut self, gl: &Arc<glow::Context>) {
+        if !same_gl_context(&mut self.gl_ctx, gl) {
+            self.state = None;
+            self.failed = false;
+        }
+    }
 }
 
 struct GlassUniforms {
@@ -763,6 +799,7 @@ impl GlProgramState {
 
 #[derive(Default)]
 struct GlassTarget {
+    gl_ctx: Option<Weak<glow::Context>>,
     mips: Vec<glow::Texture>,
     fbos: Vec<glow::Framebuffer>,
     sizes: Vec<(i32, i32)>,
@@ -770,6 +807,13 @@ struct GlassTarget {
 }
 
 impl GlassTarget {
+    fn ensure_context(&mut self, gl: &Arc<glow::Context>) {
+        if !same_gl_context(&mut self.gl_ctx, gl) {
+            let gl_ctx = self.gl_ctx.take();
+            *self = Self { gl_ctx, ..Default::default() };
+        }
+    }
+
     unsafe fn ensure_sizes(&mut self, gl: &glow::Context, cap_w: i32, cap_h: i32) -> bool {
         unsafe {
             if self.mips.is_empty() {
@@ -1546,5 +1590,66 @@ mod tests {
         assert!(GLASS_FRAG.contains("sd_squircle"));
         assert!(GLASS_FRAG.contains("u_mip5"));
         assert!(GLASS_FRAG.contains("u_shadow"));
+    }
+
+    #[test]
+    fn secondary_viewport_uses_framebuffer_and_isolates_gl_state() {
+        let ctx = egui::Context::default();
+        let root_vp = egui::ViewportId::ROOT;
+        let settings_vp = egui::ViewportId::from_hash_of("settings-window");
+        let shared_id = egui::Id::unique("dropdown-glass");
+        let rect = Rect::from_min_size(egui::pos2(16.0, 16.0), vec2(200.0, 36.0));
+        let screen = Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(640.0, 540.0)));
+
+        let run_in_viewport = |viewport_id| {
+            let mut fb = false;
+            let mut is_callback = false;
+            let mut raw = egui::RawInput {
+                viewport_id,
+                screen_rect: screen,
+                ..Default::default()
+            };
+            raw.viewports.insert(viewport_id, Default::default());
+            let mut output = ctx.run_ui(raw, |ui| {
+                fb = use_framebuffer(ui);
+                let s = shape(ui, shared_id, rect, control(10.0, false, 0.0, 1.0));
+                is_callback = matches!(s, egui::Shape::Callback(_));
+            });
+            output.textures_delta.clear();
+            (fb, is_callback)
+        };
+
+        let (root_fb, root_cb) = run_in_viewport(root_vp);
+        let (settings_fb, settings_cb) = run_in_viewport(settings_vp);
+        assert!(root_fb && root_cb);
+        assert!(settings_fb && settings_cb);
+
+        let root_prog = ctx.data(|d| d.get_temp::<Arc<Mutex<GlPrograms>>>(egui::Id::unique(("liquid-glass-programs", root_vp)))).unwrap();
+        let settings_prog = ctx.data(|d| d.get_temp::<Arc<Mutex<GlPrograms>>>(egui::Id::unique(("liquid-glass-programs", settings_vp)))).unwrap();
+        assert!(!Arc::ptr_eq(&root_prog, &settings_prog));
+
+        let root_target = ctx.data(|d| d.get_temp::<Arc<Mutex<GlassTarget>>>(shared_id.with(root_vp))).unwrap();
+        let settings_target = ctx.data(|d| d.get_temp::<Arc<Mutex<GlassTarget>>>(shared_id.with(settings_vp))).unwrap();
+        assert!(!Arc::ptr_eq(&root_target, &settings_target));
+    }
+
+    #[test]
+    fn fallback_shape_draws_rounded_rect_with_rim_and_respects_presence() {
+        let rect = Rect::from_min_size(egui::pos2(10.0, 20.0), vec2(220.0, 36.0));
+        let mut style = control(10.0, true, 0.5, 1.0);
+        let egui::Shape::Rect(rs) = fallback_shape(rect, style, 0.5) else {
+            panic!("expected RectShape from fallback_shape");
+        };
+        assert_eq!(rs.rect, rect);
+        assert!(rs.corner_radius.nw >= 10);
+        assert_eq!(rs.fill, style.tint.unwrap().gamma_multiply(0.5));
+        assert_eq!(rs.stroke.width, 1.0);
+        assert!(rs.stroke.color.a() > 0);
+
+        style.material.rim = 0.0;
+        let egui::Shape::Rect(no_rim) = fallback_shape(rect, style, 1.0) else {
+            panic!("expected RectShape from fallback_shape");
+        };
+        assert_eq!(no_rim.stroke, egui::Stroke::NONE);
     }
 }
