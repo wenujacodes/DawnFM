@@ -3,10 +3,14 @@
 //! woken to handle them, as with the tray and the Dock menu.
 
 use std::sync::Mutex;
+#[cfg(target_os = "macos")]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use tray_icon::menu::accelerator::{Accelerator, Code, Modifiers};
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
-use tray_icon::menu::{AboutMetadata, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu};
+use tray_icon::menu::{
+    AboutMetadata, IsMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem, Submenu,
+};
 
 #[cfg_attr(not(target_os = "macos"), allow(unused_imports))]
 use crate::sync::MutexExt;
@@ -225,6 +229,9 @@ static WAKE: Mutex<Option<Box<dyn Fn() + Send + 'static>>> = Mutex::new(None);
 static LAST_ACCELS: Mutex<Option<MenuAccelerators>> = Mutex::new(None);
 
 #[cfg(target_os = "macos")]
+static CAPTURING: AtomicBool = AtomicBool::new(false);
+
+#[cfg(target_os = "macos")]
 std::thread_local! {
     static CURRENT_MENU: std::cell::RefCell<Option<Menu>> = const { std::cell::RefCell::new(None) };
 }
@@ -253,17 +260,35 @@ pub fn take() -> Vec<Cmd> {
 }
 
 #[cfg(target_os = "macos")]
-fn item(id: &str, text: &str, mods: Modifiers, key: Option<Code>) -> MenuItem {
-    MenuItem::with_id(id, text, true, key.map(|k| Accelerator::new(mods, k)))
+fn item(id: &str, text: &str, mods: Modifiers, key: Option<Code>, capturing: bool) -> MenuItem {
+    let accel = (!capturing).then(|| key.map(|k| Accelerator::new(mods, k))).flatten();
+    MenuItem::with_id(id, text, true, accel)
 }
 
 #[cfg(target_os = "macos")]
-fn item_accel(id: &str, text: &str, accel: Option<MenuAccel>) -> MenuItem {
-    MenuItem::with_id(id, text, true, accel.and_then(MenuAccel::to_accelerator))
+fn item_accel(id: &str, text: &str, accel: Option<MenuAccel>, capturing: bool) -> MenuItem {
+    let accel = (!capturing)
+        .then(|| accel.and_then(MenuAccel::to_accelerator))
+        .flatten();
+    MenuItem::with_id(id, text, true, accel)
+}
+
+#[cfg(target_os = "macos")]
+fn predefined_or_placeholder(
+    capturing: bool,
+    label: &str,
+    predefined: impl FnOnce() -> PredefinedMenuItem,
+) -> Box<dyn IsMenuItem> {
+    if capturing {
+        Box::new(MenuItem::new(label, false, None))
+    } else {
+        Box::new(predefined())
+    }
 }
 
 #[cfg(target_os = "macos")]
 fn build_and_install(accels: &MenuAccelerators) {
+    let capturing = CAPTURING.load(Ordering::SeqCst);
     let cmd = Modifiers::META;
     let version = env!("CARGO_PKG_VERSION");
     let about = AboutMetadata {
@@ -281,39 +306,55 @@ fn build_and_install(accels: &MenuAccelerators) {
     let window = Submenu::new("Window", true);
     let help = Submenu::new("Help", true);
 
+    let hide_item = predefined_or_placeholder(capturing, "Hide Dawn FM", || {
+        PredefinedMenuItem::hide(Some("Hide Dawn FM"))
+    });
+    let hide_others_item = predefined_or_placeholder(capturing, "Hide Others", || {
+        PredefinedMenuItem::hide_others(None)
+    });
+    let fullscreen_item = predefined_or_placeholder(capturing, "Enter Full Screen", || {
+        PredefinedMenuItem::fullscreen(None)
+    });
+    let close_window_item = predefined_or_placeholder(capturing, "Close", || {
+        PredefinedMenuItem::close_window(None)
+    });
+    let minimize_item = predefined_or_placeholder(capturing, "Minimize", || {
+        PredefinedMenuItem::minimize(None)
+    });
+
     let built = (|| -> tray_icon::menu::Result<Menu> {
         app.append_items(&[
             &PredefinedMenuItem::about(Some("About Dawn FM"), Some(about)),
             &sep(),
-            &item_accel("mb-settings", "Settings…", accels.settings),
+            &item_accel("mb-settings", "Settings…", accels.settings, capturing),
             &sep(),
             &PredefinedMenuItem::services(None),
             &sep(),
-            &PredefinedMenuItem::hide(Some("Hide Dawn FM")),
-            &PredefinedMenuItem::hide_others(None),
+            hide_item.as_ref(),
+            hide_others_item.as_ref(),
             &PredefinedMenuItem::show_all(None),
             &sep(),
             // Ours, not AppKit's terminate: the app saves its state on the way out.
-            &item("mb-quit", "Quit Dawn FM", cmd, Some(Code::KeyQ)),
+            &item("mb-quit", "Quit Dawn FM", cmd, Some(Code::KeyQ), capturing),
         ])?;
         controls.append_items(&[
-            &item_accel("mb-toggle", "Play / Pause", accels.toggle),
-            &item_accel("mb-next", "Next", accels.next),
-            &item_accel("mb-prev", "Previous", accels.prev),
+            &item_accel("mb-toggle", "Play / Pause", accels.toggle, capturing),
+            &item_accel("mb-next", "Next", accels.next, capturing),
+            &item_accel("mb-prev", "Previous", accels.prev, capturing),
             &sep(),
-            &item_accel("mb-vol-up", "Increase Volume", accels.volume_up),
-            &item_accel("mb-vol-down", "Decrease Volume", accels.volume_down),
+            &item_accel("mb-vol-up", "Increase Volume", accels.volume_up, capturing),
+            &item_accel("mb-vol-down", "Decrease Volume", accels.volume_down, capturing),
         ])?;
         view.append_items(&[
-            &item_accel("mb-lyrics", "Lyrics", accels.lyrics),
-            &item_accel("mb-queue", "Up Next", accels.up_next),
+            &item_accel("mb-lyrics", "Lyrics", accels.lyrics, capturing),
+            &item_accel("mb-queue", "Up Next", accels.up_next, capturing),
             &sep(),
-            &item_accel("mb-mini", "Mini Player", accels.mini),
-            &PredefinedMenuItem::fullscreen(None),
+            &item_accel("mb-mini", "Mini Player", accels.mini, capturing),
+            fullscreen_item.as_ref(),
         ])?;
         window.append_items(&[
-            &PredefinedMenuItem::close_window(None),
-            &PredefinedMenuItem::minimize(None),
+            close_window_item.as_ref(),
+            minimize_item.as_ref(),
             &PredefinedMenuItem::maximize(Some("Zoom")),
             &sep(),
             &PredefinedMenuItem::bring_all_to_front(None),
@@ -367,6 +408,24 @@ pub fn install(wake: impl Fn() + Send + 'static) {
 #[cfg(not(target_os = "macos"))]
 pub fn install(_wake: impl Fn() + Send + 'static) {}
 
+/// Temporarily strip all macOS menu bar key equivalents while capturing a
+/// keyboard shortcut so AppKit does not swallow `Cmd+W`, `Cmd+H`, `Cmd+Q`, etc.
+/// Restores full accelerators and predefined items when `on` returns to `false`.
+#[cfg(target_os = "macos")]
+pub fn set_capturing(on: bool) {
+    if CAPTURING.swap(on, Ordering::SeqCst) == on {
+        return;
+    }
+    let accels = LAST_ACCELS
+        .lock_unpoisoned()
+        .clone()
+        .unwrap_or_else(MenuAccelerators::app_defaults);
+    build_and_install(&accels);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn set_capturing(_on: bool) {}
+
 /// Rebuild the macOS menu bar with updated accelerators (avoiding `muda`'s
 /// `set_accelerator(None)` no-op bug on macOS). No-op if unchanged.
 #[cfg(target_os = "macos")]
@@ -377,6 +436,9 @@ pub fn sync(accels: &MenuAccelerators) {
     }
     *last = Some(accels.clone());
     drop(last);
+    if CAPTURING.load(Ordering::SeqCst) {
+        return;
+    }
     build_and_install(accels);
 }
 

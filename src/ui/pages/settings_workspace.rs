@@ -200,7 +200,7 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
     });
     if close {
         crate::images::pin_textures(false);
-        app.capturing_shortcut = None;
+        app.set_capturing_shortcut(None);
         app.settings_window_open = false;
         app.settings_window_focus = false;
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -327,7 +327,7 @@ fn show(app: &mut App, ui: &mut Ui) {
                 for tab in Tab::ALL {
                     if tab_button(ui, tab, tab_width, tab == nav.tab).clicked() && tab != nav.tab {
                         if nav.tab == Tab::Shortcuts {
-                            app.capturing_shortcut = None;
+                            app.set_capturing_shortcut(None);
                         }
                         nav.tab = tab;
                         nav.reset_scroll = true;

@@ -305,34 +305,19 @@ impl Shortcuts {
         }
     }
 
+    /// Format live `egui::Modifiers` using OS-native modifier symbols/names.
+    pub fn format_modifiers(m: egui::Modifiers) -> String {
+        if cfg!(target_os = "macos") {
+            format_modifier_flags(m.command || m.mac_cmd, m.ctrl, m.alt, m.shift)
+        } else {
+            format_modifier_flags(m.command || m.ctrl, false, m.alt, m.shift)
+        }
+    }
+
     /// Format a binding for display using OS-native modifier symbols/names.
     pub fn format_binding(b: Binding) -> String {
         let b = b.normalize();
-        let mut out = String::new();
-        if cfg!(target_os = "macos") {
-            if b.ctrl {
-                out.push('⌃');
-            }
-            if b.alt {
-                out.push('⌥');
-            }
-            if b.shift {
-                out.push('⇧');
-            }
-            if b.command {
-                out.push('⌘');
-            }
-        } else {
-            if b.command || b.ctrl {
-                out.push_str("Ctrl+");
-            }
-            if b.alt {
-                out.push_str("Alt+");
-            }
-            if b.shift {
-                out.push_str("Shift+");
-            }
-        }
+        let mut out = format_modifier_flags(b.command, b.ctrl, b.alt, b.shift);
         out.push_str(Self::format_key(b.key));
         out
     }
@@ -340,24 +325,30 @@ impl Shortcuts {
     /// Capture a newly pressed key combination from `egui::InputState`.
     ///
     /// Ignores standalone modifier key presses and returns `Some(Err("Escape cancels"))`
-    /// when `Escape` is pressed.
+    /// when `Escape` is pressed. Also handles `Event::Copy`, `Event::Cut`, and
+    /// `Event::Paste` since `egui_winit` intercepts `Cmd/Ctrl+C/X/V` into those events.
     pub fn capture_from_input(i: &egui::InputState) -> Option<Result<Binding, &'static str>> {
         for event in &i.events {
-            if let egui::Event::Key {
-                key,
-                pressed: true,
-                repeat: false,
-                modifiers,
-                ..
-            } = event
-            {
-                if is_modifier_key(*key) {
-                    continue;
+            match event {
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    repeat: false,
+                    modifiers,
+                    ..
+                } => {
+                    if is_modifier_key(*key) {
+                        continue;
+                    }
+                    if *key == egui::Key::Escape {
+                        return Some(Err("Escape cancels"));
+                    }
+                    return Some(Ok(Binding::from_input(*modifiers, *key)));
                 }
-                if *key == egui::Key::Escape {
-                    return Some(Err("Escape cancels"));
-                }
-                return Some(Ok(Binding::from_input(*modifiers, *key)));
+                egui::Event::Copy => return Some(Ok(Binding::cmd(egui::Key::C))),
+                egui::Event::Cut => return Some(Ok(Binding::cmd(egui::Key::X))),
+                egui::Event::Paste(_) => return Some(Ok(Binding::cmd(egui::Key::V))),
+                _ => {}
             }
         }
         None
@@ -397,6 +388,35 @@ impl Shortcuts {
     }
 }
 
+fn format_modifier_flags(command: bool, ctrl: bool, alt: bool, shift: bool) -> String {
+    let mut out = String::new();
+    if cfg!(target_os = "macos") {
+        if ctrl {
+            out.push('⌃');
+        }
+        if alt {
+            out.push('⌥');
+        }
+        if shift {
+            out.push('⇧');
+        }
+        if command {
+            out.push('⌘');
+        }
+    } else {
+        if command || ctrl {
+            out.push_str("Ctrl+");
+        }
+        if alt {
+            out.push_str("Alt+");
+        }
+        if shift {
+            out.push_str("Shift+");
+        }
+    }
+    out
+}
+
 fn is_modifier_key(key: egui::Key) -> bool {
     matches!(
         key,
@@ -422,6 +442,32 @@ fn reserved_conflict(norm: Binding) -> Option<&'static str> {
         || norm == Binding::cmd(egui::Key::Num0)
     {
         return Some("Zoom");
+    }
+    if norm == Binding::cmd(egui::Key::C) {
+        return Some("Copy");
+    }
+    if norm == Binding::cmd(egui::Key::V) {
+        return Some("Paste");
+    }
+    if norm == Binding::cmd(egui::Key::X) {
+        return Some("Cut");
+    }
+    if norm == Binding::cmd(egui::Key::A) {
+        return Some("Select all");
+    }
+    if norm == Binding::cmd(egui::Key::Z) {
+        return Some("Undo");
+    }
+    if norm
+        == (Binding {
+            command: true,
+            ctrl: false,
+            alt: false,
+            shift: true,
+            key: egui::Key::Z,
+        })
+    {
+        return Some("Redo");
     }
 
     #[cfg(target_os = "macos")]
@@ -458,6 +504,9 @@ fn reserved_conflict(norm: Binding) -> Option<&'static str> {
 
     #[cfg(not(target_os = "macos"))]
     {
+        if norm == Binding::cmd(egui::Key::Y) {
+            return Some("Redo");
+        }
         if norm
             == (Binding {
                 command: false,
@@ -716,5 +765,78 @@ mod tests {
             Shortcuts::format_binding(Binding::key(egui::Key::Space)),
             "Space"
         );
+    }
+
+    #[test]
+    fn capture_from_input_captures_clipboard_copy_cut_paste_and_triggers_reserved_conflict() {
+        let shortcuts = Shortcuts::default();
+
+        for (event, expected_key, expected_reason) in [
+            (egui::Event::Copy, egui::Key::C, "Copy"),
+            (egui::Event::Cut, egui::Key::X, "Cut"),
+            (egui::Event::Paste(String::new()), egui::Key::V, "Paste"),
+        ] {
+            let mut input = egui::InputState::default();
+            input.events.push(event);
+            let captured = Shortcuts::capture_from_input(&input)
+                .expect("clipboard event should capture")
+                .expect("clipboard event should succeed");
+            assert_eq!(captured, Binding::cmd(expected_key));
+            assert_eq!(
+                shortcuts.conflicts_for_binding(None, captured),
+                vec![Conflict::Reserved(expected_reason)]
+            );
+        }
+
+        assert_eq!(
+            shortcuts.conflicts_for_binding(None, Binding::cmd(egui::Key::A)),
+            vec![Conflict::Reserved("Select all")]
+        );
+        assert_eq!(
+            shortcuts.conflicts_for_binding(None, Binding::cmd(egui::Key::Z)),
+            vec![Conflict::Reserved("Undo")]
+        );
+        assert_eq!(
+            shortcuts.conflicts_for_binding(
+                None,
+                Binding {
+                    command: true,
+                    ctrl: false,
+                    alt: false,
+                    shift: true,
+                    key: egui::Key::Z,
+                }
+            ),
+            vec![Conflict::Reserved("Redo")]
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            shortcuts.conflicts_for_binding(None, Binding::cmd(egui::Key::Y)),
+            vec![Conflict::Reserved("Redo")]
+        );
+    }
+
+    #[test]
+    fn format_modifiers_formats_active_modifiers() {
+        assert_eq!(Shortcuts::format_modifiers(egui::Modifiers::NONE), "");
+
+        let mods = egui::Modifiers {
+            alt: true,
+            ctrl: true,
+            shift: true,
+            mac_cmd: true,
+            command: true,
+        };
+        let formatted = Shortcuts::format_modifiers(mods);
+        #[cfg(target_os = "macos")]
+        assert_eq!(formatted, "⌃⌥⇧⌘");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(formatted, "Ctrl+Alt+Shift+");
+
+        let cmd_only = egui::Modifiers::COMMAND;
+        #[cfg(target_os = "macos")]
+        assert_eq!(Shortcuts::format_modifiers(cmd_only), "⌘");
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(Shortcuts::format_modifiers(cmd_only), "Ctrl+");
     }
 }

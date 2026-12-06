@@ -1445,6 +1445,14 @@ impl App {
         }
     }
 
+    pub(in crate::ui) fn set_capturing_shortcut(&mut self, id: Option<crate::shortcuts::ShortcutId>) {
+        if self.capturing_shortcut == id {
+            return;
+        }
+        self.capturing_shortcut = id;
+        crate::menubar::set_capturing(id.is_some());
+    }
+
     pub(in crate::ui) fn apply_shortcuts_changed(&mut self) {
         crate::menubar::sync(&self.menu_accelerators());
     }

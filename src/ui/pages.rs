@@ -47,6 +47,16 @@ fn feed_tile(ui: &Ui, square: bool) -> f32 {
 }
 
 pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let was_settings_id = egui::Id::unique("was-page-settings");
+        let is_settings = app.page == Page::Settings;
+        let was_settings = ui.ctx().data(|d| d.get_temp::<bool>(was_settings_id)).unwrap_or(false);
+        if was_settings && !is_settings {
+            app.set_capturing_shortcut(None);
+        }
+        ui.ctx().data_mut(|d| d.insert_temp(was_settings_id, is_settings));
+    }
     let t = theme::ease_out(((now - app.page_changed) / 0.32) as f32);
     if t < 1.0 {
         // The fade-in finishes even when nothing else is drawing frames.
@@ -4267,21 +4277,30 @@ pub fn settings_shortcuts(app: &mut App, ui: &mut Ui) {
     {
         let open = section_fold(ui, "Keyboard shortcuts");
         if !open && app.capturing_shortcut.is_some() {
-            app.capturing_shortcut = None;
+            app.set_capturing_shortcut(None);
         }
         fold_body(ui, fold_state(ui, "Keyboard shortcuts").0, open, |ui| settings_card(ui, |ui| shortcut_rows(app, ui)));
     }
 }
 
-fn shortcut_binding_pill(ui: &mut Ui, id: crate::shortcuts::ShortcutId, label: &str, capturing: bool, is_set: bool) -> egui::Response {
+fn shortcut_binding_pill(
+    ui: &mut Ui,
+    id: crate::shortcuts::ShortcutId,
+    label: &str,
+    capturing: bool,
+    is_set: bool,
+    max_w: f32,
+) -> egui::Response {
     let font = theme::semibold(12.5);
     let fg = if capturing || is_set {
         theme::text()
     } else {
         theme::text_dim()
     };
-    let text = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
-    let w = (text.size().x + 22.0).max(46.0);
+    let dot_space = if capturing { 14.0 } else { 0.0 };
+    let text_max_w = (max_w - 22.0 - dot_space).max(20.0);
+    let text = widgets::galley(ui, label, font, fg, text_max_w);
+    let w = (text.size().x + 22.0 + dot_space).max(46.0).min(max_w.max(46.0));
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let resp = named(resp, &format!("Edit {} shortcut", id.label()))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -4289,6 +4308,13 @@ fn shortcut_binding_pill(ui: &mut Ui, id: crate::shortcuts::ShortcutId, label: &
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || capturing, 0.12);
     let accent = app_accent(ui);
     if capturing {
+        let rec_dot = theme::mix_ink(theme::RED, Color32::from_rgb(0xDC, 0x26, 0x26));
+        ui.painter().rect_stroke(
+            rect.expand(1.5),
+            9.5,
+            egui::Stroke::new(1.5, theme::with_alpha(accent, 0.45)),
+            egui::StrokeKind::Outside,
+        );
         ui.painter().rect(
             rect,
             8.0,
@@ -4296,18 +4322,24 @@ fn shortcut_binding_pill(ui: &mut Ui, id: crate::shortcuts::ShortcutId, label: &
             egui::Stroke::new(1.5, accent),
             egui::StrokeKind::Inside,
         );
-    } else if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-        crate::glass::paint(ui, resp.id.with("glass"), rect, crate::glass::control(8.0, theme::light(), h, 1.0));
+        let dot_c = pos2(rect.left() + 12.0, rect.center().y);
+        ui.painter().circle_filled(dot_c, 6.0, rec_dot.gamma_multiply(0.25));
+        ui.painter().circle_filled(dot_c, 3.5, rec_dot);
+        ui.painter().galley(pos2(rect.left() + 22.0, rect.center().y - text.size().y * 0.5), text, fg);
     } else {
-        ui.painter().rect(
-            rect,
-            8.0,
-            theme::glass(0.08 + 0.06 * h),
-            egui::Stroke::new(1.0, theme::glass(0.12 + 0.10 * h)),
-            egui::StrokeKind::Inside,
-        );
+        if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+            crate::glass::paint(ui, resp.id.with("glass"), rect, crate::glass::control(8.0, theme::light(), h, 1.0));
+        } else {
+            ui.painter().rect(
+                rect,
+                8.0,
+                theme::glass(0.08 + 0.06 * h),
+                egui::Stroke::new(1.0, theme::glass(0.12 + 0.10 * h)),
+                egui::StrokeKind::Inside,
+            );
+        }
+        ui.painter().galley(rect.center() - text.size() * 0.5, text, fg);
     }
-    ui.painter().galley(rect.center() - text.size() * 0.5, text, fg);
     resp
 }
 
@@ -4332,17 +4364,19 @@ fn compact_action_pill(ui: &mut Ui, label: &str) -> egui::Response {
 fn shortcut_rows(app: &mut App, ui: &mut Ui) {
     use crate::shortcuts::{Conflict, ShortcutId, Shortcuts};
 
+    let mut captured_id = None;
     if let Some(id) = app.capturing_shortcut
         && let Some(captured) = ui.ctx().input(Shortcuts::capture_from_input)
     {
+        captured_id = Some(id);
         match captured {
             Ok(binding) => {
                 app.shortcuts.set(id, Some(binding));
-                app.capturing_shortcut = None;
+                app.set_capturing_shortcut(None);
                 app.apply_shortcuts_changed();
             }
             Err(_) => {
-                app.capturing_shortcut = None;
+                app.set_capturing_shortcut(None);
             }
         }
     }
@@ -4371,21 +4405,43 @@ fn shortcut_rows(app: &mut App, ui: &mut Ui) {
         );
         row_ui.spacing_mut().item_spacing.x = 6.0;
 
+        let held = if is_capturing {
+            ui.input(|i| Shortcuts::format_modifiers(i.modifiers))
+        } else {
+            String::new()
+        };
         let pill_text = if is_capturing {
-            "Press keys… (Esc to cancel)".to_owned()
+            if held.is_empty() {
+                "Recording… (press keys, Esc cancels)".to_owned()
+            } else {
+                format!("Recording: {held}…")
+            }
         } else {
             binding.map(Shortcuts::format_binding).unwrap_or_else(|| "Not set".to_owned())
         };
-        if shortcut_binding_pill(&mut row_ui, id, &pill_text, is_capturing, binding.is_some()).clicked() {
-            app.capturing_shortcut = if is_capturing { None } else { Some(id) };
+        let actions_reserve = if binding.is_some() { 54.0 } else { 0.0 } + if !is_default { 56.0 } else { 0.0 };
+        let max_pill_w = (row_ui.available_width() - actions_reserve - 6.0).max(120.0);
+        let pill_resp = shortcut_binding_pill(&mut row_ui, id, &pill_text, is_capturing, binding.is_some(), max_pill_w);
+        if is_capturing {
+            pill_resp.request_focus();
+        } else if captured_id == Some(id) {
+            pill_resp.surrender_focus();
+        }
+        let pill_toggled = if is_capturing {
+            pill_resp.clicked_by(egui::PointerButton::Primary)
+        } else {
+            captured_id != Some(id) && pill_resp.clicked()
+        };
+        if pill_toggled {
+            app.set_capturing_shortcut(if is_capturing { None } else { Some(id) });
         }
 
         if !is_capturing && !conflicts.is_empty() {
             let parts: Vec<String> = conflicts
                 .iter()
                 .map(|c| match c {
-                    Conflict::App(other) => format!("Conflicts with {}", other.label()),
-                    Conflict::Reserved(reason) => format!("Reserved: {reason}"),
+                    Conflict::App(other) => format!("Already used for {}", other.label()),
+                    Conflict::Reserved(reason) => format!("Already used for {reason}"),
                 })
                 .collect();
             let full_conflict = parts.join(" · ");
@@ -4395,7 +4451,6 @@ fn shortcut_rows(app: &mut App, ui: &mut Ui) {
             } else {
                 theme::mix_ink(Color32::from_rgb(0xFF, 0xB8, 0x4D), Color32::from_rgb(0xB4, 0x53, 0x09))
             };
-            let actions_reserve = if binding.is_some() { 50.0 } else { 0.0 } + if !is_default { 52.0 } else { 0.0 };
             let max_badge_w = (row_ui.available_width() - actions_reserve - 6.0).max(56.0);
             let badge_g = widgets::galley(&row_ui, &full_conflict, theme::semibold(11.0), badge_color, (max_badge_w - 14.0).max(20.0));
             let badge_w = (badge_g.size().x + 14.0).min(max_badge_w);
@@ -4417,16 +4472,18 @@ fn shortcut_rows(app: &mut App, ui: &mut Ui) {
 
         row_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            if !is_default && compact_action_pill(ui, "Reset").clicked() {
-                app.shortcuts.reset(id);
-                app.capturing_shortcut = None;
-                app.apply_shortcuts_changed();
-            }
-            if binding.is_some() && compact_action_pill(ui, "Clear").clicked() {
-                app.shortcuts.set(id, None);
-                app.capturing_shortcut = None;
-                app.apply_shortcuts_changed();
-            }
+            ui.add_enabled_ui(!is_capturing, |ui| {
+                if !is_default && compact_action_pill(ui, "Reset").clicked() {
+                    app.shortcuts.reset(id);
+                    app.set_capturing_shortcut(None);
+                    app.apply_shortcuts_changed();
+                }
+                if binding.is_some() && compact_action_pill(ui, "Clear").clicked() {
+                    app.shortcuts.set(id, None);
+                    app.set_capturing_shortcut(None);
+                    app.apply_shortcuts_changed();
+                }
+            });
         });
     }
 
@@ -4442,7 +4499,7 @@ fn shortcut_rows(app: &mut App, ui: &mut Ui) {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if compact_action_pill(ui, "Reset all").clicked() {
                     app.shortcuts.reset_all();
-                    app.capturing_shortcut = None;
+                    app.set_capturing_shortcut(None);
                     app.apply_shortcuts_changed();
                 }
             });
