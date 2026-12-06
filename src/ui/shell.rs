@@ -490,7 +490,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             }
         }
         ui.add_space(4.0);
-        let playlists_k = section(ui, &t!("playlists"));
+        let playlists_k = if app.active_logged_in() { section(ui, &t!("playlists")) } else { 0.0 };
 
         // Playlists that appeared since the order was last changed join it at the end, so a
         // drag can place any of them.
