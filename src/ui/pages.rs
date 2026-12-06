@@ -3422,8 +3422,8 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
     );
     ui.add_space(12.0);
     preference_card(ui, |ui| {
-        setting_row(ui, "Download quality", Some("Applies to new downloads. Auto uses the best AAC audio your account can access."), |ui| {
-            if let Some(quality) = settings_choice(ui, "Download quality", app.download_quality, &crate::backend::Quality::OPTIONS) {
+        setting_row(ui, "Download quality", Some("Applies to new downloads. Normal uses standard AAC audio; High uses the highest quality your account can access."), |ui| {
+            if let Some(quality) = settings_choice(ui, "Download quality", app.download_quality, &crate::backend::Quality::DOWNLOAD_OPTIONS) {
                 app.download_quality = quality;
                 app.backend.set_download_quality(quality);
             }

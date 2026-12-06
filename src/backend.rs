@@ -542,9 +542,9 @@ pub async fn like_many(api: &ytmapi::Api, ids: Vec<String>, like: bool, mut prog
 /// Preferred quality for streaming or downloading.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Quality {
-    #[default]
     Auto,
     Low,
+    #[default]
     Normal,
     High,
 }
@@ -552,6 +552,12 @@ pub enum Quality {
 impl Quality {
     pub const OPTIONS: [(Self, &'static str); 4] = [
         (Self::Auto, "Auto"),
+        (Self::Low, "Low"),
+        (Self::Normal, "Normal"),
+        (Self::High, "High"),
+    ];
+
+    pub const DOWNLOAD_OPTIONS: [(Self, &'static str); 3] = [
         (Self::Low, "Low"),
         (Self::Normal, "Normal"),
         (Self::High, "High"),
@@ -2279,5 +2285,12 @@ mod explore_tests {
         assert!(!saved_playlist_visible(&item("SE", "Auto playlist • 0 episodes")));
         assert!(saved_playlist_visible(&item("SE", "Auto playlist • 2 episodes")));
         assert!(saved_playlist_visible(&item("PLcustom", "Playlist")));
+    }
+
+    #[test]
+    fn quality_defaults_to_normal_and_downloads_exclude_auto() {
+        assert_eq!(Quality::default(), Quality::Normal);
+        assert!(!Quality::DOWNLOAD_OPTIONS.iter().any(|(q, _)| *q == Quality::Auto));
+        assert!(Quality::DOWNLOAD_OPTIONS.iter().any(|(q, _)| *q == Quality::Normal));
     }
 }

@@ -714,10 +714,13 @@ impl App {
         // Before any request: a song started at launch (dev hooks) must see this setting.
         let streaming_quality = get("streaming_quality").and_then(|v| serde_json::from_str(&v).ok())
             .unwrap_or_else(|| match get("high_quality").as_deref() {
-                Some("0") => crate::backend::Quality::Normal,
-                _ => crate::backend::Quality::Auto,
+                Some("1") => crate::backend::Quality::High,
+                _ => crate::backend::Quality::Normal,
             });
-        let download_quality = get("download_quality").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let download_quality = match get("download_quality").and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default() {
+            crate::backend::Quality::Auto => crate::backend::Quality::Normal,
+            q => q,
+        };
         backend.set_streaming_quality(streaming_quality);
         backend.set_download_quality(download_quality);
         let disk_cache = disk_cache::DiskCache::new(&backend, get("cache_retention_days").and_then(|v| v.parse().ok()).unwrap_or(0));
