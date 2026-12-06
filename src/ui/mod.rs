@@ -2780,19 +2780,6 @@ impl eframe::App for App {
         } else {
             dev_screenshot(&ctx, now);
         }
-
-        // In dark mode, separate the transparent window edge from the desktop with
-        // a restrained charcoal outline. Light mode has no forced dark border.
-        if !is_fs && layout != mini::Layout::Mini && light_mix < 0.999 {
-            let stroke_color = theme::with_alpha(Color32::from_gray(58), 1.0 - light_mix);
-            ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("app-window-outline")))
-                .rect_stroke(
-                    screen.shrink(0.5),
-                    look.chrome.radius.clamp(2.0, 28.0),
-                    egui::Stroke::new(1.0, stroke_color),
-                    egui::StrokeKind::Inside,
-                );
-        }
     }
 
     /// Dev hook: `YTM_FAKE_POINTER=x,y` parks a synthetic pointer there, for testing
