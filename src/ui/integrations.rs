@@ -218,11 +218,23 @@ impl App {
         ctx.send_viewport_cmd_to(egui::ViewportId::ROOT, egui::ViewportCommand::Close);
     }
 
-    /// Closing the main window exits the app, so it cannot remain running invisibly.
+    /// On macOS, clicking the window close button hides the window to the background
+    /// like native apps (e.g. Apple Music / Spotify), keeping playback alive.
+    /// On Windows and other non-macOS platforms, closing the window quits the application.
     pub(super) fn tray_window(&mut self, ctx: &egui::Context) {
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         if close_requested && !self.exiting {
-            self.quit(ctx);
+            #[cfg(target_os = "macos")]
+            {
+                let root = egui::ViewportId::ROOT;
+                ctx.send_viewport_cmd_to(root, egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd_to(root, egui::ViewportCommand::Visible(false));
+                self.window_hidden = true;
+            }
+            #[cfg(not(target_os = "macos"))]
+            {
+                self.quit(ctx);
+            }
         }
     }
 

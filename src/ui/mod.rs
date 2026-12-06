@@ -2263,8 +2263,8 @@ impl eframe::App for App {
             self.set_mini(ctx, on, now);
         }
         self.mini.tick(ctx, now);
-        self.tray_window(ctx);
         self.window_hidden = ctx.input(|i| i.viewport().minimized == Some(true) || i.viewport().visible() == Some(false));
+        self.tray_window(ctx);
         self.sync_discord();
         self.sync_lastfm();
         self.sync_dock(ctx);
