@@ -1642,14 +1642,23 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     let hit_left = if o.pick && o.number.is_none() { rect.left() + 54.0 } else { rect.left() };
     let hit_rect = Rect::from_min_max(pos2(hit_left, rect.top()), rect.max);
     let sense = if o.draggable { Sense::click_and_drag() } else { Sense::click() };
-    let cursor = if o.is_dragged {
-        egui::CursorIcon::Grabbing
-    } else if o.draggable {
-        egui::CursorIcon::Grab
+    let resp = named(ui.interact(hit_rect, base.id.with("play"), sense), &t.title);
+    // The drag handle is the affordance, so a hovered row keeps the plain arrow.
+    // The hand appears once the press starts, and stays for the whole drag.
+    let cursor = if o.draggable {
+        if o.is_dragged || resp.is_pointer_button_down_on() {
+            egui::CursorIcon::Grabbing
+        } else {
+            egui::CursorIcon::Default
+        }
     } else {
         egui::CursorIcon::PointingHand
     };
-    let resp = named(ui.interact(hit_rect, base.id.with("play"), sense), &t.title).on_hover_cursor(cursor);
+    if o.is_dragged {
+        // The pointer leaves the row while dragging, so the hover cursor can't hold.
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+    }
+    let resp = resp.on_hover_cursor(cursor);
     let h = if base.contains_pointer() { 1.0 } else { 0.0 };
     let highlighted = o.current || o.selected == Some(true);
     if !highlighted {
