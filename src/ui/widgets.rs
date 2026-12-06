@@ -1558,8 +1558,13 @@ pub fn download_batch_row(ui: &mut Ui, batch: &crate::downloads::DownloadBatchPr
     let chev_x = ring_rect.left() - 10.0;
     let chev_pos = pos2(chev_x, rect.center().y);
     let chev_color = if response.hovered() { theme::text() } else { theme::text_dim() };
-    let chev_icon = if expanded { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
-    icon_at(ui, chev_pos, chev_icon, 11.0, chev_color);
+    let k = theme::anim_bool(ui.ctx(), ("dl-batch-chev", batch.id), expanded, 0.22);
+    if k < 0.99 {
+        icon_at(ui, chev_pos, icon::CHEVRON_RIGHT, 11.0, chev_color.gamma_multiply(1.0 - k));
+    }
+    if k > 0.01 {
+        icon_at(ui, chev_pos, icon::CHEVRON_DOWN, 11.0, chev_color.gamma_multiply(k));
+    }
 
     let x = cover.right() + 10.0;
     let width = (chev_x - x - 8.0).max(20.0);
