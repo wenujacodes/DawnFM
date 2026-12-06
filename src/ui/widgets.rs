@@ -1307,6 +1307,9 @@ pub struct RowOpts {
     pub is_dragged: bool,
     /// Whether this row can be dragged.
     pub draggable: bool,
+    /// Draw the grip lines on the right edge. The queue manager needs it; ordinary
+    /// song lists drag from anywhere without advertising it.
+    pub drag_handle: bool,
     /// Alternating row background tint for visual clarity across song lists.
     pub alt: bool,
     /// Use plain high-contrast white/black text (for Queue Manager over dynamic backgrounds).
@@ -1667,7 +1670,7 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         } else {
             theme::glass(0.08)
         };
-        let line_right = if o.draggable { rect.right() - 12.0 } else { rect.right() - 18.0 };
+        let line_right = if o.drag_handle { rect.right() - 12.0 } else { rect.right() - 18.0 };
         ui.painter().hline((rect.left() + 10.0)..=line_right, rect.bottom() - 0.5, egui::Stroke::new(1.0, divider));
     }
     if o.current {
@@ -1727,7 +1730,7 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         }
         x += 54.0;
     }
-    let right = if o.draggable { rect.right() - 36.0 } else { rect.right() - 20.0 };
+    let right = if o.drag_handle { rect.right() - 36.0 } else { rect.right() - 20.0 };
     let dur_w = 56.0;
     // Breathing room between the texts and the length at the row's end.
     let dur_gap = 34.0;
@@ -1759,7 +1762,7 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         if let Some(d) = t.duration {
             ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, super::fmt_time(d), theme::regular(13.0), dim_col);
         }
-        if o.draggable {
+        if o.drag_handle {
             let handle_x = rect.right() - 16.0;
             let handle_color = if o.plain_text { plain_ink } else if h > 0.0 || o.is_dragged { theme::text() } else { theme::text_dim() };
             let stroke = egui::Stroke::new(1.5, handle_color);
@@ -1824,7 +1827,7 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     if let Some(d) = t.duration {
         ui.painter().text(pos2(right, cy), Align2::RIGHT_CENTER, super::fmt_time(d), theme::regular(13.0), dim_col);
     }
-    if o.draggable {
+    if o.drag_handle {
         let handle_x = rect.right() - 16.0;
         let handle_color = if o.plain_text { plain_ink } else if h > 0.0 || o.is_dragged { theme::text() } else { theme::text_dim() };
         let stroke = egui::Stroke::new(1.5, handle_color);

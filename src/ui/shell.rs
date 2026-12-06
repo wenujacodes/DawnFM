@@ -1503,6 +1503,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
             let o = widgets::RowOpts {
                 current,
                 draggable: can_drag,
+                drag_handle: can_drag,
                 is_dragged,
                 remove_queue: (!current).then_some(i),
                 added_by: by.get(&t.id).cloned(),

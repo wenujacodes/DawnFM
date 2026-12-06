@@ -160,6 +160,7 @@ impl Rows {
             remove_queue: None,
             is_dragged: false,
             draggable: false,
+            drag_handle: false,
             alt: false,
             plain_text: false,
         }
