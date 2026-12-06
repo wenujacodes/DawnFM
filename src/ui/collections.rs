@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use crate::backend::{Collection, Req};
 use crate::model::{Card, ShelfKind, Target, Track};
 
-use super::lists::{Arrival, Done, LIKED_MUSIC, Opened, Start};
+use super::lists::{Arrival, Done, LIKED_MUSIC, Lists, Opened, Start};
 use super::queue::QueueFill;
 use super::App;
 
@@ -127,6 +127,9 @@ impl App {
         if let Arrival::Done(done) = arrival {
             self.load_done(&id, done);
         }
+        if !more {
+            self.apply_saved_playlist_order(&id);
+        }
         // Its card's play button was pressed before it was here (in someone else's jam the host plays).
         if let Some((Target::Playlist(p), shuffled)) = &self.play_pending
             && *p == id
@@ -155,16 +158,24 @@ impl App {
             log::debug!("hearts: {} liked", self.liked.len());
         }
         self.fill_queue(&id, load, page.tracks, more);
-        if !more {
-            self.finish_pending_download(&id);
-        }
         if let Some(done) = page.done {
             self.load_done(&id, done);
         }
+        if !more {
+            self.apply_saved_playlist_order(&id);
+            self.finish_pending_download(&id);
+        }
     }
 
-    /// An album or playlist load ended. One that changed meanwhile loads again; one that
-    /// failed before anything came leaves its page with the retry.
+    fn apply_saved_playlist_order(&mut self, id: &str) {
+        if let Some(order) = self.playlist_track_orders.get(id)
+            && let Some(opened) = self.lists.opened_mut(id)
+            && !opened.c.is_album
+        {
+            Lists::apply_track_order(&mut opened.c, order);
+        }
+    }
+
     fn finish_pending_download(&mut self, id: &str) {
         if self.pending_album_download.as_deref() != Some(id) {
             return;
@@ -181,6 +192,8 @@ impl App {
         }
     }
 
+    /// An album or playlist load ended. One that changed meanwhile loads again; one that
+    /// failed before anything came leaves its page with the retry.
     fn load_done(&mut self, id: &str, done: Done) {
         match done {
             Done::Kept => {}

@@ -2,7 +2,7 @@
 //! the edits made here that YouTube Music doesn't list yet. Only the state: the app
 //! sends the requests these ask for and shows the pages.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::time::{Duration, Instant};
 
 use crate::backend::Collection;
@@ -102,8 +102,61 @@ impl Lists {
         self.opened.iter().find(|o| o.c.id == id)
     }
 
+    pub fn opened_mut(&mut self, id: &str) -> Option<&mut Opened> {
+        self.opened.iter_mut().find(|o| o.c.id == id)
+    }
+
     pub fn collection_mut(&mut self, id: &str) -> Option<&mut Collection> {
         self.opened.iter_mut().find(|o| o.c.id == id).map(|o| &mut o.c)
+    }
+
+    /// Move row `from` to `to` in `c.tracks` (and `c.set_ids` when aligned).
+    pub fn reorder_collection_rows(c: &mut Collection, from: usize, to: usize) {
+        let len = c.tracks.len();
+        if from == to || from >= len || to >= len {
+            return;
+        }
+        let track = c.tracks.remove(from);
+        c.tracks.insert(to, track);
+        if c.set_ids.len() == len {
+            let set_id = c.set_ids.remove(from);
+            c.set_ids.insert(to, set_id);
+        }
+    }
+
+    /// Reorder `c.tracks` (and aligned `c.set_ids`) to match `order`, appending any new tracks
+    /// not in `order` at the end in their server order. Duplicate track IDs are matched in FIFO order.
+    pub fn apply_track_order(c: &mut Collection, order: &[String]) {
+        let len = c.tracks.len();
+        if order.is_empty() || len <= 1 {
+            return;
+        }
+        let has_set_ids = c.set_ids.len() == len;
+        let mut positions: HashMap<&str, VecDeque<usize>> = HashMap::new();
+        for (idx, t) in c.tracks.iter().enumerate() {
+            positions.entry(t.id.as_str()).or_default().push_back(idx);
+        }
+        let mut used = vec![false; len];
+        let mut new_indices = Vec::with_capacity(len);
+        for id in order {
+            if let Some(q) = positions.get_mut(id.as_str())
+                && let Some(idx) = q.pop_front()
+            {
+                used[idx] = true;
+                new_indices.push(idx);
+            }
+        }
+        for (idx, &was_used) in used.iter().enumerate() {
+            if !was_used {
+                new_indices.push(idx);
+            }
+        }
+        let mut old_tracks: Vec<Option<Track>> = c.tracks.drain(..).map(Some).collect();
+        c.tracks = new_indices.iter().map(|&i| old_tracks[i].take().unwrap()).collect();
+        if has_set_ids {
+            let mut old_sets: Vec<Option<Option<String>>> = c.set_ids.drain(..).map(Some).collect();
+            c.set_ids = new_indices.iter().map(|&i| old_sets[i].take().unwrap()).collect();
+        }
     }
 
     /// A load of it is under way.
@@ -621,5 +674,57 @@ mod tests {
         // A later page drops an unliked song too.
         assert!(!edits.keeps("LM", &track("x"), Some("set-x")));
         assert!(edits.keeps("PL9", &track("x"), Some("set-x")));
+    }
+
+    #[test]
+    fn reorder_collection_rows_moves_tracks_and_aligned_set_ids() {
+        let mut c = collection("PL1", &["a", "b", "c", "d"]);
+        // Move forward: a (0) -> 2 => [b, c, a, d]
+        Lists::reorder_collection_rows(&mut c, 0, 2);
+        assert_eq!(c.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b", "c", "a", "d"]);
+        assert_eq!(
+            c.set_ids,
+            [Some("set-b".into()), Some("set-c".into()), Some("set-a".into()), Some("set-d".into())]
+        );
+
+        // Move backward: d (3) -> 1 => [b, d, c, a]
+        Lists::reorder_collection_rows(&mut c, 3, 1);
+        assert_eq!(c.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b", "d", "c", "a"]);
+        assert_eq!(
+            c.set_ids,
+            [Some("set-b".into()), Some("set-d".into()), Some("set-c".into()), Some("set-a".into())]
+        );
+
+        // Out-of-bounds or no-op moves leave collection unchanged.
+        Lists::reorder_collection_rows(&mut c, 1, 1);
+        Lists::reorder_collection_rows(&mut c, 4, 0);
+        Lists::reorder_collection_rows(&mut c, 0, 4);
+        assert_eq!(c.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["b", "d", "c", "a"]);
+    }
+
+    #[test]
+    fn apply_track_order_handles_duplicates_and_new_tracks() {
+        let mut c = collection("PL1", &["a", "b", "a", "c", "d"]);
+        c.set_ids = vec![
+            Some("set-a1".into()),
+            Some("set-b".into()),
+            Some("set-a2".into()),
+            Some("set-c".into()),
+            Some("set-d".into()),
+        ];
+        // Saved order has a removed track ("gone"), duplicate "a", and omits newly added "b" and "d".
+        let order = vec!["c".into(), "a".into(), "gone".into(), "a".into()];
+        Lists::apply_track_order(&mut c, &order);
+        assert_eq!(c.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["c", "a", "a", "b", "d"]);
+        assert_eq!(
+            c.set_ids,
+            [
+                Some("set-c".into()),
+                Some("set-a1".into()),
+                Some("set-a2".into()),
+                Some("set-b".into()),
+                Some("set-d".into()),
+            ]
+        );
     }
 }

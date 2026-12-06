@@ -1664,6 +1664,15 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     if o.current {
         ui.painter().rect_filled(rect, 8.0, theme::glass(0.07));
     }
+    if o.is_dragged {
+        ui.painter().rect(
+            rect,
+            8.0,
+            theme::glass(0.10),
+            egui::Stroke::new(1.0, theme::with_alpha(o.accent, 0.45)),
+            egui::StrokeKind::Inside,
+        );
+    }
     // While selecting, the cover only shows the song (clicks pick) and picked rows are tinted.
     let h = if o.selected.is_some() { 0.0 } else { h };
     if o.selected == Some(true) {

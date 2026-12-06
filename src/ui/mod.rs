@@ -103,7 +103,7 @@ pub enum NpTab {
     Art,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub(in crate::ui) enum CollSort {
     #[default]
     Default,
@@ -143,6 +143,7 @@ pub enum Action {
     AddToPlaylist(Vec<Track>),
     /// Rows (indices into the open playlist) to take out of it.
     RemoveFromPlaylist(Vec<usize>),
+    MovePlaylistTrack { playlist_id: String, from: usize, to: usize },
     ViewCredits(Track),
     Download(Track),
     DownloadMany(Vec<Track>),
@@ -660,6 +661,7 @@ pub struct App {
     /// The collection page whose inline search is open, and what's typed in it.
     coll_search: Option<(String, String)>,
     pub(in crate::ui) coll_sort: std::collections::HashMap<String, (CollSort, bool)>,
+    pub(in crate::ui) playlist_track_orders: std::collections::HashMap<String, Vec<String>>,
     pub(in crate::ui) downloads_expanded: std::collections::HashSet<u64>,
     pub(in crate::ui) shortcuts: crate::shortcuts::Shortcuts,
     pub(in crate::ui) capturing_shortcut: Option<crate::shortcuts::ShortcutId>,
@@ -926,7 +928,8 @@ impl App {
             favourite_collections: get("favourite_collections").map(|v| v.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
             suggest_less: get("suggest_less").map(|v| v.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
             coll_search: None,
-            coll_sort: HashMap::new(),
+            coll_sort: get("coll_sort").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
+            playlist_track_orders: get("playlist_track_orders").and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default(),
             downloads_expanded: HashSet::new(),
             shortcuts,
             capturing_shortcut: None,
@@ -1448,16 +1451,16 @@ impl App {
         }
     }
 
+    pub(in crate::ui) fn apply_shortcuts_changed(&mut self) {
+        crate::menubar::sync(&self.menu_accelerators());
+    }
+
     pub(in crate::ui) fn set_capturing_shortcut(&mut self, id: Option<crate::shortcuts::ShortcutId>) {
         if self.capturing_shortcut == id {
             return;
         }
         self.capturing_shortcut = id;
         crate::menubar::set_capturing(id.is_some());
-    }
-
-    pub(in crate::ui) fn apply_shortcuts_changed(&mut self) {
-        crate::menubar::sync(&self.menu_accelerators());
     }
 
     pub(super) fn set_spotify_mode(&mut self, on: bool) {
@@ -2933,6 +2936,8 @@ impl eframe::App for App {
         }
         storage.set_string("np_art", b(self.np_tab == NpTab::Art));
         storage.set_string("shortcuts", serde_json::to_string(&self.shortcuts).unwrap_or_default());
+        storage.set_string("coll_sort", serde_json::to_string(&self.coll_sort).unwrap_or_default());
+        storage.set_string("playlist_track_orders", serde_json::to_string(&self.playlist_track_orders).unwrap_or_default());
         // Background test runs leave the user's real "last song" alone unless asked.
         let test_run = std::env::var_os("YTM_BACKGROUND").is_some() && std::env::var_os("YTM_SAVE_SESSION").is_none();
         if let Some(s) = self.session_json().filter(|_| !test_run) {

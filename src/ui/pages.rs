@@ -1042,6 +1042,88 @@ fn list_mapped(
     });
 }
 
+/// Convert a boundary between rows to the destination index after removing the dragged row.
+fn playlist_drop_target(from: usize, hovered: usize, below: bool) -> Option<usize> {
+    let boundary = hovered + usize::from(below);
+    let to = boundary - usize::from(boundary > from);
+    (from != to).then_some(to)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn playlist_reorder_list(
+    ui: &mut Ui,
+    rows: &Rows,
+    liked: &HashSet<String>,
+    tracks: &[Track],
+    playlist_id: &str,
+    show_album: bool,
+    number: impl Fn(usize, &Track) -> Option<usize>,
+    cx: ListCtx,
+    acts: &mut Vec<Action>,
+) {
+    let ListCtx { sel, page, own, plays } = cx;
+    let drag_key = egui::Id::unique(("playlist-drag", playlist_id));
+    let dragging: Option<usize> = ui.ctx().data(|d| d.get_temp(drag_key));
+    let (down, released) = ui.input(|i| (i.pointer.any_down(), i.pointer.any_released()));
+    let pointer = ui.input(|i| i.pointer.interact_pos());
+    let mods = ui.input(|i| i.modifiers);
+    let mut drop = None;
+
+    widgets::visible_rows(ui, tracks.len(), |ui, i| {
+        let t = &tracks[i];
+        let num = number(i, t);
+        let alt = num.map_or(i % 2 == 0, |n| n % 2 == 1);
+        let is_dragged = dragging == Some(i);
+        let o = RowOpts {
+            show_plays: plays,
+            downloads_page: false,
+            selected: None,
+            remove: own.then_some(i),
+            draggable: true,
+            is_dragged,
+            alt,
+            ..rows.opts(liked, t, num, show_album)
+        };
+        let resp = widgets::track_row_with_feedback(ui, t, &o, None, acts);
+        if resp.drag_started() {
+            ui.ctx().data_mut(|d| d.insert_temp(drag_key, i));
+        }
+        if let (Some(from), Some(pos)) = (dragging, pointer)
+            && ui.clip_rect().contains(pos)
+            && resp.rect.expand2(vec2(0.0, ui.spacing().item_spacing.y * 0.5)).contains(pos)
+        {
+            let below = pos.y >= resp.rect.center().y;
+            if let Some(to) = playlist_drop_target(from, i, below) {
+                let y = if below { resp.rect.bottom() } else { resp.rect.top() };
+                drop = Some((from, to, resp.rect.x_range(), y));
+            }
+        }
+        if resp.clicked() && dragging.is_none() {
+            if mods.command || mods.shift {
+                sel.pick(page, i, mods.shift);
+            } else {
+                acts.push(Action::Play(tracks.to_vec(), i));
+            }
+        }
+    });
+
+    if let Some((from, to, x, y)) = drop {
+        if released {
+            acts.push(Action::MovePlaylistTrack {
+                playlist_id: playlist_id.to_owned(),
+                from,
+                to,
+            });
+        } else if down {
+            ui.painter().hline(x, y, egui::Stroke::new(2.0, rows.accent));
+            ui.painter().circle_filled(pos2(x.min + 3.0, y), 3.0, rows.accent);
+        }
+    }
+    if !down {
+        ui.ctx().data_mut(|d| d.remove_temp::<usize>(drag_key));
+    }
+}
+
 /// A list page's "Select" button: turns select mode on and off.
 fn select_pill(ui: &mut Ui, sel: &mut Selection, page: &Page) {
     let on = sel.on(page);
@@ -2531,7 +2613,12 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let own = c.owned && !is_album;
     if needle.is_empty() && effective_sort == super::CollSort::Default {
         let number = |i: usize, t: &Track| Some(if is_album { t.track_nr.map_or(i + 1, |n| n as usize) } else { i + 1 });
-        list(ui, &rows, &app.liked, tracks, !is_album, number, ListCtx { sel: &mut app.selection, page: &app.page, own, plays: top_songs }, acts);
+        let cx = ListCtx { sel: &mut app.selection, page: &app.page, own, plays: top_songs };
+        if !is_album && !more && !selecting {
+            playlist_reorder_list(ui, &rows, &app.liked, tracks, id, !is_album, number, cx, acts);
+        } else {
+            list(ui, &rows, &app.liked, tracks, !is_album, number, cx, acts);
+        }
     } else {
         let indices = collection_sort_indices(c, &needle, effective_sort, desc);
         let shown: Vec<Track> = indices.iter().map(|&idx| tracks[idx].clone()).collect();
@@ -5165,5 +5252,15 @@ mod tests {
         // Filter + sort keeps original track indices.
         assert_eq!(super::collection_sort_indices(&playlist, "a", CollSort::Duration, false), vec![1, 2, 0]);
         assert_eq!(super::coll_sort_label(CollSort::Default), "Custom order");
+    }
+
+    #[test]
+    fn playlist_drop_targets_match_the_insertion_line() {
+        assert_eq!(super::playlist_drop_target(3, 5, false), Some(4));
+        assert_eq!(super::playlist_drop_target(3, 5, true), Some(5));
+        assert_eq!(super::playlist_drop_target(5, 2, false), Some(2));
+        assert_eq!(super::playlist_drop_target(5, 2, true), Some(3));
+        assert_eq!(super::playlist_drop_target(3, 4, false), None);
+        assert_eq!(super::playlist_drop_target(3, 2, true), None);
     }
 }

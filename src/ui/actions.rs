@@ -228,6 +228,31 @@ impl App {
                 self.selection.clear();
                 self.backend.request(Req::RemoveFromPlaylist { playlist_id: playlist, items });
             }
+            Action::MovePlaylistTrack { playlist_id, from, to } => {
+                let Some(c) = self.lists.collection_mut(&playlist_id).filter(|c| !c.is_album) else {
+                    return;
+                };
+                if from == to || from >= c.tracks.len() || to >= c.tracks.len() {
+                    return;
+                }
+                let moved_set = c.set_ids.get(from).and_then(|s| s.clone());
+                let before_idx = if from < to { to + 1 } else { to };
+                let before_set = c.set_ids.get(before_idx).and_then(|s| s.clone());
+                let is_owned = c.owned;
+                super::lists::Lists::reorder_collection_rows(c, from, to);
+                let ids: Vec<String> = c.tracks.iter().map(|t| t.id.clone()).collect();
+                self.playlist_track_orders.insert(playlist_id.clone(), ids);
+                self.coll_sort.remove(&playlist_id);
+                if is_owned {
+                    self.backend.request(Req::MovePlaylistTrack {
+                        playlist_id,
+                        set_video_id: moved_set,
+                        before_set_video_id: before_set,
+                        from,
+                        to,
+                    });
+                }
+            }
             Action::NewPlaylist(tracks) => {
                 let spotify = tracks.first().map_or(self.spotify_mode, |t| crate::spotify::is_spotify_id(&t.id));
                 if if spotify { self.spotify_user.is_some() } else { self.logged_in } {
@@ -638,5 +663,51 @@ mod share_tests {
         assert_eq!(share_url(&Target::Playlist("PL123".into())), "https://music.youtube.com/playlist?list=PL123");
         assert_eq!(share_url(&Target::Album("MPRE123".into())), "https://music.youtube.com/browse/MPRE123");
         assert_eq!(share_url(&Target::Artist("UC123".into())), "https://music.youtube.com/channel/UC123");
+    }
+
+    #[test]
+    fn move_playlist_track_updates_collection_order_and_persistence_map() {
+        let mut app = App::mock_headless();
+        let start = app.lists.load("PL1", false, false).unwrap();
+        let make_track = |id: &str| Track {
+            id: id.into(),
+            title: id.into(),
+            artists: vec![],
+            album: None,
+            duration: None,
+            thumbs: vec![],
+            track_nr: None,
+            plays: None,
+            music_video: false,
+            explicit: false,
+        };
+        let collection = crate::backend::Collection {
+            id: "PL1".into(),
+            is_album: false,
+            save_id: None,
+            title: "My Playlist".into(),
+            subtitle: String::new(),
+            artists: vec![],
+            description: None,
+            thumbs: vec![],
+            tracks: vec![make_track("t1"), make_track("t2"), make_track("t3")],
+            set_ids: vec![Some("s1".into()), Some("s2".into()), Some("s3".into())],
+            count: Some(3),
+            owned: false,
+            track_dates: Default::default(),
+        };
+        app.lists.arrived(start.load, collection, false, &[]);
+        app.coll_sort.insert("PL1".into(), (super::super::CollSort::Title, false));
+
+        app.apply(Action::MovePlaylistTrack { playlist_id: "PL1".into(), from: 0, to: 2 });
+
+        let c = &app.opened("PL1").unwrap().c;
+        assert_eq!(c.tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["t2", "t3", "t1"]);
+        assert_eq!(c.set_ids, [Some("s2".into()), Some("s3".into()), Some("s1".into())]);
+        assert_eq!(
+            app.playlist_track_orders.get("PL1").map(Vec::as_slice),
+            Some(&["t2".to_owned(), "t3".to_owned(), "t1".to_owned()][..])
+        );
+        assert!(!app.coll_sort.contains_key("PL1"));
     }
 }
