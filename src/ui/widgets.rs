@@ -1408,14 +1408,28 @@ pub fn track_bpm_key(t: &Track) -> (u16, &'static str) {
 pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, compact: bool) -> Response {
     let track = &download.track;
     let height = if compact { 46.0 } else { ROW_H };
-    let sense = if compact { Sense::click() } else { Sense::hover() };
-    let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+    let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let ring = pos2(rect.right() - 19.0, rect.center().y);
+    let ring_rect = Rect::from_center_size(ring, Vec2::splat(24.0));
+    let cancel_id = ui.scope_id().with(("download-cancel", compact, &track.id));
+    let cancel_resp = named(ui.interact(ring_rect, cancel_id, Sense::click()), "Cancel download")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Cancel download");
+    if cancel_resp.clicked() {
+        crate::downloads::cancel(&track.id);
+        ui.ctx().request_repaint();
+    }
+    let response = if compact {
+        let hit_rect = Rect::from_min_max(rect.min, pos2((ring_rect.left() - 2.0).max(rect.left()), rect.bottom()));
+        ui.interact(hit_rect, base.id.with("row"), Sense::click())
+    } else {
+        base.clone()
+    };
     if compact {
-        ui.painter().rect_filled(rect, theme::thumb_radius(), theme::glass(if response.hovered() { 0.12 } else { 0.07 }));
+        ui.painter().rect_filled(rect, theme::thumb_radius(), theme::glass(if base.contains_pointer() { 0.12 } else { 0.07 }));
     }
     let cover_size = height - 14.0;
     let cover = Rect::from_center_size(pos2(rect.left() + 8.0 + cover_size / 2.0, rect.center().y), Vec2::splat(cover_size));
-    let ring = pos2(rect.right() - 19.0, rect.center().y);
     let x = cover.right() + 10.0;
     let width = ring.x - x - 16.0;
     {
@@ -1442,30 +1456,39 @@ pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, 
         text_at(ui, pos2(x, rect.center().y + 1.0), &details, theme::regular(11.5), theme::text_dim(), width);
     }
 
-    ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(2.0, theme::glass(0.22)));
     let status = match download.fraction {
-        Some(fraction) if fraction < 1.0 => {
-            let points = (0..=32).map(|step| {
-                let angle = std::f32::consts::TAU * fraction * step as f32 / 32.0 - std::f32::consts::FRAC_PI_2;
-                ring + Vec2::angled(angle) * 11.0
-            }).collect();
-            ui.painter().add(egui::Shape::line(points, egui::Stroke::new(2.0, theme::text())));
-            let percent = (fraction * 100.0) as u8;
-            ui.painter().text(ring, Align2::CENTER_CENTER, format!("{percent}"), theme::regular(8.0), theme::text());
-            format!("Downloading · {percent}%")
-        }
-        fraction => {
-            let spinner = Rect::from_center_size(ring, Vec2::splat(16.0));
-            egui::Spinner::new().size(16.0).paint_at(ui, spinner);
-            if fraction.is_some() { "Saving…".into() } else { "Preparing download…".into() }
-        }
+        Some(fraction) if fraction < 1.0 => format!("Downloading · {}%", (fraction * 100.0) as u8),
+        Some(_) => "Saving…".into(),
+        None => "Preparing download…".into(),
     };
+    if cancel_resp.hovered() {
+        ui.painter().circle_filled(ring, 11.0, theme::glass(0.24));
+        ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(1.5, theme::glass(0.45)));
+        icon_at(ui, ring, theme::icon::X, 11.5, theme::text());
+    } else {
+        ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(2.0, theme::glass(0.22)));
+        match download.fraction {
+            Some(fraction) if fraction < 1.0 => {
+                let points = (0..=32).map(|step| {
+                    let angle = std::f32::consts::TAU * fraction * step as f32 / 32.0 - std::f32::consts::FRAC_PI_2;
+                    ring + Vec2::angled(angle) * 11.0
+                }).collect();
+                ui.painter().add(egui::Shape::line(points, egui::Stroke::new(2.0, theme::text())));
+                let percent = (fraction * 100.0) as u8;
+                ui.painter().text(ring, Align2::CENTER_CENTER, format!("{percent}"), theme::regular(8.0), theme::text());
+            }
+            _ => {
+                let spinner = Rect::from_center_size(ring, Vec2::splat(16.0));
+                egui::Spinner::new().size(16.0).paint_at(ui, spinner);
+            }
+        }
+    }
     let name = format!("{} · {status}", track.title);
     if compact {
         named(response, &name).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name)
     } else {
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
-        response.on_hover_text(name)
+        if cancel_resp.hovered() { response } else { response.on_hover_text(name) }
     }
 }
 

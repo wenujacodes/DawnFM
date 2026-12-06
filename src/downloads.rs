@@ -8,6 +8,7 @@
 use crate::sync::{MutexExt, RwLockExt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -42,6 +43,8 @@ static STATE: LazyLock<RwLock<State>> =
 struct Active {
     track: Track,
     stream: Option<Arc<Shared>>,
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
 }
 
 static ACTIVE: Mutex<Vec<Active>> = Mutex::new(Vec::new());
@@ -58,8 +61,26 @@ pub fn active() -> Vec<DownloadProgress> {
     }).collect()
 }
 
+/// Cancel an active download by video id, waking its background task immediately.
+pub fn cancel(video_id: &str) -> bool {
+    let mut active = ACTIVE.lock_unpoisoned();
+    let Some(pos) = active.iter().position(|entry| entry.track.id == video_id) else {
+        return false;
+    };
+    let entry = active.remove(pos);
+    entry.cancelled.store(true, Ordering::Release);
+    if let Some(stream) = &entry.stream {
+        stream.cancel();
+    }
+    entry.notify.notify_waiters();
+    true
+}
+
 /// Removes the active entry on success, error or task cancellation.
-pub struct DownloadJob(String);
+pub struct DownloadJob {
+    cancelled: Arc<AtomicBool>,
+    notify: Arc<tokio::sync::Notify>,
+}
 
 impl DownloadJob {
     pub fn start(track: &Track) -> Option<Self> {
@@ -67,20 +88,44 @@ impl DownloadJob {
         if active.iter().any(|entry| entry.track.id == track.id) {
             return None;
         }
-        active.push(Active { track: track.clone(), stream: None });
-        Some(Self(track.id.clone()))
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let notify = Arc::new(tokio::sync::Notify::new());
+        active.push(Active {
+            track: track.clone(),
+            stream: None,
+            cancelled: cancelled.clone(),
+            notify: notify.clone(),
+        });
+        Some(Self { cancelled, notify })
     }
 
     pub fn set_stream(&self, stream: Arc<Shared>) {
-        if let Some(entry) = ACTIVE.lock_unpoisoned().iter_mut().find(|entry| entry.track.id == self.0) {
-            entry.stream = Some(stream);
+        if let Some(entry) = ACTIVE.lock_unpoisoned().iter_mut().find(|entry| Arc::ptr_eq(&entry.cancelled, &self.cancelled)) {
+            entry.stream = Some(stream.clone());
+        }
+        if self.is_cancelled() {
+            stream.cancel();
+        }
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    pub async fn cancelled(&self) {
+        loop {
+            let notified = self.notify.notified();
+            if self.is_cancelled() {
+                return;
+            }
+            notified.await;
         }
     }
 }
 
 impl Drop for DownloadJob {
     fn drop(&mut self) {
-        ACTIVE.lock_unpoisoned().retain(|entry| entry.track.id != self.0);
+        ACTIVE.lock_unpoisoned().retain(|entry| !Arc::ptr_eq(&entry.cancelled, &self.cancelled));
     }
 }
 
@@ -285,5 +330,34 @@ mod tests {
         let t = track("What? / Why: \"Now\"...", vec![Link { name: "AC/DC".into(), id: None }]);
         assert_eq!(file_stem(&t), "AC_DC - What_ _ Why_ _Now_");
         assert_eq!(file_stem(&track("...", Vec::new())), "abc");
+    }
+
+    #[test]
+    fn cancelling_removes_active_entry_without_clobbering_restart() {
+        let t = Track {
+            id: "cancel-test-track".into(),
+            title: "Song".into(),
+            artists: Vec::new(),
+            album: None,
+            duration: None,
+            thumbs: Vec::new(),
+            track_nr: None,
+            plays: None,
+            music_video: false,
+            explicit: false,
+        };
+        let first = DownloadJob::start(&t).expect("starts");
+        assert!(active().iter().any(|d| d.track.id == t.id));
+        assert!(cancel(&t.id));
+        assert!(first.is_cancelled());
+        assert!(!active().iter().any(|d| d.track.id == t.id));
+
+        // Restarting before the cancelled task drops keeps the new entry intact.
+        let second = DownloadJob::start(&t).expect("restarts");
+        drop(first);
+        assert!(active().iter().any(|d| d.track.id == t.id));
+        assert!(!second.is_cancelled());
+        drop(second);
+        assert!(!active().iter().any(|d| d.track.id == t.id));
     }
 }

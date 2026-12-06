@@ -1002,7 +1002,14 @@ impl Backend {
                 Req::Download { track: t, for_video } => {
                     let Some(job) = crate::downloads::DownloadJob::start(&t) else { return Ok(None) };
                     self.wake();
-                    let path = self.download(&t, for_video, &job).await?;
+                    let path = tokio::select! {
+                        biased;
+                        _ = job.cancelled() => {
+                            log::info!("download {}: cancelled", t.id);
+                            return Ok(None);
+                        }
+                        res = self.download(&t, for_video, &job) => res?,
+                    };
                     Resp::Downloaded { title: t.title, path }
                 }
                 Req::Play { video_id, generation, at, report, extra } => {
@@ -1757,6 +1764,9 @@ impl Backend {
             Some(url) => async { self.http().get(url).send().await?.error_for_status()?.bytes().await }.await.ok().map(|b| b.to_vec()),
             None => None,
         };
+        if job.is_cancelled() {
+            anyhow::bail!("download cancelled");
+        }
         let (t, duration_ms, loudness) = (t.clone(), shared.duration_ms, shared.loudness_db);
         tokio::task::spawn_blocking(move || crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video)).await?
     }
