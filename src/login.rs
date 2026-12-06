@@ -87,11 +87,20 @@ pub fn spawn(site: Site, profile_dir: PathBuf, done: impl FnOnce(Outcome) + Send
             let res = std::env::current_exe().and_then(|exe| {
                 let mut cmd = std::process::Command::new(exe);
                 crate::proxy::pass_to(&mut cmd);
-                cmd.arg(site.flag())
+                let child = cmd
+                    .arg(site.flag())
                     .arg(&profile_dir)
                     .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::null())
-                    .output()
+                    .spawn()?;
+                #[cfg(target_os = "windows")]
+                unsafe {
+                    let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(
+                        child.id(),
+                    );
+                }
+                child.wait_with_output()
             });
             done(match res {
                 Err(e) => Outcome::Failed(format!("could not start sign-in window: {e}")),
@@ -191,8 +200,14 @@ fn store_id(profile_dir: &std::path::Path) -> [u8; 16] {
     id
 }
 
+#[derive(Clone, Copy)]
+enum LoginEvent {
+    CheckCookies,
+    Refocus,
+}
+
 fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
-    let mut event_loop = EventLoopBuilder::<()>::with_user_event().build();
+    let mut event_loop = EventLoopBuilder::<LoginEvent>::with_user_event().build();
     #[cfg(target_os = "macos")]
     configure_macos_accessory(&mut event_loop);
 
@@ -224,6 +239,7 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     let proxy = event_loop.create_proxy();
     let proxy_nav = event_loop.create_proxy();
     let proxy_retry = event_loop.create_proxy();
+    let proxy_focus = event_loop.create_proxy();
     #[cfg(target_os = "macos")]
     let store = store_id(&profile_dir);
     let mut context = WebContext::new(Some(profile_dir));
@@ -244,30 +260,43 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
         .with_url(site.start())
         .with_navigation_handler(move |url| {
             if url.starts_with(site.home()) {
-                let _ = proxy_nav.send_event(());
+                let _ = proxy_nav.send_event(LoginEvent::CheckCookies);
             }
             true
         })
         .with_on_page_load_handler(move |_ev, url| {
             if url.starts_with(site.home()) {
-                let _ = proxy.send_event(());
+                let _ = proxy.send_event(LoginEvent::CheckCookies);
             }
         })
         .build_in(&window)?;
 
-    // On Windows, a sign-in window in its own process can be created behind its
-    // launcher even though it was opened from a foreground click. Activate it once
-    // the WebView is ready so it reliably comes in front of Dawn FM.
-    #[cfg(target_os = "windows")]
-    window.set_focus();
+    focus_window(&window);
 
     let mut outcome = Outcome::Cancelled;
+    let mut focused_once = false;
+    let mut hiding = false;
     event_loop.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::UserEvent(()) => {
+            Event::MainEventsCleared if !focused_once => {
+                focused_once = true;
+                focus_window(&window);
+                let refocus = proxy_focus.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(80));
+                    let _ = refocus.send_event(LoginEvent::Refocus);
+                });
+            }
+            Event::UserEvent(LoginEvent::Refocus) => {
+                if !hiding && window.is_visible() {
+                    focus_window(&window);
+                }
+            }
+            Event::UserEvent(LoginEvent::CheckCookies) => {
                 // Immediately hide the window once redirected to the home site so
                 // the user never sees the web interface loading inside the dialog.
+                hiding = true;
                 window.set_visible(false);
                 match cookies_for(&webview, site.home()) {
                     Ok(cookies) => {
@@ -284,7 +313,7 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
                             let retry = proxy_retry.clone();
                             std::thread::spawn(move || {
                                 std::thread::sleep(std::time::Duration::from_millis(150));
-                                let _ = retry.send_event(());
+                                let _ = retry.send_event(LoginEvent::CheckCookies);
                             });
                         }
                     }
@@ -305,10 +334,57 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     Ok(outcome)
 }
 
+fn focus_window(window: &tao::window::Window) {
+    #[cfg(target_os = "macos")]
+    unsafe {
+        focus_macos_window(window);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        window.set_focus();
+    }
+}
+
+/// Move the sign-in window onto the active Space (including macOS fullscreen) and
+/// activate this accessory process so it opens in front of Dawn FM and Settings.
+#[cfg(target_os = "macos")]
+unsafe fn focus_macos_window(window: &tao::window::Window) {
+    use objc2::msg_send;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use tao::platform::macos::WindowExtMacOS;
+
+    const NS_WINDOW_COLLECTION_BEHAVIOR_CAN_JOIN_ALL_SPACES: usize = 1 << 0;
+    const NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE: usize = 1 << 8;
+    const NS_APPLICATION_ACTIVATE_ALL_WINDOWS: usize = 1 << 0;
+    const NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS: usize = 1 << 1;
+
+    let ns_window = window.ns_window() as *mut AnyObject;
+    if ns_window.is_null() {
+        return;
+    }
+    let ns_window = unsafe { &*ns_window };
+    let behavior: usize = unsafe { msg_send![ns_window, collectionBehavior] };
+    let updated = (behavior & !NS_WINDOW_COLLECTION_BEHAVIOR_CAN_JOIN_ALL_SPACES)
+        | NS_WINDOW_COLLECTION_BEHAVIOR_MOVE_TO_ACTIVE_SPACE;
+    let () = unsafe { msg_send![ns_window, setCollectionBehavior: updated] };
+    let nil: *const AnyObject = std::ptr::null();
+    let () = unsafe { msg_send![ns_window, makeKeyAndOrderFront: nil] };
+    let () = unsafe { msg_send![ns_window, orderFrontRegardless] };
+
+    let current_app: Option<Retained<AnyObject>> =
+        unsafe { msg_send![objc2::class!(NSRunningApplication), currentApplication] };
+    if let Some(app) = current_app {
+        let options =
+            NS_APPLICATION_ACTIVATE_ALL_WINDOWS | NS_APPLICATION_ACTIVATE_IGNORING_OTHER_APPS;
+        let _: bool = unsafe { msg_send![&*app, activateWithOptions: options] };
+    }
+}
+
 /// Keep the child sign-in window out of the macOS Dock while still allowing it to
 /// activate and accept keyboard input in front of the main Dawn FM window.
 #[cfg(target_os = "macos")]
-fn configure_macos_accessory(event_loop: &mut tao::event_loop::EventLoop<()>) {
+fn configure_macos_accessory<T>(event_loop: &mut tao::event_loop::EventLoop<T>) {
     use objc2::msg_send;
     use objc2::rc::Retained;
     use objc2::runtime::AnyObject;
