@@ -3341,7 +3341,9 @@ fn settings_audio(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Hi-Res audio", Some("Auto and High can play hi-res copies from your addon servers when available."), |_| {});
+        let hires_tex = widgets::quality_icon_texture(ui, false);
+        let hires_logo = egui::Image::new(&hires_tex).tint(theme::text());
+        setting_row_with_logo(ui, "Hi-Res audio", Some("Auto and High can play hi-res copies from your addon servers when available."), Some(hires_logo), |_| {});
         divider(ui);
         ui.add_space(12.0);
         hires_sources_editor(app, ui);
