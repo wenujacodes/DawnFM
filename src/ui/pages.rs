@@ -4424,10 +4424,9 @@ fn shortcut_binding_pill(
     } else {
         theme::text_dim()
     };
-    let dot_space = if capturing { 14.0 } else { 0.0 };
-    let text_max_w = (max_w - 22.0 - dot_space).max(20.0);
+    let text_max_w = (max_w - 22.0).max(20.0);
     let text = widgets::galley(ui, label, font, fg, text_max_w);
-    let w = (text.size().x + 22.0 + dot_space).max(46.0).min(max_w.max(46.0));
+    let w = (text.size().x + 22.0).max(46.0).min(max_w.max(46.0));
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let resp = named(resp, &format!("Edit {} shortcut", id.label()))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -4435,7 +4434,6 @@ fn shortcut_binding_pill(
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || capturing, 0.12);
     let accent = app_accent(ui);
     if capturing {
-        let rec_dot = theme::mix_ink(theme::RED, Color32::from_rgb(0xDC, 0x26, 0x26));
         ui.painter().rect_stroke(
             rect.expand(1.5),
             9.5,
@@ -4449,10 +4447,7 @@ fn shortcut_binding_pill(
             egui::Stroke::new(1.5, accent),
             egui::StrokeKind::Inside,
         );
-        let dot_c = pos2(rect.left() + 12.0, rect.center().y);
-        ui.painter().circle_filled(dot_c, 6.0, rec_dot.gamma_multiply(0.25));
-        ui.painter().circle_filled(dot_c, 3.5, rec_dot);
-        ui.painter().galley(pos2(rect.left() + 22.0, rect.center().y - text.size().y * 0.5), text, fg);
+        ui.painter().galley(rect.center() - text.size() * 0.5, text, fg);
     } else {
         if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
             crate::glass::paint(ui, resp.id.with("glass"), rect, crate::glass::control(8.0, theme::light(), h, 1.0));
