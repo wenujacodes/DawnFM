@@ -250,15 +250,26 @@ impl Session {
         self.login == other.login
     }
 
-    async fn post(&self, http: &reqwest::Client, origin: &str, endpoint: &str, client: (&str, &str, &str), body: Value) -> anyhow::Result<Value> {
+    async fn post(
+        &self,
+        http: &reqwest::Client,
+        origin: &str,
+        endpoint: &str,
+        client: (&str, &str, &str),
+        visitor_data: Option<&str>,
+        body: Value,
+    ) -> anyhow::Result<Value> {
         let (number, version, ua) = client;
-        let req = http
+        let mut req = http
             .post(format!("{origin}/youtubei/v1/{endpoint}?prettyPrint=false"))
             .header("User-Agent", ua)
             .header("X-YouTube-Client-Name", number)
             .header("X-YouTube-Client-Version", version)
             .header("Origin", origin)
             .header("X-Origin", origin);
+        if let Some(vd) = visitor_data.filter(|s| !s.is_empty()) {
+            req = req.header("X-Goog-Visitor-Id", vd);
+        }
         let resp = self
             .sign(req, origin)?
             // The Premium check's browse page is about 1 MB, slow through Tor.
@@ -275,22 +286,37 @@ impl Session {
     pub async fn is_premium(&self, http: &reqwest::Client) -> anyhow::Result<bool> {
         const WEB: &str = "2.20260708.00.00";
         let body = json!({"context": {"client": {"clientName": "WEB", "clientVersion": WEB, "hl": "en", "gl": "US"}}, "browseId": "FEwhat_to_watch"});
-        let resp = self.post(http, "https://www.youtube.com", "browse", ("1", WEB, UA), body).await?;
+        let resp = self.post(http, "https://www.youtube.com", "browse", ("1", WEB, UA), None, body).await?;
         let logo = &resp["topbar"]["desktopTopbarRenderer"]["logo"]["topbarLogoRenderer"];
         Ok(logo["iconImage"]["iconType"] == "YOUTUBE_PREMIUM_LOGO"
             || logo["tooltipText"].to_string().to_lowercase().contains("premium"))
     }
 
     pub async fn audio_stream(&self, http: &reqwest::Client, solver: &Solver, video_id: &str, itags: &[u64]) -> anyhow::Result<Stream> {
+        self.audio_stream_with_visitor(http, solver, video_id, itags, None).await
+    }
+
+    pub async fn audio_stream_with_visitor(
+        &self,
+        http: &reqwest::Client,
+        solver: &Solver,
+        video_id: &str,
+        itags: &[u64],
+        visitor_data: Option<&str>,
+    ) -> anyhow::Result<Stream> {
         let player = solver.player(http).await?;
+        let mut client_ctx = json!({"clientName": "WEB_REMIX", "clientVersion": VERSION, "hl": "en", "gl": "US"});
+        if let Some(vd) = visitor_data.filter(|s| !s.is_empty()) {
+            client_ctx["visitorData"] = json!(vd);
+        }
         let body = json!({
-            "context": {"client": {"clientName": "WEB_REMIX", "clientVersion": VERSION, "hl": "en", "gl": "US"}},
+            "context": {"client": client_ctx},
             "videoId": video_id,
             "playbackContext": {"contentPlaybackContext": {"html5Preference": "HTML5_PREF_WANTS", "signatureTimestamp": player.sts}},
             "contentCheckOk": true,
             "racyCheckOk": true,
         });
-        let resp = self.post(http, "https://music.youtube.com", "player", ("67", VERSION, UA), body).await?;
+        let resp = self.post(http, "https://music.youtube.com", "player", ("67", VERSION, UA), visitor_data, body).await?;
         let status = &resp["playabilityStatus"];
         if status["status"] != "OK" {
             anyhow::bail!("{}: {}", status["status"].as_str().unwrap_or("UNPLAYABLE"), status["reason"].as_str().unwrap_or("no reason given"));

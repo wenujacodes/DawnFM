@@ -9,17 +9,48 @@ use crate::backend;
 use super::{Action, App, NpTab, Page, dev_var, notes, updatable};
 
 impl App {
-    pub(super) fn set_discord_enabled(&mut self, enabled: bool) {
+    fn spawn_discord(&self) -> Option<crate::discord::Discord> {
+        let backend = self.backend.clone();
+        crate::discord::Discord::spawn_with_wake(std::sync::Arc::new(move || backend.wake()))
+    }
+
+    pub(in crate::ui) fn set_discord_enabled(&mut self, enabled: bool) {
         self.discord_enabled = enabled;
         if enabled {
             if self.discord.is_none() {
-                self.discord = crate::discord::Discord::spawn();
+                self.discord = self.spawn_discord();
+            } else if self.discord_status() != crate::discord::Status::Connected
+                && let Some(d) = &self.discord
+            {
+                d.reconnect();
             }
+            self.sync_discord();
         } else {
             if let Some(discord) = self.discord.take() {
                 discord.set(None);
             }
             self.discord_sent = None;
+        }
+    }
+
+    pub(in crate::ui) fn discord_status(&self) -> crate::discord::Status {
+        self.discord
+            .as_ref()
+            .map(|d| d.status())
+            .unwrap_or(crate::discord::Status::Disconnected)
+    }
+
+    pub(in crate::ui) fn reconnect_discord(&mut self) {
+        if !self.discord_enabled {
+            return;
+        }
+        if let Some(d) = &self.discord {
+            d.reconnect();
+            self.discord_sent = None;
+            self.sync_discord();
+        } else {
+            self.discord = self.spawn_discord();
+            self.sync_discord();
         }
     }
 
@@ -55,7 +86,7 @@ impl App {
 
     /// Tell Last.fm what's playing, and scrobble it once it has played half its length
     /// or 4 minutes (songs under 30 s don't count). Runs every frame, like Discord's.
-    pub(super) fn sync_lastfm(&mut self) {
+    pub(super) fn sync_lastfm(&mut self, ctx: &egui::Context) {
         let result = self.lastfm_result.lock_unpoisoned().take();
         if let Some(r) = result {
             match r {
@@ -66,7 +97,13 @@ impl App {
                 }
                 Err(e) => self.toast(format!("Last.fm sign-in failed: {e}")),
             }
+            #[cfg(target_os = "macos")]
+            if self.settings_window_open {
+                ctx.request_repaint_of(super::pages::settings_workspace::viewport_id());
+            }
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = ctx;
         if self.lastfm_user.is_none() {
             return;
         }
@@ -140,7 +177,7 @@ impl App {
         }
     }
 
-    pub(super) fn lastfm_sign_in(&mut self) {
+    pub(in crate::ui) fn lastfm_sign_in(&mut self) {
         if self.lastfm_busy.swap(true, Ordering::Relaxed) {
             return;
         }
@@ -153,7 +190,7 @@ impl App {
         });
     }
 
-    pub(super) fn lastfm_sign_out(&mut self) {
+    pub(in crate::ui) fn lastfm_sign_out(&mut self) {
         crate::lastfm::sign_out();
         self.lastfm_user = None;
         self.scrobble = None;

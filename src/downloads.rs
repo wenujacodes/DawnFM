@@ -8,7 +8,7 @@
 use crate::sync::{MutexExt, RwLockExt};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
 
 use serde::{Deserialize, Serialize};
@@ -45,20 +45,105 @@ struct Active {
     stream: Option<Arc<Shared>>,
     cancelled: Arc<AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
+    batch_id: Option<u64>,
+}
+
+impl Active {
+    fn progress(&self) -> DownloadProgress {
+        let (bytes, total_bytes) = self.stream.as_ref().map_or((0, None), |s| s.download_bytes());
+        let fraction = self.stream.as_ref().and_then(|s| s.download_fraction());
+        DownloadProgress {
+            track: self.track.clone(),
+            fraction,
+            bytes,
+            total_bytes,
+            batch_id: self.batch_id,
+        }
+    }
+}
+
+struct Batch {
+    id: u64,
+    title: String,
+    total: usize,
+    done: usize,
 }
 
 static ACTIVE: Mutex<Vec<Active>> = Mutex::new(Vec::new());
+static BATCHES: Mutex<Vec<Batch>> = Mutex::new(Vec::new());
+static NEXT_BATCH_ID: AtomicU64 = AtomicU64::new(1);
 
+#[derive(Clone)]
 pub struct DownloadProgress {
     pub track: Track,
     pub fraction: Option<f32>,
+    pub bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub batch_id: Option<u64>,
+}
+
+#[derive(Clone)]
+pub struct DownloadBatchProgress {
+    pub id: u64,
+    pub title: String,
+    pub total: usize,
+    pub done: usize,
+    pub items: Vec<DownloadProgress>,
+}
+
+/// Start tracking a grouped batch download; returns `0` without creating a batch if `total == 0`.
+pub fn start_batch(title: &str, total: usize) -> u64 {
+    if total == 0 {
+        return 0;
+    }
+    let id = NEXT_BATCH_ID.fetch_add(1, Ordering::Relaxed);
+    BATCHES.lock_unpoisoned().push(Batch {
+        id,
+        title: title.to_owned(),
+        total,
+        done: 0,
+    });
+    id
+}
+
+/// Record one finished track in `batch_id`, removing the batch once all tracks are done
+/// and none remain active.
+pub fn mark_batch_done(batch_id: u64) {
+    if batch_id == 0 {
+        return;
+    }
+    let active = ACTIVE.lock_unpoisoned();
+    let has_active = active.iter().any(|entry| entry.batch_id == Some(batch_id));
+    let mut batches = BATCHES.lock_unpoisoned();
+    if let Some(pos) = batches.iter().position(|b| b.id == batch_id) {
+        batches[pos].done += 1;
+        if batches[pos].done >= batches[pos].total && !has_active {
+            batches.remove(pos);
+        }
+    }
 }
 
 pub fn active() -> Vec<DownloadProgress> {
-    ACTIVE.lock_unpoisoned().iter().map(|entry| DownloadProgress {
-        track: entry.track.clone(),
-        fraction: entry.stream.as_ref().and_then(|stream| stream.download_fraction()),
-    }).collect()
+    ACTIVE.lock_unpoisoned().iter().map(Active::progress).collect()
+}
+
+pub fn active_singles() -> Vec<DownloadProgress> {
+    ACTIVE.lock_unpoisoned().iter().filter(|entry| entry.batch_id.is_none()).map(Active::progress).collect()
+}
+
+pub fn active_batches() -> Vec<DownloadBatchProgress> {
+    let active = ACTIVE.lock_unpoisoned();
+    let batches = BATCHES.lock_unpoisoned();
+    batches
+        .iter()
+        .map(|batch| DownloadBatchProgress {
+            id: batch.id,
+            title: batch.title.clone(),
+            total: batch.total,
+            done: batch.done,
+            items: active.iter().filter(|entry| entry.batch_id == Some(batch.id)).map(Active::progress).collect(),
+        })
+        .collect()
 }
 
 /// Cancel an active download by video id, waking its background task immediately.
@@ -73,17 +158,60 @@ pub fn cancel(video_id: &str) -> bool {
         stream.cancel();
     }
     entry.notify.notify_waiters();
+    if let Some(batch_id) = entry.batch_id {
+        let has_active = active.iter().any(|e| e.batch_id == Some(batch_id));
+        let mut batches = BATCHES.lock_unpoisoned();
+        if let Some(bpos) = batches.iter().position(|b| b.id == batch_id) {
+            batches[bpos].total = batches[bpos].total.saturating_sub(1);
+            if batches[bpos].total <= batches[bpos].done && !has_active {
+                batches.remove(bpos);
+            }
+        }
+    }
     true
+}
+
+/// Cancel every active item in `batch_id` and remove the batch immediately.
+pub fn cancel_batch(batch_id: u64) -> bool {
+    if batch_id == 0 {
+        return false;
+    }
+    let mut active = ACTIVE.lock_unpoisoned();
+    let mut removed_any = false;
+    let mut i = 0;
+    while i < active.len() {
+        if active[i].batch_id == Some(batch_id) {
+            let entry = active.remove(i);
+            entry.cancelled.store(true, Ordering::Release);
+            if let Some(stream) = &entry.stream {
+                stream.cancel();
+            }
+            entry.notify.notify_waiters();
+            removed_any = true;
+        } else {
+            i += 1;
+        }
+    }
+    let mut batches = BATCHES.lock_unpoisoned();
+    let before = batches.len();
+    batches.retain(|b| b.id != batch_id);
+    removed_any || batches.len() != before
 }
 
 /// Removes the active entry on success, error or task cancellation.
 pub struct DownloadJob {
     cancelled: Arc<AtomicBool>,
     notify: Arc<tokio::sync::Notify>,
+    batch_id: Option<u64>,
 }
 
 impl DownloadJob {
     pub fn start(track: &Track) -> Option<Self> {
+        Self::start_in_batch(track, None)
+    }
+
+    pub fn start_in_batch(track: &Track, batch_id: Option<u64>) -> Option<Self> {
+        let batch_id = batch_id.filter(|&id| id != 0);
         let mut active = ACTIVE.lock_unpoisoned();
         if active.iter().any(|entry| entry.track.id == track.id) {
             return None;
@@ -95,8 +223,9 @@ impl DownloadJob {
             stream: None,
             cancelled: cancelled.clone(),
             notify: notify.clone(),
+            batch_id,
         });
-        Some(Self { cancelled, notify })
+        Some(Self { cancelled, notify, batch_id })
     }
 
     pub fn set_stream(&self, stream: Arc<Shared>) {
@@ -125,7 +254,19 @@ impl DownloadJob {
 
 impl Drop for DownloadJob {
     fn drop(&mut self) {
-        ACTIVE.lock_unpoisoned().retain(|entry| !Arc::ptr_eq(&entry.cancelled, &self.cancelled));
+        let mut active = ACTIVE.lock_unpoisoned();
+        active.retain(|entry| !Arc::ptr_eq(&entry.cancelled, &self.cancelled));
+        if let Some(batch_id) = self.batch_id {
+            let has_active = active.iter().any(|entry| entry.batch_id == Some(batch_id));
+            if !has_active {
+                let mut batches = BATCHES.lock_unpoisoned();
+                if let Some(pos) = batches.iter().position(|b| b.id == batch_id)
+                    && batches[pos].done >= batches[pos].total
+                {
+                    batches.remove(pos);
+                }
+            }
+        }
     }
 }
 
@@ -332,10 +473,9 @@ mod tests {
         assert_eq!(file_stem(&track("...", Vec::new())), "abc");
     }
 
-    #[test]
-    fn cancelling_removes_active_entry_without_clobbering_restart() {
-        let t = Track {
-            id: "cancel-test-track".into(),
+    fn test_track(id: &str) -> Track {
+        Track {
+            id: id.into(),
             title: "Song".into(),
             artists: Vec::new(),
             album: None,
@@ -345,9 +485,15 @@ mod tests {
             plays: None,
             music_video: false,
             explicit: false,
-        };
+        }
+    }
+
+    #[test]
+    fn cancelling_removes_active_entry_without_clobbering_restart() {
+        let t = test_track("cancel-test-track");
         let first = DownloadJob::start(&t).expect("starts");
         assert!(active().iter().any(|d| d.track.id == t.id));
+        assert!(active_singles().iter().any(|d| d.track.id == t.id));
         assert!(cancel(&t.id));
         assert!(first.is_cancelled());
         assert!(!active().iter().any(|d| d.track.id == t.id));
@@ -359,5 +505,71 @@ mod tests {
         assert!(!second.is_cancelled());
         drop(second);
         assert!(!active().iter().any(|d| d.track.id == t.id));
+    }
+
+    #[test]
+    fn batch_downloads_track_progress_and_completion() {
+        assert_eq!(start_batch("Empty", 0), 0);
+
+        let batch = start_batch("Album", 2);
+        assert_ne!(batch, 0);
+        let t1 = test_track("batch-done-1");
+        let t2 = test_track("batch-done-2");
+        let j1 = DownloadJob::start_in_batch(&t1, Some(batch)).expect("j1");
+        let j2 = DownloadJob::start_in_batch(&t2, Some(batch)).expect("j2");
+
+        assert!(!active_singles().iter().any(|d| d.track.id == t1.id));
+        let bp = active_batches().into_iter().find(|b| b.id == batch).expect("batch active");
+        assert_eq!(bp.title, "Album");
+        assert_eq!(bp.total, 2);
+        assert_eq!(bp.done, 0);
+        assert_eq!(bp.items.len(), 2);
+
+        // Mark done before dropping (matches Req::Download flow) and after dropping.
+        mark_batch_done(batch);
+        drop(j1);
+        let bp = active_batches().into_iter().find(|b| b.id == batch).expect("batch still active");
+        assert_eq!(bp.done, 1);
+        assert_eq!(bp.items.len(), 1);
+
+        mark_batch_done(batch);
+        // j2 still active until dropped, so batch stays visible until j2 drops.
+        assert!(active_batches().iter().any(|b| b.id == batch));
+        drop(j2);
+        assert!(!active_batches().iter().any(|b| b.id == batch));
+    }
+
+    #[test]
+    fn cancel_updates_batch_counts_and_cancel_batch_clears_all() {
+        let b1 = start_batch("Playlist A", 2);
+        let a1 = test_track("batch-cancel-a1");
+        let a2 = test_track("batch-cancel-a2");
+        let ja1 = DownloadJob::start_in_batch(&a1, Some(b1)).expect("ja1");
+        let ja2 = DownloadJob::start_in_batch(&a2, Some(b1)).expect("ja2");
+
+        assert!(cancel(&a1.id));
+        assert!(ja1.is_cancelled());
+        let bp = active_batches().into_iter().find(|b| b.id == b1).expect("batch remains for a2");
+        assert_eq!(bp.total, 1);
+        assert_eq!(bp.done, 0);
+        assert_eq!(bp.items.len(), 1);
+
+        assert!(cancel(&a2.id));
+        assert!(ja2.is_cancelled());
+        assert!(!active_batches().iter().any(|b| b.id == b1));
+        drop(ja1);
+        drop(ja2);
+
+        let b2 = start_batch("Playlist B", 2);
+        let b_t1 = test_track("batch-cancel-b1");
+        let b_t2 = test_track("batch-cancel-b2");
+        let jb1 = DownloadJob::start_in_batch(&b_t1, Some(b2)).expect("jb1");
+        let jb2 = DownloadJob::start_in_batch(&b_t2, Some(b2)).expect("jb2");
+        assert!(cancel_batch(b2));
+        assert!(!cancel_batch(b2));
+        assert!(jb1.is_cancelled());
+        assert!(jb2.is_cancelled());
+        assert!(!active().iter().any(|d| d.track.id == b_t1.id || d.track.id == b_t2.id));
+        assert!(!active_batches().iter().any(|b| b.id == b2));
     }
 }

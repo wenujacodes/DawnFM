@@ -12,7 +12,7 @@ use reqwest::Method;
 use serde_json::Value;
 use tokio::sync::RwLock;
 
-use crate::backend::{ArtistPage, ArtistSub, Collection, Explore, Library, SearchResults, SpotifyAbout};
+use crate::backend::{ArtistPage, ArtistSub, Collection, Explore, Library, SearchResults, SpotifyAbout, TrackDates};
 use crate::lyrics::{Line, Part};
 use crate::model::{Card, Link, Shelf, ShelfKind, Target, Thumb, Track};
 use crate::proxy;
@@ -1120,11 +1120,13 @@ impl SpotifyClient {
             Some(4) => "EP",
             _ => "Album",
         };
-        let year = alb
-            .message(6)
+        let date_msg = alb.message(6);
+        let year = date_msg
+            .as_ref()
             .and_then(|d| d.number(1))
             .map(unzigzag)
             .filter(|&y| y > 0);
+        let release_date = date_msg.as_ref().and_then(format_proto_date);
         let subtitle = match year {
             Some(y) => format!("{kind} • {y}"),
             None => kind.to_string(),
@@ -1151,6 +1153,18 @@ impl SpotifyClient {
                 tr.thumbs = thumbs.clone();
             }
         }
+        let mut track_dates = HashMap::new();
+        if let Some(ref rd) = release_date {
+            for tr in &tracks {
+                track_dates.insert(
+                    tr.id.clone(),
+                    TrackDates {
+                        release_date: Some(rd.clone()),
+                        added_at: None,
+                    },
+                );
+            }
+        }
         let count = Some(tracks.len() as u64);
 
         Ok(Collection {
@@ -1166,6 +1180,7 @@ impl SpotifyClient {
             set_ids: Vec::new(),
             count,
             owned: false,
+            track_dates,
         })
     }
 
@@ -1176,11 +1191,13 @@ impl SpotifyClient {
         limit: usize,
     ) -> Result<(Collection, bool)> {
         if id == SPOTIFY_LIKED_ID {
-            let items = self.collection_page_all("collection").await?;
-            let uris: Vec<String> = items
+            let items: Vec<(String, Option<String>)> = self
+                .collection_page_all_with_dates("collection")
+                .await?
                 .into_iter()
-                .filter(|u| u.starts_with("spotify:track:"))
+                .filter(|(u, _)| u.starts_with("spotify:track:"))
                 .collect();
+            let uris: Vec<String> = items.iter().map(|(u, _)| u.clone()).collect();
             {
                 let mut set = self.liked_tracks.write().await;
                 set.clear();
@@ -1188,10 +1205,27 @@ impl SpotifyClient {
                 *self.liked_order.write().await = uris.clone();
                 *self.collection_loaded.write().await = true;
             }
-            let total = uris.len();
+            let total = items.len();
             let end = (offset + limit).min(total);
-            let slice = if offset < total { &uris[offset..end] } else { &[] };
-            let tracks = self.hydrate_tracks(slice).await?;
+            let slice_items = if offset < total { &items[offset..end] } else { &[] };
+            let slice_uris: Vec<String> = slice_items.iter().map(|(u, _)| u.clone()).collect();
+            let hydrated = self.hydrate_tracks_with_plays_and_dates(&slice_uris).await?;
+            let mut added_by_uri: HashMap<&str, Option<String>> = HashMap::new();
+            for (idx, (u, added)) in slice_items.iter().enumerate() {
+                let fallback_idx = total.saturating_sub(offset + idx);
+                let added_at = added.clone().or_else(|| Some(format!("{fallback_idx:08}")));
+                added_by_uri.entry(u.as_str()).or_insert(added_at);
+            }
+            let mut tracks = Vec::with_capacity(hydrated.len());
+            let mut track_dates = HashMap::with_capacity(hydrated.len());
+            for (req_uri, tr, release_date) in hydrated {
+                let added_at = added_by_uri.get(req_uri.as_str()).cloned().flatten();
+                track_dates.entry(tr.id.clone()).or_insert(TrackDates {
+                    release_date,
+                    added_at,
+                });
+                tracks.push(tr);
+            }
             let set_ids = vec![None; tracks.len()];
             let more = end < total;
             return Ok((
@@ -1212,6 +1246,7 @@ impl SpotifyClient {
                     set_ids,
                     count: Some(total as u64),
                     owned: false,
+                    track_dates,
                 },
                 more,
             ));
@@ -1249,6 +1284,7 @@ impl SpotifyClient {
         let owner_text = slc.text(16).unwrap_or_default();
 
         let mut item_uris = Vec::new();
+        let mut item_added_at = Vec::new();
         let mut raw_count = 0usize;
         let mut truncated = false;
         let mut pos = 0usize;
@@ -1256,22 +1292,43 @@ impl SpotifyClient {
             pos = contents.number(1).unwrap_or(0).max(0) as usize;
             truncated = contents.number(2) == Some(1);
             for item in contents.messages(3) {
+                let item_pos = pos + raw_count;
                 raw_count += 1;
                 if let Some(u) = item.text(1).and_then(|s| canonical_uri(&s)) {
                     if u.starts_with("spotify:track:") {
+                        let added_at = item
+                            .message(2)
+                            .and_then(|a| a.long(2))
+                            .and_then(format_unix_timestamp)
+                            .or_else(|| Some(format!("{item_pos:08}")));
                         item_uris.push(u);
+                        item_added_at.push(added_at);
                     }
                 }
             }
         }
-        let (tracks_res, owner) = tokio::join!(
-            self.hydrate_tracks(&item_uris),
+        let (hydrated_res, owner) = tokio::join!(
+            self.hydrate_tracks_with_plays_and_dates(&item_uris),
             self.resolve_owner_label(
                 (!owner_id.is_empty()).then_some(owner_id.as_str()),
                 (!owner_text.is_empty()).then_some(owner_text.as_str()),
             ),
         );
-        let tracks = tracks_res?;
+        let hydrated = hydrated_res?;
+        let mut added_by_uri: HashMap<String, Option<String>> = HashMap::with_capacity(item_uris.len());
+        for (u, added_at) in item_uris.into_iter().zip(item_added_at) {
+            added_by_uri.entry(u).or_insert(added_at);
+        }
+        let mut tracks = Vec::with_capacity(hydrated.len());
+        let mut track_dates = HashMap::with_capacity(hydrated.len());
+        for (req_uri, tr, release_date) in hydrated {
+            let added_at = added_by_uri.get(&req_uri).cloned().flatten();
+            track_dates.entry(tr.id.clone()).or_insert(TrackDates {
+                release_date,
+                added_at,
+            });
+            tracks.push(tr);
+        }
         if thumbs.is_empty() {
             thumbs = mosaic_from_tracks(&tracks);
         }
@@ -1306,6 +1363,7 @@ impl SpotifyClient {
                 set_ids,
                 count: Some(total_length as u64),
                 owned,
+                track_dates,
             },
             more,
         ))
@@ -1767,32 +1825,31 @@ impl SpotifyClient {
     }
 
     pub async fn hydrate_tracks(&self, uris: &[String]) -> Result<Vec<Track>> {
-        if uris.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut by_uri: HashMap<String, Track> = HashMap::new();
-        for chunk in uris.chunks(40) {
-            let queries: Vec<(&str, i32)> = chunk.iter().map(|u| (u.as_str(), EXT_TRACK_V4)).collect();
-            let meta = self.extended_metadata(&queries).await?;
-            if let Some(map) = meta.get(&EXT_TRACK_V4) {
-                for (uri, raw) in map {
-                    if let Ok(tr) = parse_track(uri, raw) {
-                        by_uri.insert(uri.clone(), tr);
-                    }
-                }
-            }
-        }
-        Ok(uris.iter().filter_map(|u| by_uri.remove(u)).collect())
+        self.hydrate_tracks_with_plays(uris).await
     }
 
     /// Like [`Self::hydrate_tracks`], but also fills each track's total play count from
     /// the reputation payload (kind 185, field 3). Both kinds travel in the same request,
-    /// so album and artist track lists can show play counts without extra round trips.
+    /// so track lists can show play counts without extra round trips.
     pub async fn hydrate_tracks_with_plays(&self, uris: &[String]) -> Result<Vec<Track>> {
+        Ok(self
+            .hydrate_tracks_with_plays_and_dates(uris)
+            .await?
+            .into_iter()
+            .map(|(_, t, _)| t)
+            .collect())
+    }
+
+    /// Hydrates tracks along with play counts and each track's album release date from
+    /// `EXT_TRACK_V4`, returning `(requested_uri, track, release_date)` in input order.
+    async fn hydrate_tracks_with_plays_and_dates(
+        &self,
+        uris: &[String],
+    ) -> Result<Vec<(String, Track, Option<String>)>> {
         if uris.is_empty() {
             return Ok(Vec::new());
         }
-        let mut by_uri: HashMap<String, Track> = HashMap::new();
+        let mut by_uri: HashMap<String, (Track, Option<String>)> = HashMap::new();
         let mut plays: HashMap<String, u64> = HashMap::new();
         for chunk in uris.chunks(40) {
             let mut queries: Vec<(&str, i32)> = chunk.iter().map(|u| (u.as_str(), EXT_TRACK_V4)).collect();
@@ -1800,8 +1857,8 @@ impl SpotifyClient {
             let meta = self.extended_metadata(&queries).await?;
             if let Some(map) = meta.get(&EXT_TRACK_V4) {
                 for (uri, raw) in map {
-                    if let Ok(tr) = parse_track(uri, raw) {
-                        by_uri.insert(uri.clone(), tr);
+                    if let Ok(pair) = parse_track_with_release_date(uri, raw) {
+                        by_uri.insert(uri.clone(), pair);
                     }
                 }
             }
@@ -1815,11 +1872,14 @@ impl SpotifyClient {
                 }
             }
         }
-        let mut tracks: Vec<Track> = uris.iter().filter_map(|u| by_uri.remove(u)).collect();
-        for t in &mut tracks {
-            t.plays = plays.get(&t.id).copied();
+        let mut out = Vec::with_capacity(uris.len());
+        for u in uris {
+            if let Some((mut tr, release_date)) = by_uri.remove(u) {
+                tr.plays = plays.get(u).or_else(|| plays.get(&tr.id)).copied();
+                out.push((u.clone(), tr, release_date));
+            }
         }
-        Ok(tracks)
+        Ok(out)
     }
 
     async fn hydrate_albums(&self, uris: &[String]) -> Result<Vec<Card>> {
@@ -1958,11 +2018,20 @@ impl SpotifyClient {
     }
 
     async fn collection_page_all(&self, set_name: &str) -> Result<Vec<String>> {
+        Ok(self
+            .collection_page_all_with_dates(set_name)
+            .await?
+            .into_iter()
+            .map(|(u, _)| u)
+            .collect())
+    }
+
+    async fn collection_page_all_with_dates(&self, set_name: &str) -> Result<Vec<(String, Option<String>)>> {
         let username = self
             .signed_in_username()
             .await
             .ok_or_else(|| anyhow!("Not signed in to Spotify"))?;
-        let mut records: HashMap<String, i32> = HashMap::new();
+        let mut records: HashMap<String, i64> = HashMap::new();
         let mut token = String::new();
         let mut seen = HashSet::new();
         for _ in 0..20 {
@@ -1989,7 +2058,7 @@ impl SpotifyClient {
                 Ok(b) => b,
                 Err(e) if token.is_empty() && self.auth.is_web().await => {
                     log::info!("spotify collection {set_name} spclient fallback to Web API: {e:#}");
-                    return self.web_collection(set_name).await;
+                    return self.web_collection_with_dates(set_name).await;
                 }
                 Err(e) => return Err(e),
             };
@@ -2001,7 +2070,7 @@ impl SpotifyClient {
                 if item.number(3) == Some(1) {
                     records.remove(&u);
                 } else {
-                    records.insert(u, item.number(2).unwrap_or(0));
+                    records.insert(u, item.long(2).unwrap_or(0));
                 }
             }
             let next = resp.text(2).unwrap_or_default();
@@ -2010,9 +2079,12 @@ impl SpotifyClient {
             }
             token = next;
         }
-        let mut sorted: Vec<(String, i32)> = records.into_iter().collect();
+        let mut sorted: Vec<(String, i64)> = records.into_iter().collect();
         sorted.sort_by(|a, b| b.1.cmp(&a.1));
-        Ok(sorted.into_iter().map(|(u, _)| u).collect())
+        Ok(sorted
+            .into_iter()
+            .map(|(u, ts)| (u, format_unix_timestamp(ts)))
+            .collect())
     }
 
     async fn web_request(&self, method: Method, url: &str) -> Result<reqwest::RequestBuilder> {
@@ -2114,7 +2186,7 @@ impl SpotifyClient {
         Ok(cards)
     }
 
-    async fn web_collection(&self, set_name: &str) -> Result<Vec<String>> {
+    async fn web_collection_with_dates(&self, set_name: &str) -> Result<Vec<(String, Option<String>)>> {
         let mut out = Vec::new();
         match set_name {
             "collection" => {
@@ -2124,7 +2196,12 @@ impl SpotifyClient {
                     let page = self.web_get_json(&u).await?;
                     for it in page["items"].as_array().into_iter().flatten() {
                         if let Some(id) = it["track"]["id"].as_str() {
-                            out.push(format!("spotify:track:{id}"));
+                            let added_at = it["added_at"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            out.push((format!("spotify:track:{id}"), added_at));
                         }
                     }
                     url = page["next"].as_str().map(str::to_owned);
@@ -2135,7 +2212,12 @@ impl SpotifyClient {
                     let page = self.web_get_json(&u).await?;
                     for it in page["items"].as_array().into_iter().flatten() {
                         if let Some(id) = it["album"]["id"].as_str() {
-                            out.push(format!("spotify:album:{id}"));
+                            let added_at = it["added_at"]
+                                .as_str()
+                                .map(str::trim)
+                                .filter(|s| !s.is_empty())
+                                .map(str::to_owned);
+                            out.push((format!("spotify:album:{id}"), added_at));
                         }
                     }
                     url = page["next"].as_str().map(str::to_owned);
@@ -2149,7 +2231,7 @@ impl SpotifyClient {
                     let artists = &page["artists"];
                     for it in artists["items"].as_array().into_iter().flatten() {
                         if let Some(id) = it["id"].as_str() {
-                            out.push(format!("spotify:artist:{id}"));
+                            out.push((format!("spotify:artist:{id}"), None));
                         }
                     }
                     url = artists["next"].as_str().map(str::to_owned);
@@ -2368,7 +2450,58 @@ fn looks_like_spotify_user_id(raw: &str) -> bool {
         || (clean.len() >= 20 && clean.bytes().any(|b| b.is_ascii_digit()))
 }
 
-fn parse_track(uri: &str, raw: &[u8]) -> Result<Track> {
+fn format_proto_date(d: &ProtoReader) -> Option<String> {
+    let year = d.number(1).map(unzigzag).filter(|&y| y > 0)?;
+    let month = d.number(2).map(unzigzag).unwrap_or(0);
+    let day = d.number(3).map(unzigzag).unwrap_or(0);
+    if (1..=12).contains(&month) && (1..=31).contains(&day) {
+        Some(format!("{year:04}-{month:02}-{day:02}"))
+    } else if (1..=12).contains(&month) {
+        Some(format!("{year:04}-{month:02}"))
+    } else {
+        Some(format!("{year:04}"))
+    }
+}
+
+fn format_unix_timestamp(ts: i64) -> Option<String> {
+    if ts <= 0 {
+        return None;
+    }
+    // Spotify playlist item timestamps are epoch milliseconds (~1e12),
+    // whereas collection/v2/paging added_at is epoch seconds (~1.7e9).
+    let (secs, millis) = if ts >= 100_000_000_000 {
+        (ts / 1000, Some(ts % 1000))
+    } else {
+        (ts, None)
+    };
+    let days = secs.div_euclid(86_400);
+    let secs_of_day = secs.rem_euclid(86_400);
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+
+    match millis {
+        Some(ms) => Some(format!(
+            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{ms:03}Z"
+        )),
+        None => Some(format!(
+            "{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z"
+        )),
+    }
+}
+
+fn parse_track_with_release_date(uri: &str, raw: &[u8]) -> Result<(Track, Option<String>)> {
     let msg = ProtoReader::parse(raw)?;
     let canonical = msg
         .bytes(1)
@@ -2382,6 +2515,10 @@ fn parse_track(uri: &str, raw: &[u8]) -> Result<Track> {
         let id = a.bytes(1).and_then(|g| gid_uri("album", g));
         Some(Link { name, id })
     });
+    let release_date = album_msg
+        .as_ref()
+        .and_then(|a| a.message(6))
+        .and_then(|d| format_proto_date(&d));
     let thumbs = album_msg.as_ref().map(album_thumbs).unwrap_or_default();
     let duration_ms = msg.number(7).map(unzigzag).unwrap_or(0).max(0) as u32;
     let duration = (duration_ms / 1000).max(1);
@@ -2391,18 +2528,21 @@ fn parse_track(uri: &str, raw: &[u8]) -> Result<Track> {
         .filter(|&n| n > 0)
         .map(|n| n as u16);
 
-    Ok(Track {
-        id: canonical,
-        title,
-        artists,
-        album,
-        duration: Some(duration),
-        thumbs,
-        track_nr,
-        plays: None,
-        music_video: false,
-        explicit: msg.number(9) == Some(1),
-    })
+    Ok((
+        Track {
+            id: canonical,
+            title,
+            artists,
+            album,
+            duration: Some(duration),
+            thumbs,
+            track_nr,
+            plays: None,
+            music_video: false,
+            explicit: msg.number(9) == Some(1),
+        },
+        release_date,
+    ))
 }
 
 fn parse_album_card_with_year(uri: &str, raw: &[u8]) -> Result<(Card, i32)> {
@@ -2974,5 +3114,67 @@ mod tests {
             parse_about_banner(&with_uri)[0].url,
             "https://i.scdn.co/image/ab67618600001016abc"
         );
+    }
+
+    #[test]
+    fn formats_proto_release_dates_chronologically() {
+        let full = encode(|w| {
+            w.write_int32(1, 2022 << 1); // zigzag(2022)
+            w.write_int32(2, 1 << 1);
+            w.write_int32(3, 7 << 1);
+        });
+        assert_eq!(
+            format_proto_date(&ProtoReader::parse(&full).unwrap()).as_deref(),
+            Some("2022-01-07")
+        );
+
+        let ym = encode(|w| {
+            w.write_int32(1, 2020 << 1);
+            w.write_int32(2, 11 << 1);
+        });
+        assert_eq!(
+            format_proto_date(&ProtoReader::parse(&ym).unwrap()).as_deref(),
+            Some("2020-11")
+        );
+
+        let y_only = encode(|w| {
+            w.write_int32(1, 1999 << 1);
+        });
+        assert_eq!(
+            format_proto_date(&ProtoReader::parse(&y_only).unwrap()).as_deref(),
+            Some("1999")
+        );
+    }
+
+    #[test]
+    fn formats_unix_seconds_and_millis_to_iso_utc() {
+        assert_eq!(format_unix_timestamp(0), None);
+        assert_eq!(
+            format_unix_timestamp(1_705_322_096).as_deref(),
+            Some("2024-01-15T12:34:56Z")
+        );
+        assert_eq!(
+            format_unix_timestamp(1_709_208_000_250).as_deref(),
+            Some("2024-02-29T12:00:00.250Z")
+        );
+    }
+
+    #[test]
+    fn parses_track_release_date_from_ext_track_v4() {
+        let raw = encode(|w| {
+            w.write_str(2, "Out of Time");
+            w.write_msg(3, |alb| {
+                alb.write_str(2, "Dawn FM");
+                alb.write_msg(6, |d| {
+                    d.write_int32(1, 2022 << 1);
+                    d.write_int32(2, 1 << 1);
+                    d.write_int32(3, 7 << 1);
+                });
+            });
+            w.write_int32(7, 214_000 << 1);
+        });
+        let (tr, rd) = parse_track_with_release_date("spotify:track:test", &raw).unwrap();
+        assert_eq!(tr.title, "Out of Time");
+        assert_eq!(rd.as_deref(), Some("2022-01-07"));
     }
 }

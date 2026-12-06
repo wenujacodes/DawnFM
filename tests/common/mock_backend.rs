@@ -37,6 +37,7 @@ impl MockCatalog {
             set_ids: Vec::new(),
             count: Some(track_count as u64),
             owned: false,
+            track_dates: Default::default(),
         }
     }
 
@@ -61,6 +62,7 @@ impl MockCatalog {
             set_ids,
             count: Some(track_count as u64),
             owned: true,
+            track_dates: Default::default(),
         }
     }
 

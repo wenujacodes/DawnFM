@@ -227,15 +227,20 @@ impl Shared {
         }
     }
 
-    /// Fraction received by a standalone download, including partial blocks.
-    pub fn download_fraction(&self) -> Option<f32> {
-        if self.total == 0 {
-            return None;
-        }
+    /// Bytes received so far (complete + partial blocks) and the expected total size, if known.
+    pub fn download_bytes(&self) -> (u64, Option<u64>) {
         let inner = self.inner.lock_unpoisoned();
         let complete: u64 = inner.blocks.iter().flatten().map(|block| block.len() as u64).sum();
         let partial: u64 = inner.partial.iter().map(|block| block.len() as u64).sum();
-        Some(((complete + partial) as f32 / self.total as f32).min(1.0))
+        let received = complete + partial;
+        let received = if self.total > 0 { received.min(self.total) } else { received };
+        (received, (self.total > 0).then_some(self.total))
+    }
+
+    /// Fraction received by a standalone download, including partial blocks.
+    pub fn download_fraction(&self) -> Option<f32> {
+        let (received, total) = self.download_bytes();
+        total.map(|total| (received as f32 / total as f32).min(1.0))
     }
 
     /// Wait until the download stops, however it ends.
@@ -374,7 +379,7 @@ impl UrlSlot {
         let Some(refresh) = self.refresh.as_ref().filter(|_| slot.1 < MAX_REFRESHES) else { return false };
         match refresh().await {
             Ok(url) => {
-                log::info!("stream URL refreshed after 403");
+                log::info!("stream URL refreshed (attempt {})", slot.1 + 1);
                 *slot = (url, slot.1 + 1);
                 true
             }
@@ -416,11 +421,14 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
                 let (a, b) = shared.range(idx);
                 let mut attempt = 0;
                 loop {
+                    if shared.inner.lock_unpoisoned().cancelled {
+                        return;
+                    }
                     shared.restart(idx);
                     let (url, version) = slot.url.lock().await.clone();
-                    // A refreshed URL is tied to the address that resolved it, which is the
-                    // current shared client's (a proxy may have switched exits since).
-                    let client = if version > 0 { crate::proxy::http() } else { http.clone() };
+                    // A refreshed URL or retry uses the current shared client (a proxy or
+                    // VPN exit may have switched since the stream started).
+                    let client = if version > 0 || attempt > 0 { crate::proxy::http() } else { http.clone() };
                     let sink = |chunk: &[u8]| shared.grow(idx, chunk);
                     let res = if idx >= FAIL_FROM.load(std::sync::atomic::Ordering::Relaxed) {
                         Err(anyhow::anyhow!("simulated network failure"))
@@ -435,11 +443,18 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
                             shared.complete(idx);
                             break;
                         }
-                        Err(e) if is_forbidden(&e) && slot.renew(version).await => {}
+                        Err(_e) if shared.inner.lock_unpoisoned().cancelled => return,
+                        Err(e) if is_forbidden(&e) && slot.renew(version).await => {
+                            attempt = 0;
+                        }
                         Err(e) if attempt < RETRIES && !is_forbidden(&e) => {
                             attempt += 1;
                             log::warn!("range {a}-{b}: {e:#} (retry {attempt})");
                             tokio::time::sleep(Duration::from_millis(400 * (attempt * attempt) as u64)).await;
+                        }
+                        Err(e) if !is_forbidden(&e) && slot.renew(version).await => {
+                            attempt = 0;
+                            log::warn!("range {a}-{b}: {e:#}; refreshed stream URL");
                         }
                         Err(e) => {
                             shared.fail(format!("range {a}-{b}: {e:#}"));
@@ -540,6 +555,9 @@ async fn ranges_supported(http: &reqwest::Client, url: &str, ua: &str) -> bool {
 async fn download_whole(http: &reqwest::Client, url: &str, ua: &str, shared: &Arc<Shared>) {
     let stalled = || anyhow::anyhow!("no data for {} s", STALL.as_secs());
     let result = async {
+        if shared.inner.lock_unpoisoned().cancelled {
+            return anyhow::Ok(());
+        }
         let mut resp = tokio::time::timeout(
             STALL,
             http.get(url).header("User-Agent", ua).header("Accept-Encoding", "identity").send(),
@@ -553,6 +571,9 @@ async fn download_whole(http: &reqwest::Client, url: &str, ua: &str, shared: &Ar
         let mut buf = bytes::BytesMut::with_capacity(block);
         let (mut idx, mut received) = (0usize, 0u64);
         while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.map_err(|_| stalled())?.map_err(reqwest::Error::without_url)? {
+            if shared.inner.lock_unpoisoned().cancelled {
+                return anyhow::Ok(());
+            }
             received += chunk.len() as u64;
             buf.extend_from_slice(&chunk);
             while buf.len() >= block && idx < blocks {
@@ -562,6 +583,9 @@ async fn download_whole(http: &reqwest::Client, url: &str, ua: &str, shared: &Ar
             if shared.inner.lock_unpoisoned().cancelled {
                 return anyhow::Ok(());
             }
+        }
+        if shared.inner.lock_unpoisoned().cancelled {
+            return anyhow::Ok(());
         }
         anyhow::ensure!(received == shared.total, "short read: {received} of {} bytes", shared.total);
         if idx < blocks {
@@ -861,6 +885,25 @@ mod tests {
         shared.grow(0, b"abcdefgh");
         shared.complete(0);
         assert_eq!(shared.download_fraction(), Some(1.0));
+    }
+
+    #[test]
+    fn download_bytes_tracks_complete_and_partial_bytes() {
+        let unknown = Shared::new(0, 0, None, Format::Aac, None, false);
+        assert_eq!(unknown.download_bytes(), (0, None));
+
+        let shared = Shared::new(BLOCK + 8, 0, None, Format::Aac, None, false);
+        assert_eq!(shared.download_bytes(), (0, Some(BLOCK + 8)));
+        shared.grow(0, &[1u8; 1024]);
+        assert_eq!(shared.download_bytes(), (1024, Some(BLOCK + 8)));
+        shared.restart(0);
+        assert_eq!(shared.download_bytes(), (0, Some(BLOCK + 8)));
+        shared.put(0, Bytes::from(vec![2u8; BLOCK as usize]));
+        shared.grow(1, b"abcd");
+        assert_eq!(shared.download_bytes(), (BLOCK + 4, Some(BLOCK + 8)));
+        shared.grow(1, b"efgh");
+        shared.complete(1);
+        assert_eq!(shared.download_bytes(), (BLOCK + 8, Some(BLOCK + 8)));
     }
 
     #[test]

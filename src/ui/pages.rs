@@ -762,6 +762,61 @@ pub fn metadata_badge(ui: &mut Ui, glyph: Option<char>, label: &str) {
     ui.painter().galley(pos2(x, cy - galley.size().y / 2.0), galley, theme::text_dim());
 }
 
+/// Spotify's artist world-rank pill (`#N in the world`) with a vivid blue fill and border.
+fn spotify_world_rank_badge(ui: &mut Ui, label: &str) {
+    let font = theme::semibold(11.5);
+    let fg = Color32::WHITE;
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
+    let badge_w = galley.size().x + 20.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(badge_w, 24.0), Sense::hover());
+    let fill = Color32::from_rgb(0x16, 0x73, 0xE6);
+    let border = theme::mix_color(
+        Color32::from_rgba_unmultiplied(0x63, 0xAD, 0xFF, 170),
+        Color32::from_rgba_unmultiplied(0x0E, 0x56, 0xB8, 190),
+    );
+    ui.painter().rect(rect, 12.0, fill, egui::Stroke::new(1.0, border), egui::StrokeKind::Inside);
+    ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, fg);
+}
+
+/// Spotify's verified badge pill: a 10-lobed green scalloped seal (`#1DB954`) with a crisp
+/// white checkmark before `"Verified by Spotify"`.
+fn spotify_verified_badge(ui: &mut Ui) {
+    let label = "Verified by Spotify";
+    let font = theme::semibold(11.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, theme::text_dim());
+    let icon_w = 20.0;
+    let badge_w = galley.size().x + icon_w + 18.0;
+    let (rect, _) = ui.allocate_exact_size(vec2(badge_w, 24.0), Sense::hover());
+    if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+        crate::glass::paint(ui, ui.scope_id().with(("meta-badge", label)), rect, crate::glass::control(crate::glass::Corner::Capsule, theme::light(), 0.0, 1.0));
+    } else {
+        ui.painter().rect_filled(rect, 12.0, theme::glass(0.12));
+    }
+    let center = pos2(rect.left() + 9.0 + 7.5, rect.center().y);
+    let spotify_green = Color32::from_rgb(29, 185, 84);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, spotify_green);
+    let lobes = 10;
+    let steps = lobes * 4;
+    for k in 0..steps {
+        let angle = (k as f32 / steps as f32) * std::f32::consts::TAU;
+        let lobe = (angle * lobes as f32 * 0.5).cos().abs();
+        let r = 5.5 + 2.0 * lobe;
+        mesh.colored_vertex(center + vec2(angle.cos() * r, angle.sin() * r), spotify_green);
+    }
+    for k in 0..steps {
+        let next = (k + 1) % steps;
+        mesh.add_triangle(0, 1 + k as u32, 1 + next as u32);
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+    ui.painter().add(egui::Shape::line(
+        vec![center + vec2(-2.9, 0.2), center + vec2(-0.8, 2.3), center + vec2(3.2, -2.1)],
+        egui::Stroke::new(1.75, Color32::WHITE),
+    ));
+    let text_x = rect.left() + 9.0 + icon_w;
+    ui.painter().galley(pos2(text_x, rect.center().y - galley.size().y / 2.0), galley, theme::text_dim());
+}
+
 pub fn collection_genre(c: &crate::backend::Collection) -> &'static str {
     let text = format!("{} {} {}", c.title, c.subtitle, c.description.as_deref().unwrap_or_default()).to_lowercase();
     if text.contains("electro") || text.contains("synth") || text.contains("dance") || text.contains("house") || text.contains("techno") || text.contains("chromeo") {
@@ -921,24 +976,53 @@ struct ListCtx<'a> {
 /// or picks it while selecting: Ctrl-click picks one song, Shift-click a run of them.
 #[allow(clippy::too_many_arguments)]
 fn list(ui: &mut Ui, rows: &Rows, liked: &HashSet<String>, tracks: &[Track], show_album: bool, number: impl Fn(usize, &Track) -> Option<usize>, cx: ListCtx, acts: &mut Vec<Action>) {
+    list_mapped(ui, rows, liked, tracks, None, show_album, number, cx, acts);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn list_mapped(
+    ui: &mut Ui,
+    rows: &Rows,
+    liked: &HashSet<String>,
+    tracks: &[Track],
+    orig_indices: Option<&[usize]>,
+    show_album: bool,
+    number: impl Fn(usize, &Track) -> Option<usize>,
+    cx: ListCtx,
+    acts: &mut Vec<Action>,
+) {
     let ListCtx { sel, page, own, plays } = cx;
     let selecting = sel.on(page);
     let mods = ui.input(|i| i.modifiers);
     widgets::visible_rows(ui, tracks.len(), |ui, i| {
         let t = &tracks[i];
+        let orig = orig_indices.and_then(|m| m.get(i).copied()).unwrap_or(i);
         let num = number(i, t);
         let alt = num.map_or(i % 2 == 0, |n| n % 2 == 1);
         let o = RowOpts {
             show_plays: plays,
             downloads_page: matches!(page, Page::Downloads),
-            selected: selecting.then(|| sel.rows.contains(&i)),
-            remove: own.then_some(i),
+            selected: selecting.then(|| sel.rows.contains(&orig)),
+            remove: own.then_some(orig),
             alt,
             ..rows.opts(liked, t, num, show_album)
         };
         if track_row(ui, t, &o, acts).clicked() {
             if selecting || mods.command || mods.shift {
-                sel.pick(page, i, mods.shift);
+                if mods.shift
+                    && let Some(map) = orig_indices
+                    && let Some(anchor) = sel.anchor
+                    && let Some(anchor_vis) = map.iter().position(|&idx| idx == anchor)
+                {
+                    if sel.page.as_ref() != Some(page) {
+                        *sel = Selection { page: Some(page.clone()), ..Selection::default() };
+                    }
+                    for &idx in &map[anchor_vis.min(i)..=anchor_vis.max(i)] {
+                        sel.rows.insert(idx);
+                    }
+                } else {
+                    sel.pick(page, orig, mods.shift && orig_indices.is_none());
+                }
             } else {
                 acts.push(Action::Play(tracks.to_vec(), i));
             }
@@ -1757,6 +1841,125 @@ fn top_results_grid(ui: &mut Ui, cards: &[Card], liked: &HashSet<String>, pick: 
 
 // ------------------------------------------------------------------ album / playlist
 
+fn coll_sort_label(sort: super::CollSort) -> &'static str {
+    match sort {
+        super::CollSort::Default => "Default",
+        super::CollSort::Title => "Title",
+        super::CollSort::Artist => "Artist",
+        super::CollSort::Album => "Album",
+        super::CollSort::RecentlyAdded => "Recently added",
+        super::CollSort::ReleaseDate => "Release date",
+        super::CollSort::Duration => "Duration",
+    }
+}
+
+fn collection_album_year(c: &crate::backend::Collection) -> Option<&str> {
+    c.is_album
+        .then(|| {
+            c.subtitle
+                .split(" • ")
+                .map(str::trim)
+                .find(|p| p.len() == 4 && p.chars().all(|ch| ch.is_ascii_digit()))
+        })
+        .flatten()
+}
+
+fn cmp_opt_str_with_index(
+    a_val: Option<&str>,
+    a_idx: usize,
+    b_val: Option<&str>,
+    b_idx: usize,
+    desc: bool,
+) -> std::cmp::Ordering {
+    match (a_val, b_val) {
+        (Some(a), Some(b)) => {
+            let ord = if desc { b.cmp(a) } else { a.cmp(b) };
+            ord.then_with(|| a_idx.cmp(&b_idx))
+        }
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a_idx.cmp(&b_idx),
+    }
+}
+
+fn collection_sort_indices(
+    c: &crate::backend::Collection,
+    needle: &str,
+    sort: super::CollSort,
+    desc: bool,
+) -> Vec<usize> {
+    let q = needle.trim().to_lowercase();
+    let mut indices: Vec<usize> = c
+        .tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| {
+            q.is_empty()
+                || t.title.to_lowercase().contains(&q)
+                || t.artist_line().to_lowercase().contains(&q)
+                || t.album.as_ref().is_some_and(|a| a.name.to_lowercase().contains(&q))
+        })
+        .map(|(i, _)| i)
+        .collect();
+    let effective = if c.is_album && sort == super::CollSort::RecentlyAdded {
+        super::CollSort::Default
+    } else {
+        sort
+    };
+    let album_year = collection_album_year(c);
+    match effective {
+        super::CollSort::Default => {}
+        super::CollSort::Title => {
+            indices.sort_by(|&ai, &bi| {
+                let a = c.tracks[ai].title.to_lowercase();
+                let b = c.tracks[bi].title.to_lowercase();
+                let ord = if desc { b.cmp(&a) } else { a.cmp(&b) };
+                ord.then_with(|| ai.cmp(&bi))
+            });
+        }
+        super::CollSort::Artist => {
+            indices.sort_by(|&ai, &bi| {
+                let a = c.tracks[ai].artist_line().to_lowercase();
+                let b = c.tracks[bi].artist_line().to_lowercase();
+                let ord = if desc { b.cmp(&a) } else { a.cmp(&b) };
+                ord.then_with(|| c.tracks[ai].title.to_lowercase().cmp(&c.tracks[bi].title.to_lowercase()))
+                    .then_with(|| ai.cmp(&bi))
+            });
+        }
+        super::CollSort::Album => {
+            indices.sort_by(|&ai, &bi| {
+                let a = c.tracks[ai].album.as_ref().map(|al| al.name.to_lowercase()).unwrap_or_default();
+                let b = c.tracks[bi].album.as_ref().map(|al| al.name.to_lowercase()).unwrap_or_default();
+                let ord = if desc { b.cmp(&a) } else { a.cmp(&b) };
+                ord.then_with(|| ai.cmp(&bi))
+            });
+        }
+        super::CollSort::RecentlyAdded => {
+            indices.sort_by(|&ai, &bi| {
+                let a = c.track_dates.get(&c.tracks[ai].id).and_then(|d| d.added_at.as_deref());
+                let b = c.track_dates.get(&c.tracks[bi].id).and_then(|d| d.added_at.as_deref());
+                cmp_opt_str_with_index(a, ai, b, bi, desc)
+            });
+        }
+        super::CollSort::ReleaseDate => {
+            indices.sort_by(|&ai, &bi| {
+                let a = c.track_dates.get(&c.tracks[ai].id).and_then(|d| d.release_date.as_deref()).or(album_year);
+                let b = c.track_dates.get(&c.tracks[bi].id).and_then(|d| d.release_date.as_deref()).or(album_year);
+                cmp_opt_str_with_index(a, ai, b, bi, desc)
+            });
+        }
+        super::CollSort::Duration => {
+            indices.sort_by(|&ai, &bi| {
+                let a = c.tracks[ai].duration.unwrap_or(0);
+                let b = c.tracks[bi].duration.unwrap_or(0);
+                let ord = if desc { b.cmp(&a) } else { a.cmp(&b) };
+                ord.then_with(|| ai.cmp(&bi))
+            });
+        }
+    }
+    indices
+}
+
 fn collection_toolbar_rect(left: f32, width: f32, play: Rect, controls: Rect, header_end: f32) -> Rect {
     let height = 32.0;
     let aligned = Rect::from_min_size(pos2(left, play.center().y - height * 0.5), vec2(width, height));
@@ -1826,6 +2029,19 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     // Saving only applies to someone else's playlist or an album.
     let save_id = if is_album { c.save_id.clone() } else { (!c.owned).then(|| id.to_owned()) };
     let owned = !is_album && c.owned;
+    let (initial_sort, initial_desc) = app.coll_sort.get(id).copied().unwrap_or_default();
+    let effective_initial_sort = if is_album && initial_sort == super::CollSort::RecentlyAdded {
+        super::CollSort::Default
+    } else {
+        initial_sort
+    };
+    let header_sorted: Option<Vec<Track>> = (effective_initial_sort != super::CollSort::Default).then(|| {
+        collection_sort_indices(c, "", effective_initial_sort, initial_desc)
+            .into_iter()
+            .map(|idx| tracks[idx].clone())
+            .collect()
+    });
+    let play_tracks: &[Track] = header_sorted.as_deref().unwrap_or(tracks);
     let header_row = if cfg!(windows) {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 32.0), Sense::hover());
         ui.add_space(8.0);
@@ -1908,7 +2124,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 if shuf_resp.clicked() && !tracks.is_empty() {
                     acts.push(Action::PlayCollection(target.clone(), true));
                 }
-                let play = play_pill(ui, acts, &target, tracks);
+                let play = play_pill(ui, acts, &target, play_tracks);
                 let mut controls = shuf_resp.rect.union(play.rect);
                 if !app.spotify_mode && is_album && !crate::spotify::is_spotify_id(id)
                     && let Some(playlist_id) = save_id.as_deref()
@@ -1950,7 +2166,19 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     }).inner;
 
     let coll_search = &mut app.coll_search;
+    let coll_sort = &mut app.coll_sort;
     let accent = rows.accent;
+    let sort_pill_label = if effective_initial_sort == super::CollSort::Default {
+        "Sort"
+    } else {
+        coll_sort_label(effective_initial_sort)
+    };
+    let sort_label_galley = ui.painter().layout_no_wrap(sort_pill_label.to_owned(), theme::semibold(12.5), Color32::PLACEHOLDER);
+    let sort_w = (sort_label_galley.size().x + 34.0).ceil();
+    let has_dir = effective_initial_sort != super::CollSort::Default;
+    let dir_w = if has_dir { 38.0 } else { 0.0 };
+    let controls_w = 72.0 + 10.0 + sort_w + dir_w + 8.0;
+
     let mut toolbar = |ui: &mut Ui, area_rect: Rect, search_w: f32| {
         let light = theme::light();
         ui.scope_builder(egui::UiBuilder::new().max_rect(area_rect), |ui| {
@@ -2010,10 +2238,10 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                         acts.push(Action::AddToPlaylist(tracks.to_vec()));
                     }
                     if widgets::menu_action(ui, Some(icon::LIST_PLUS), "Play next") {
-                        acts.push(Action::PlayNextMany(tracks.to_vec()));
+                        acts.push(Action::PlayNextMany(play_tracks.to_vec()));
                     }
                     if is_album && !more && widgets::menu_action(ui, Some(icon::LIST_MUSIC), "Add album to queue") {
-                        acts.push(Action::EnqueueMany(tracks.to_vec()));
+                        acts.push(Action::EnqueueMany(play_tracks.to_vec()));
                     }
                 }
                 // 6–7. Favourite & Suggest less
@@ -2071,8 +2299,98 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 }
             });
 
-            // 2. Search pill on the right with a fixed 10 pt gap after Share/More
-            let search_rect = Rect::from_min_size(pos2(pill_rect.right() + 10.0, area_rect.top()), vec2(search_w, 32.0));
+            // 2. Sort dropdown pill (+ optional ↑/↓ direction toggle)
+            let sort_rect = Rect::from_min_size(pos2(pill_rect.right() + 10.0, area_rect.top()), vec2(sort_w, 32.0));
+            let sort_resp = named(ui.interact(sort_rect, ui.scope_id().with(("coll-sort-btn", id)), Sense::click()), "Sort tracks")
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Sort songs");
+            let sort_open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&sort_resp));
+            let sort_press = crate::glass::press(ui, &sort_resp, sort_rect, 0.75);
+            let sort_h = sort_press.hover.max(f32::from(sort_open));
+            if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+                let mut style = crate::glass::control(crate::glass::Corner::Capsule, light, sort_h * 0.6, 1.0);
+                sort_press.apply(&mut style);
+                crate::glass::paint(ui, ui.scope_id().with(("col-sort-glass", id)), sort_press.rect, style);
+            } else {
+                let shadow_a = theme::mix_f32(35.0, 18.0) as u8;
+                let fill = theme::mix_color(theme::glass(0.12 + 0.06 * sort_h), Color32::from_black_alpha(15 + (12.0 * sort_h) as u8));
+                ui.painter().rect_filled(sort_press.rect.translate(vec2(0.0, 1.0)), 16.0, Color32::from_black_alpha(shadow_a));
+                ui.painter().rect_filled(sort_press.rect, 16.0, fill);
+            }
+            let sort_fg = if effective_initial_sort != super::CollSort::Default || sort_open {
+                theme::text()
+            } else {
+                theme::lerp_color(theme::text_dim(), theme::text(), sort_h)
+            };
+            let sort_g = ui.painter().layout_no_wrap(sort_pill_label.to_owned(), theme::semibold(12.5), sort_fg);
+            ui.painter().galley(pos2(sort_press.rect.left() + 12.0, sort_press.rect.center().y - sort_g.size().y * 0.5), sort_g, sort_fg);
+            let sort_chev = if sort_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
+            widgets::icon_at(ui, pos2(sort_press.rect.right() - 12.0, sort_press.rect.center().y), sort_chev, 12.5, sort_fg);
+
+            let mut sort_options = vec![
+                (super::CollSort::Default, "Default"),
+                (super::CollSort::Title, "Title"),
+                (super::CollSort::Artist, "Artist"),
+                (super::CollSort::Album, "Album"),
+            ];
+            if !is_album {
+                sort_options.push((super::CollSort::RecentlyAdded, "Recently added"));
+            }
+            sort_options.push((super::CollSort::ReleaseDate, "Release date"));
+            sort_options.push((super::CollSort::Duration, "Duration"));
+
+            widgets::popup_menu(&sort_resp, None, |ui| {
+                ui.set_width(164.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                ui.add_space(2.0);
+                for (opt, opt_label) in sort_options {
+                    if option_row(ui, opt_label, opt == effective_initial_sort).clicked() {
+                        if opt == super::CollSort::Default {
+                            coll_sort.remove(id);
+                        } else if opt != effective_initial_sort {
+                            let default_desc = matches!(opt, super::CollSort::RecentlyAdded | super::CollSort::ReleaseDate);
+                            coll_sort.insert(id.to_owned(), (opt, default_desc));
+                        } else {
+                            coll_sort.insert(id.to_owned(), (opt, !initial_desc));
+                        }
+                        ui.close();
+                    }
+                }
+                ui.add_space(2.0);
+            });
+
+            if has_dir {
+                let dir_rect = Rect::from_min_size(pos2(sort_rect.right() + 6.0, area_rect.top()), vec2(32.0, 32.0));
+                let tip = if initial_desc { "Descending (click for ascending)" } else { "Ascending (click for descending)" };
+                let dir_resp = named(ui.interact(dir_rect, ui.scope_id().with(("coll-sort-dir", id)), Sense::click()), "Toggle sort order")
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(tip);
+                let dir_press = crate::glass::press(ui, &dir_resp, dir_rect, 0.75);
+                if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+                    let mut style = crate::glass::control(crate::glass::Corner::Capsule, light, dir_press.hover * 0.6, 1.0);
+                    dir_press.apply(&mut style);
+                    crate::glass::paint(ui, ui.scope_id().with(("col-dir-glass", id)), dir_press.rect, style);
+                } else {
+                    let shadow_a = theme::mix_f32(35.0, 18.0) as u8;
+                    let fill = theme::mix_color(theme::glass(0.12 + 0.06 * dir_press.hover), Color32::from_black_alpha(15 + (12.0 * dir_press.hover) as u8));
+                    ui.painter().rect_filled(dir_press.rect.translate(vec2(0.0, 1.0)), 16.0, Color32::from_black_alpha(shadow_a));
+                    ui.painter().rect_filled(dir_press.rect, 16.0, fill);
+                }
+                let arrow = if initial_desc { "↓" } else { "↑" };
+                ui.painter().text(
+                    dir_press.rect.center(),
+                    Align2::CENTER_CENTER,
+                    arrow,
+                    theme::semibold(14.0),
+                    theme::text(),
+                );
+                if dir_resp.clicked() {
+                    coll_sort.insert(id.to_owned(), (effective_initial_sort, !initial_desc));
+                }
+            }
+
+            // 3. Search pill on the right after sort controls
+            let search_rect = Rect::from_min_size(pos2(sort_rect.right() + dir_w + 8.0, area_rect.top()), vec2(search_w, 32.0));
             let search_hit = ui.interact(search_rect, ui.scope_id().with(("coll-search-hit", id)), Sense::click())
                 .on_hover_cursor(egui::CursorIcon::Text);
             let search_bg_slot = ui.painter().add(egui::Shape::Noop);
@@ -2133,15 +2451,15 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         });
     };
     let (bar_left, search_w) = if let Some(row) = header_row {
-        let search_w = (row.width() - 82.0).clamp(120.0, 190.0);
-        (row.right() - (82.0 + search_w), search_w)
+        let search_w = (row.width() - controls_w).clamp(110.0, 190.0);
+        (row.right() - (controls_w + search_w), search_w)
     } else {
         let screen = ui.ctx().content_rect();
         let drawer_left = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("drawer-left"))).unwrap_or(screen.right());
         let page_right = ui.clip_rect().right().min(screen.right()).min(drawer_left);
         let avail_w = (page_right - (screen.left() + super::shell::SIDEBAR_W)).max(240.0);
-        let search_w = 190.0f32.min((avail_w - 116.0).max(120.0));
-        let bar_w = 72.0 + 10.0 + search_w;
+        let search_w = 190.0f32.min((avail_w - controls_w - 34.0).max(110.0));
+        let bar_w = controls_w + search_w;
         let right_pad = super::titlebar::right_gap(
             ui.ctx(),
             Rect::from_min_size(pos2(page_right - bar_w - 16.0, screen.top()), vec2(bar_w + 16.0, 32.0)),
@@ -2150,7 +2468,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         (page_right - right_pad - bar_w, search_w)
     };
     let header_end = ui.cursor().top();
-    let rect = collection_toolbar_rect(bar_left, 82.0 + search_w, play_rect, playback_controls, header_end);
+    let rect = collection_toolbar_rect(bar_left, controls_w + search_w, play_rect, playback_controls, header_end);
     ui.add_space((rect.bottom() - header_end).max(0.0));
     let mut child = ui.new_child(egui::UiBuilder::new().id_salt(("coll-top-bar", id)).max_rect(rect));
     toolbar(&mut child, rect, search_w);
@@ -2162,24 +2480,23 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         app.selection.clear();
     }
     ui.add_space(26.0);
-    let needle = app.coll_search.as_ref().filter(|(fid, _)| fid == id).map(|(_, q)| q.trim().to_lowercase()).unwrap_or_default();
-    let filtered: Vec<Track> = if needle.is_empty() {
-        Vec::new()
+    let needle = app.coll_search.as_ref().filter(|(fid, _)| fid == id).map(|(_, q)| q.trim().to_owned()).unwrap_or_default();
+    let (sort, desc) = app.coll_sort.get(id).copied().unwrap_or_default();
+    let effective_sort = if is_album && sort == super::CollSort::RecentlyAdded {
+        super::CollSort::Default
     } else {
-        c.tracks
-            .iter()
-            .filter(|t| {
-                t.title.to_lowercase().contains(&needle)
-                    || t.artist_line().to_lowercase().contains(&needle)
-                    || t.album.as_ref().is_some_and(|a| a.name.to_lowercase().contains(&needle))
-            })
-            .cloned()
-            .collect()
+        sort
     };
-    let shown: &[Track] = if needle.is_empty() { tracks } else { &filtered };
-    let number = |i: usize, t: &Track| Some(if is_album { t.track_nr.map_or(i + 1, |n| n as usize) } else { i + 1 });
     let own = c.owned && !is_album;
-    list(ui, &rows, &app.liked, shown, !is_album, number, ListCtx { sel: &mut app.selection, page: &app.page, own, plays: top_songs }, acts);
+    if needle.is_empty() && effective_sort == super::CollSort::Default {
+        let number = |i: usize, t: &Track| Some(if is_album { t.track_nr.map_or(i + 1, |n| n as usize) } else { i + 1 });
+        list(ui, &rows, &app.liked, tracks, !is_album, number, ListCtx { sel: &mut app.selection, page: &app.page, own, plays: top_songs }, acts);
+    } else {
+        let indices = collection_sort_indices(c, &needle, effective_sort, desc);
+        let shown: Vec<Track> = indices.iter().map(|&idx| tracks[idx].clone()).collect();
+        let number = |i: usize, t: &Track| Some(if is_album { t.track_nr.map_or(indices[i] + 1, |n| n as usize) } else { i + 1 });
+        list_mapped(ui, &rows, &app.liked, &shown, Some(&indices), !is_album, number, ListCtx { sel: &mut app.selection, page: &app.page, own, plays: top_songs }, acts);
+    }
     if more {
         widgets::skeleton_rows(ui, now, 3);
     }
@@ -2463,7 +2780,6 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let artist_target = Target::Artist(id.to_owned());
 
     let share_rect = artist_share_rect(hero);
-    let light_hero = theme::light();
     let share_resp = named(ui.interact(share_rect, ui.scope_id().with(("artist", "share")), Sense::click()), "Share")
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text("Share");
@@ -2671,7 +2987,7 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                 if let Some(rank) = sp.world_rank {
-                    metadata_badge(ui, None, &format!("#{rank} in the world"));
+                    spotify_world_rank_badge(ui, &format!("#{rank} in the world"));
                 }
                 if let Some(f) = a.followers.as_deref() {
                     metadata_badge(ui, None, f);
@@ -2680,7 +2996,7 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     metadata_badge(ui, None, m);
                 }
                 if sp.verified {
-                    metadata_badge(ui, Some('✓'), "Verified by Spotify");
+                    spotify_verified_badge(ui);
                 }
             });
             if let Some(d) = desc {
@@ -2931,11 +3247,13 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
 fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
     page_title(ui, "Downloads");
     let songs = crate::downloads::list();
-    let active = crate::downloads::active();
+    let batches = crate::downloads::active_batches();
+    let singles = crate::downloads::active_singles();
+    let has_active = !batches.is_empty() || !singles.is_empty();
     ui.add_space(4.0);
     ui.label(RichText::new(format!("{} songs", songs.len())).font(theme::regular(13.0)).color(theme::text_dim()));
     ui.add_space(12.0);
-    if songs.is_empty() && active.is_empty() {
+    if songs.is_empty() && !has_active {
         ui.label(RichText::new("No downloads yet").font(theme::semibold(16.0)).color(theme::text()));
         ui.add_space(10.0);
     }
@@ -2954,11 +3272,35 @@ fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
             crate::downloads::open_folder();
         }
     });
-    if !active.is_empty() {
+    if has_active {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(125));
         ui.add_space(12.0);
-        ui.label(RichText::new(format!("Downloading ({})", active.len())).font(theme::semibold(13.0)).color(theme::text_dim()));
-        for download in &active {
+        let total_count: usize = batches.iter().map(|b| b.total).sum::<usize>() + singles.len();
+        let done_count: usize = batches.iter().map(|b| b.done).sum();
+        let header = if batches.is_empty() {
+            format!("Downloading ({})", singles.len())
+        } else {
+            format!("Downloading ({done_count}/{total_count})")
+        };
+        ui.label(RichText::new(header).font(theme::semibold(13.0)).color(theme::text_dim()));
+        for batch in &batches {
+            let expanded = app.downloads_expanded.contains(&batch.id);
+            if widgets::download_batch_row(ui, batch, expanded, false).clicked()
+                && !app.downloads_expanded.remove(&batch.id)
+            {
+                app.downloads_expanded.insert(batch.id);
+            }
+            if expanded {
+                egui::Frame::new()
+                    .inner_margin(egui::Margin { left: 18, right: 0, top: 0, bottom: 0 })
+                    .show(ui, |ui| {
+                        for item in &batch.items {
+                            widgets::download_row(ui, item, false);
+                        }
+                    });
+            }
+        }
+        for download in &singles {
             widgets::download_row(ui, download, false);
         }
     }
@@ -3001,7 +3343,7 @@ fn settings_body(app: &mut App, ui: &mut Ui) {
         super::transfer::settings_section(app, ui);
     }
     settings_network(app, ui);
-    settings_shortcuts(ui);
+    settings_shortcuts(app, ui);
     settings_updates(app, ui);
 }
 
@@ -3024,7 +3366,7 @@ fn settings_updates(app: &mut App, ui: &mut Ui) {
     };
     let mut check = false;
     let mut restart = false;
-    preference_card(ui, |ui| {
+    preference_card_no_divider(ui, |ui| {
         setting_row(ui, &format!("Dawn FM {version}"), Some(&status), |ui| {
             match &state {
                 State::Ready { .. } => restart = pill(ui, "Restart to Update", Some(icon::SPARKLES), true).clicked(),
@@ -3716,6 +4058,44 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         setting_row_with_logo(ui, "Discord", Some("Show what you're playing on your Discord profile."), Some(discord_logo), |ui| {
             toggle(ui, &mut discord_enabled, "Discord");
         });
+        if app.discord_enabled {
+            let status = app.discord_status();
+            if matches!(status, crate::discord::Status::Connecting | crate::discord::Status::Disconnected) {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+            }
+            let (status_text, status_color) = match &status {
+                crate::discord::Status::Connected => (
+                    "Connected to Discord".to_owned(),
+                    theme::mix_ink(Color32::from_rgb(0x3B, 0xD6, 0x71), Color32::from_rgb(0x13, 0x8A, 0x3E)),
+                ),
+                crate::discord::Status::Connecting => ("Connecting to Discord…".to_owned(), theme::text_dim()),
+                crate::discord::Status::NotRunning => (
+                    "Discord app not detected — open Discord, then click Reconnect".to_owned(),
+                    theme::mix_ink(Color32::from_rgb(0xFF, 0xB8, 0x4D), Color32::from_rgb(0xB4, 0x53, 0x09)),
+                ),
+                crate::discord::Status::Error(msg) => (
+                    format!("Discord IPC error: {msg}"),
+                    theme::mix_ink(theme::RED, Color32::from_rgb(0xC8, 0x1E, 0x35)),
+                ),
+                crate::discord::Status::Disconnected => ("Waiting for Discord…".to_owned(), theme::text_dim()),
+            };
+            let mut reconnect = false;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let (dot_rect, _) = ui.allocate_exact_size(vec2(8.0, 20.0), Sense::hover());
+                ui.painter().circle_filled(dot_rect.center(), 3.5, status_color);
+                let max_w = (ui.available_width() - 125.0).max(120.0);
+                let g = widgets::galley_wrapped(ui, &status_text, theme::regular(11.5), status_color, max_w, 2);
+                ui.label(g);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    reconnect = pill(ui, "Reconnect", None, false).clicked();
+                });
+            });
+            ui.add_space(6.0);
+            if reconnect {
+                app.reconnect_discord();
+            }
+        }
         divider(ui);
         let busy = app.lastfm_busy.load(Ordering::Relaxed);
         let desc = match &app.lastfm_user {
@@ -3734,6 +4114,136 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
                 connect = pill(ui, "Connect", None, false).clicked();
             }
         });
+
+        let key_err_toast = app.toast.as_ref().and_then(|(msg, ts)| {
+            let lower = msg.to_lowercase();
+            (lower.contains("last.fm")
+                && (lower.contains("api key")
+                    || lower.contains("error 10")
+                    || lower.contains("error 26")
+                    || lower.contains("suspended")))
+            .then_some(*ts)
+        });
+        let seen_err_id = ui.scope_id().with("lastfm-key-err-ts");
+        let key_err_flag_id = ui.scope_id().with("lastfm-key-err-active");
+        if let Some(ts) = key_err_toast {
+            let prev: Option<f64> = ui.data(|d| d.get_temp(seen_err_id));
+            if prev != Some(ts) {
+                app.lastfm_custom_open = true;
+                ui.data_mut(|d| {
+                    d.insert_temp(seen_err_id, ts);
+                    d.insert_temp(key_err_flag_id, true);
+                });
+            }
+        }
+        let has_key_err = ui.data(|d| d.get_temp::<bool>(key_err_flag_id)).unwrap_or(false);
+        let has_custom = crate::lastfm::has_custom_credentials();
+
+        let toggle_label = if has_custom {
+            "Custom API credentials (Active)"
+        } else {
+            "Custom API credentials"
+        };
+        let (toggle_rect, toggle_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+        let toggle_resp = named(toggle_resp, toggle_label).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let toggle_fg = if has_key_err {
+            theme::mix_ink(Color32::from_rgb(0xFF, 0xB8, 0x4D), Color32::from_rgb(0xB4, 0x53, 0x09))
+        } else if toggle_resp.hovered() {
+            theme::text()
+        } else {
+            theme::text_dim()
+        };
+        let chev = if app.lastfm_custom_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
+        widgets::icon_at(ui, pos2(toggle_rect.left() + 8.0, toggle_rect.center().y), chev, 13.0, toggle_fg);
+        ui.painter().text(
+            pos2(toggle_rect.left() + 22.0, toggle_rect.center().y),
+            Align2::LEFT_CENTER,
+            toggle_label,
+            theme::semibold(12.5),
+            toggle_fg,
+        );
+        if toggle_resp.clicked() {
+            app.lastfm_custom_open = !app.lastfm_custom_open;
+        }
+
+        if app.lastfm_custom_open {
+            let err_id = ui.scope_id().with("lastfm-creds-err");
+            let status_id = ui.scope_id().with("lastfm-creds-ok");
+            egui::Frame::new()
+                .inner_margin(egui::Margin { left: 16, right: 4, top: 4, bottom: 6 })
+                .show(ui, |ui| {
+                    let note = if has_key_err {
+                        "Last.fm reported an invalid or suspended API key. API keys are free to create — generate one and paste your Key and Secret below."
+                    } else {
+                        "Last.fm API keys are free to create. Paste your own API Key and Shared Secret if the built-in key is suspended or rate-limited."
+                    };
+                    let note_color = if has_key_err { toggle_fg } else { theme::text_dim() };
+                    let g = widgets::galley_wrapped(ui, note, theme::regular(11.5), note_color, ui.available_width(), 4);
+                    ui.label(g);
+                    ui.add_space(4.0);
+                    ui.hyperlink_to(
+                        RichText::new("Get free Last.fm API key").font(theme::semibold(12.0)).color(app_accent(ui)),
+                        "https://www.last.fm/api/account/create",
+                    );
+                    ui.add_space(8.0);
+                    super::text_field(ui, "API Key", &mut app.lastfm_key_input, false, "Last.fm API key");
+                    ui.add_space(6.0);
+                    super::dialogs::password_field(ui, "Shared Secret", &mut app.lastfm_secret_input, "Last.fm shared secret");
+                    ui.add_space(8.0);
+                    let mut save_clicked = false;
+                    let mut clear_clicked = false;
+                    ui.horizontal(|ui| {
+                        save_clicked = pill(ui, "Save", None, true).clicked();
+                        if has_custom {
+                            clear_clicked = pill(ui, "Clear", None, false).clicked();
+                        }
+                    });
+                    if save_clicked {
+                        match crate::lastfm::set_custom_credentials(&app.lastfm_key_input, &app.lastfm_secret_input) {
+                            Ok(()) => {
+                                let cleared = app.lastfm_key_input.trim().is_empty() && app.lastfm_secret_input.trim().is_empty();
+                                let msg = if cleared {
+                                    "Cleared custom Last.fm API credentials"
+                                } else {
+                                    "Saved custom Last.fm API credentials"
+                                };
+                                ui.data_mut(|d| {
+                                    d.remove::<String>(err_id);
+                                    d.remove::<bool>(key_err_flag_id);
+                                    d.insert_temp(status_id, msg.to_owned());
+                                });
+                                app.toast(msg);
+                            }
+                            Err(e) => {
+                                ui.data_mut(|d| {
+                                    d.remove::<String>(status_id);
+                                    d.insert_temp(err_id, e.to_string());
+                                });
+                            }
+                        }
+                    }
+                    if clear_clicked {
+                        crate::lastfm::clear_custom_credentials();
+                        app.lastfm_key_input.clear();
+                        app.lastfm_secret_input.clear();
+                        let msg = "Cleared custom Last.fm API credentials";
+                        ui.data_mut(|d| {
+                            d.remove::<String>(err_id);
+                            d.remove::<bool>(key_err_flag_id);
+                            d.insert_temp(status_id, msg.to_owned());
+                        });
+                        app.toast(msg);
+                    }
+                    if let Some(err) = ui.data(|d| d.get_temp::<String>(err_id)) {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(err).font(theme::regular(11.5)).color(theme::RED));
+                    } else if let Some(ok) = ui.data(|d| d.get_temp::<String>(status_id)) {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new(ok).font(theme::regular(11.5)).color(theme::text_dim()));
+                    }
+                });
+        }
+
         if connect {
             app.lastfm_sign_in();
         }
@@ -3747,52 +4257,197 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
 }
 
 /// Settings › Keyboard shortcuts.
-fn settings_shortcuts(ui: &mut Ui) {
+pub fn settings_shortcuts(app: &mut App, ui: &mut Ui) {
     #[cfg(target_os = "macos")]
     {
         section_label(ui, "Keyboard shortcuts", None);
-        preference_card(ui, shortcut_rows);
+        preference_card(ui, |ui| shortcut_rows(app, ui));
     }
     #[cfg(not(target_os = "macos"))]
     {
         let open = section_fold(ui, "Keyboard shortcuts");
-        fold_body(ui, fold_state(ui, "Keyboard shortcuts").0, open, |ui| settings_card(ui, shortcut_rows));
+        if !open && app.capturing_shortcut.is_some() {
+            app.capturing_shortcut = None;
+        }
+        fold_body(ui, fold_state(ui, "Keyboard shortcuts").0, open, |ui| settings_card(ui, |ui| shortcut_rows(app, ui)));
     }
 }
 
-fn shortcut_rows(ui: &mut Ui) {
-    let command = if cfg!(target_os = "macos") { "⌘" } else { "Ctrl" };
-    let option = if cfg!(target_os = "macos") { "⌥" } else { "Alt" };
-    let keys: &[(&str, &[&str])] = &[
-        ("Play / pause", &["Space"]),
-        ("Next / previous song", &[command, "→ / ←"]),
-        ("Volume up / down", &[command, "↑ / ↓"]),
-        ("Search", &[command, "F"]),
-        ("Lyrics panel", &[command, "L"]),
-        ("Settings", &[command, ","]),
-        ("Larger / smaller", &[command, "+ / −"]),
-        ("Actual size", &[command, "0"]),
-        ("Mini player", &[option, command, "M"]),
-        ("Lyrics in now playing", &["L"]),
-        ("Queue", &["Q"]),
-        ("Full-screen lyrics (in now playing)", &["F"]),
-        ("Back / forward", &[option, "← / →"]),
-        ("Close now playing", &["Esc"]),
-    ];
-    for (i, (what, combo)) in keys.iter().enumerate() {
+fn shortcut_binding_pill(ui: &mut Ui, id: crate::shortcuts::ShortcutId, label: &str, capturing: bool, is_set: bool) -> egui::Response {
+    let font = theme::semibold(12.5);
+    let fg = if capturing || is_set {
+        theme::text()
+    } else {
+        theme::text_dim()
+    };
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font, fg);
+    let w = (text.size().x + 22.0).max(46.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
+    let resp = named(resp, &format!("Edit {} shortcut", id.label()))
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if capturing { "Press keys to bind, or Esc to cancel" } else { "Click to change shortcut" });
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || capturing, 0.12);
+    let accent = app_accent(ui);
+    if capturing {
+        ui.painter().rect(
+            rect,
+            8.0,
+            theme::with_alpha(accent, 0.16),
+            egui::Stroke::new(1.5, accent),
+            egui::StrokeKind::Inside,
+        );
+    } else if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+        crate::glass::paint(ui, resp.id.with("glass"), rect, crate::glass::control(8.0, theme::light(), h, 1.0));
+    } else {
+        ui.painter().rect(
+            rect,
+            8.0,
+            theme::glass(0.08 + 0.06 * h),
+            egui::Stroke::new(1.0, theme::glass(0.12 + 0.10 * h)),
+            egui::StrokeKind::Inside,
+        );
+    }
+    ui.painter().galley(rect.center() - text.size() * 0.5, text, fg);
+    resp
+}
+
+fn compact_action_pill(ui: &mut Ui, label: &str) -> egui::Response {
+    let font = theme::semibold(11.5);
+    let text = ui.painter().layout_no_wrap(label.to_owned(), font, Color32::PLACEHOLDER);
+    let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 18.0, 26.0), Sense::click());
+    let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.12);
+    ui.painter().rect(
+        rect,
+        13.0,
+        theme::glass(0.07 + 0.08 * h),
+        egui::Stroke::new(1.0, theme::glass(0.10 + 0.10 * h)),
+        egui::StrokeKind::Inside,
+    );
+    let fg = theme::lerp_color(theme::text_dim(), theme::text(), h);
+    ui.painter().galley(rect.center() - text.size() * 0.5, text, fg);
+    resp
+}
+
+fn shortcut_rows(app: &mut App, ui: &mut Ui) {
+    use crate::shortcuts::{Conflict, ShortcutId, Shortcuts};
+
+    if let Some(id) = app.capturing_shortcut
+        && let Some(captured) = ui.ctx().input(Shortcuts::capture_from_input)
+    {
+        match captured {
+            Ok(binding) => {
+                app.shortcuts.set(id, Some(binding));
+                app.capturing_shortcut = None;
+                app.apply_shortcuts_changed();
+            }
+            Err(_) => {
+                app.capturing_shortcut = None;
+            }
+        }
+    }
+
+    for (i, id) in ShortcutId::ALL.into_iter().enumerate() {
         if i > 0 {
             divider(ui);
         }
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
-        ui.painter().text(pos2(rect.left(), rect.center().y), Align2::LEFT_CENTER, *what, theme::regular(14.0), theme::text());
-        let mut x = rect.right();
-        for (j, k) in combo.iter().enumerate().rev() {
-            x = keycap(ui, pos2(x, rect.center().y), k) - 6.0;
-            if j > 0 {
-                let plus = ui.painter().text(pos2(x, rect.center().y), Align2::RIGHT_CENTER, "+", theme::regular(13.0), theme::text_dim());
-                x = plus.left() - 6.0;
-            }
+        let binding = app.shortcuts.get(id);
+        let is_capturing = app.capturing_shortcut == Some(id);
+        let is_default = app.shortcuts.is_default(id);
+        let conflicts = app.shortcuts.conflicts(id);
+
+        let row_w = ui.available_width();
+        let (rect, _) = ui.allocate_exact_size(vec2(row_w, 44.0), Sense::hover());
+        let label_w = (row_w * 0.30).clamp(135.0, 190.0);
+        let label_g = widgets::galley(ui, id.label(), theme::regular(14.0), theme::text(), label_w - 8.0);
+        ui.painter().galley(pos2(rect.left(), rect.center().y - label_g.size().y * 0.5), label_g, theme::text());
+
+        let right_rect = Rect::from_min_max(pos2(rect.left() + label_w, rect.top()), rect.max);
+        let mut row_ui = ui.new_child(
+            egui::UiBuilder::new()
+                .id_salt(("shortcut-row", id))
+                .max_rect(right_rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        );
+        row_ui.spacing_mut().item_spacing.x = 6.0;
+
+        let pill_text = if is_capturing {
+            "Press keys… (Esc to cancel)".to_owned()
+        } else {
+            binding.map(Shortcuts::format_binding).unwrap_or_else(|| "Not set".to_owned())
+        };
+        if shortcut_binding_pill(&mut row_ui, id, &pill_text, is_capturing, binding.is_some()).clicked() {
+            app.capturing_shortcut = if is_capturing { None } else { Some(id) };
         }
+
+        if !is_capturing && !conflicts.is_empty() {
+            let parts: Vec<String> = conflicts
+                .iter()
+                .map(|c| match c {
+                    Conflict::App(other) => format!("Conflicts with {}", other.label()),
+                    Conflict::Reserved(reason) => format!("Reserved: {reason}"),
+                })
+                .collect();
+            let full_conflict = parts.join(" · ");
+            let is_reserved = conflicts.iter().any(|c| matches!(c, Conflict::Reserved(_)));
+            let badge_color = if is_reserved {
+                theme::mix_ink(theme::RED, Color32::from_rgb(0xC8, 0x1E, 0x35))
+            } else {
+                theme::mix_ink(Color32::from_rgb(0xFF, 0xB8, 0x4D), Color32::from_rgb(0xB4, 0x53, 0x09))
+            };
+            let actions_reserve = if binding.is_some() { 50.0 } else { 0.0 } + if !is_default { 52.0 } else { 0.0 };
+            let max_badge_w = (row_ui.available_width() - actions_reserve - 6.0).max(56.0);
+            let badge_g = widgets::galley(&row_ui, &full_conflict, theme::semibold(11.0), badge_color, (max_badge_w - 14.0).max(20.0));
+            let badge_w = (badge_g.size().x + 14.0).min(max_badge_w);
+            let (badge_rect, badge_resp) = row_ui.allocate_exact_size(vec2(badge_w, 22.0), Sense::hover());
+            badge_resp.on_hover_text(&full_conflict);
+            row_ui.painter().rect(
+                badge_rect,
+                6.0,
+                badge_color.gamma_multiply(0.14),
+                egui::Stroke::new(1.0, badge_color.gamma_multiply(0.45)),
+                egui::StrokeKind::Inside,
+            );
+            row_ui.painter().galley(
+                pos2(badge_rect.left() + 7.0, badge_rect.center().y - badge_g.size().y * 0.5),
+                badge_g,
+                badge_color,
+            );
+        }
+
+        row_ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if !is_default && compact_action_pill(ui, "Reset").clicked() {
+                app.shortcuts.reset(id);
+                app.capturing_shortcut = None;
+                app.apply_shortcuts_changed();
+            }
+            if binding.is_some() && compact_action_pill(ui, "Clear").clicked() {
+                app.shortcuts.set(id, None);
+                app.capturing_shortcut = None;
+                app.apply_shortcuts_changed();
+            }
+        });
+    }
+
+    if ShortcutId::ALL.iter().any(|&id| !app.shortcuts.is_default(id)) {
+        divider(ui);
+        ui.add_space(6.0);
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Some shortcuts have been customized.")
+                    .font(theme::regular(12.0))
+                    .color(theme::text_dim()),
+            );
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if compact_action_pill(ui, "Reset all").clicked() {
+                    app.shortcuts.reset_all();
+                    app.capturing_shortcut = None;
+                    app.apply_shortcuts_changed();
+                }
+            });
+        });
+        ui.add_space(4.0);
     }
 }
 
@@ -4092,17 +4747,27 @@ fn section_fold(ui: &mut Ui, title: &str) -> bool {
 }
 
 #[cfg(target_os = "macos")]
-pub(super) fn preference_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+fn preference_card_no_divider(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
     egui::Frame::NONE
         .inner_margin(egui::Margin::symmetric(0, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             body(ui);
         });
+}
+
+#[cfg(target_os = "macos")]
+pub(super) fn preference_card(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    preference_card_no_divider(ui, body);
     ui.add_space(8.0);
     let (divider, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(divider, 0.0, theme::glass(theme::mix_f32(0.12, 0.09)));
     ui.add_space(8.0);
+}
+
+#[cfg(not(target_os = "macos"))]
+fn preference_card_no_divider(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    settings_card(ui, body);
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -4236,21 +4901,6 @@ fn seconds_slider(ui: &mut Ui, v: &mut u32, range: std::ops::RangeInclusive<u32>
     resp
 }
 
-/// Draw a key cap whose right edge is at `right`; returns its left edge.
-fn keycap(ui: &Ui, right: egui::Pos2, key: &str) -> f32 {
-    let g = widgets::galley(ui, key, theme::semibold(12.5), theme::text(), 200.0);
-    let size = vec2((g.size().x + 18.0).max(30.0), 26.0);
-    let rect = Rect::from_min_size(pos2(right.x - size.x, right.y - size.y / 2.0), size);
-    if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-        crate::glass::paint(ui, ui.scope_id().with(("keycap", key)), rect, crate::glass::control(7.0, theme::light(), 0.0, 1.0));
-    } else {
-        ui.painter().rect_filled(rect, 7.0, theme::glass(0.08));
-        ui.painter().rect_filled(Rect::from_min_max(pos2(rect.left() + 2.0, rect.bottom() - 2.0), pos2(rect.right() - 2.0, rect.bottom())), 2.0, theme::shade(0.25));
-    }
-    ui.painter().galley(rect.center() - g.size() / 2.0, g, theme::text());
-    rect.left()
-}
-
 
 #[cfg(test)]
 mod tests {
@@ -4312,6 +4962,7 @@ mod tests {
             set_ids: Vec::new(),
             count: None,
             owned: false,
+            track_dates: Default::default(),
         };
 
         // Chromeo Adult Contemporary -> ELECTRONIC
@@ -4351,5 +5002,70 @@ mod tests {
         use egui::Color32;
         assert_eq!(super::PEACH, Color32::from_rgb(0xE0, 0x7A, 0x5F));
         assert_eq!(super::PEACH_TEXT, Color32::from_rgb(0x1a, 0x14, 0x12));
+    }
+
+    #[test]
+    fn collection_sort_indices_handles_all_modes_and_missing_dates() {
+        use std::collections::HashMap;
+        use crate::backend::TrackDates;
+        use crate::model::{Link, Track};
+        use crate::ui::CollSort;
+
+        let mk = |id: &str, title: &str, artist: &str, album: &str, dur: u32| Track {
+            id: id.into(),
+            title: title.into(),
+            artists: vec![Link { name: artist.into(), id: None }],
+            album: Some(Link { name: album.into(), id: None }),
+            duration: Some(dur),
+            thumbs: vec![],
+            track_nr: None,
+            plays: None,
+            music_video: false,
+            explicit: false,
+        };
+
+        let mut track_dates = HashMap::new();
+        track_dates.insert("t1".into(), TrackDates {
+            release_date: Some("2020-05-01".into()),
+            added_at: Some("2024-01-01".into()),
+        });
+        track_dates.insert("t2".into(), TrackDates {
+            release_date: Some("2018-03-10".into()),
+            added_at: Some("2024-03-01".into()),
+        });
+        // t3 intentionally omits dates to verify fallback ordering.
+
+        let playlist = Collection {
+            id: "pl1".into(),
+            is_album: false,
+            save_id: None,
+            title: "Mix".into(),
+            subtitle: "User".into(),
+            artists: Vec::new(),
+            description: None,
+            thumbs: Vec::new(),
+            tracks: vec![
+                mk("t1", "Zebra", "Charlie", "B Album", 210),
+                mk("t2", "Alpha", "Alice", "C Album", 120),
+                mk("t3", "Mango", "Bob", "A Album", 180),
+            ],
+            set_ids: Vec::new(),
+            count: None,
+            owned: false,
+            track_dates,
+        };
+
+        assert_eq!(super::collection_sort_indices(&playlist, "", CollSort::Default, false), vec![0, 1, 2]);
+        assert_eq!(super::collection_sort_indices(&playlist, "", CollSort::Title, false), vec![1, 2, 0]);
+        assert_eq!(super::collection_sort_indices(&playlist, "", CollSort::Title, true), vec![0, 2, 1]);
+        assert_eq!(super::collection_sort_indices(&playlist, "", CollSort::Artist, false), vec![1, 2, 0]);
+        assert_eq!(super::collection_sort_indices(&playlist, "", CollSort::Album, false), vec![2, 0, 1]);
+        assert_eq!(super::collection_sort_indices(&playlist, "", CollSort::Duration, false), vec![1, 2, 0]);
+        assert_eq!(super::collection_sort_indices(&playlist, "", CollSort::Duration, true), vec![0, 2, 1]);
+        // Missing dates stay after dated tracks in original index order.
+        assert_eq!(super::collection_sort_indices(&playlist, "", CollSort::RecentlyAdded, true), vec![1, 0, 2]);
+        assert_eq!(super::collection_sort_indices(&playlist, "", CollSort::ReleaseDate, false), vec![1, 0, 2]);
+        // Filter + sort keeps original track indices.
+        assert_eq!(super::collection_sort_indices(&playlist, "a", CollSort::Duration, false), vec![1, 2, 0]);
     }
 }

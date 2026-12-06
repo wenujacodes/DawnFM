@@ -103,6 +103,18 @@ pub enum NpTab {
     Art,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub(in crate::ui) enum CollSort {
+    #[default]
+    Default,
+    Title,
+    Artist,
+    Album,
+    RecentlyAdded,
+    ReleaseDate,
+    Duration,
+}
+
 /// User intents collected while drawing; applied after the frame's UI pass.
 pub enum Action {
     Play(Vec<Track>, usize),
@@ -306,13 +318,18 @@ pub struct App {
     ch: Channels,
     media: Option<Media>,
     discord: Option<crate::discord::Discord>,
-    discord_enabled: bool,
+    pub(in crate::ui) discord_enabled: bool,
     /// Last state sent to Discord, to send only real changes.
     discord_sent: Option<crate::discord::Presence>,
+    #[cfg(target_os = "macos")]
+    discord_last_status: crate::discord::Status,
     /// The Last.fm account scrobbles go to; a sign-in in progress and its outcome.
-    lastfm_user: Option<String>,
-    lastfm_busy: Arc<AtomicBool>,
+    pub(in crate::ui) lastfm_user: Option<String>,
+    pub(in crate::ui) lastfm_busy: Arc<AtomicBool>,
     lastfm_result: Arc<std::sync::Mutex<Option<Result<String, String>>>>,
+    pub(in crate::ui) lastfm_key_input: String,
+    pub(in crate::ui) lastfm_secret_input: String,
+    pub(in crate::ui) lastfm_custom_open: bool,
     /// The play generation Last.fm last heard about, and whether it was scrobbled.
     scrobble: Option<(u64, bool)>,
     /// Last session's song, restored paused: Play starts it from here.
@@ -640,6 +657,10 @@ pub struct App {
     suggest_less: HashSet<String>,
     /// The collection page whose inline search is open, and what's typed in it.
     coll_search: Option<(String, String)>,
+    pub(in crate::ui) coll_sort: std::collections::HashMap<String, (CollSort, bool)>,
+    pub(in crate::ui) downloads_expanded: std::collections::HashSet<u64>,
+    pub(in crate::ui) shortcuts: crate::shortcuts::Shortcuts,
+    pub(in crate::ui) capturing_shortcut: Option<crate::shortcuts::ShortcutId>,
     pub actions: Vec<Action>,
     dialog: Option<Dialog>,
     dialog_closing: bool,
@@ -768,17 +789,37 @@ impl App {
             || (!saved_colour.is_empty() && saved_colour != "blue" && saved_colour != "system");
         let initial_colour = if !colour_chosen && saved_colour == "blue" { "" } else { &saved_colour };
         crate::preset::set_colour(initial_colour);
+        let discord = if discord_enabled {
+            let b = backend.clone();
+            crate::discord::Discord::spawn_with_wake(Arc::new(move || b.wake()))
+        } else {
+            None
+        };
+        #[cfg(target_os = "macos")]
+        let discord_last_status = discord
+            .as_ref()
+            .map(|d| d.status())
+            .unwrap_or(crate::discord::Status::Disconnected);
+        let lastfm_custom = crate::lastfm::custom_credentials();
+        let shortcuts: crate::shortcuts::Shortcuts = get("shortcuts")
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default();
         let mut app = Self {
             backend,
             audio,
             ch,
             media,
-            discord: discord_enabled.then(crate::discord::Discord::spawn).flatten(),
+            discord,
             discord_enabled,
             discord_sent: None,
+            #[cfg(target_os = "macos")]
+            discord_last_status,
             lastfm_user: crate::lastfm::user(),
             lastfm_busy: Default::default(),
             lastfm_result: Default::default(),
+            lastfm_key_input: lastfm_custom.as_ref().map(|(k, _)| k.clone()).unwrap_or_default(),
+            lastfm_secret_input: lastfm_custom.map(|(_, s)| s).unwrap_or_default(),
+            lastfm_custom_open: crate::lastfm::has_custom_credentials(),
             scrobble: None,
             resume_at: None,
             resume_counts: false,
@@ -882,6 +923,10 @@ impl App {
             favourite_collections: get("favourite_collections").map(|v| v.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
             suggest_less: get("suggest_less").map(|v| v.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect()).unwrap_or_default(),
             coll_search: None,
+            coll_sort: HashMap::new(),
+            downloads_expanded: HashSet::new(),
+            shortcuts,
+            capturing_shortcut: None,
             update_checked: None,
             update_announced: false,
             notes_dialog: None,
@@ -1061,6 +1106,9 @@ impl App {
         jam::dev_hooks(&mut app);
         app.audio.set_normalize(app.normalize);
         app.set_crossfade();
+        if storage.is_some() {
+            crate::menubar::sync(&app.menu_accelerators());
+        }
         app
     }
 
@@ -1368,6 +1416,37 @@ impl App {
         } else {
             Req::Search(query)
         }
+    }
+
+    pub(in crate::ui) fn menu_accelerators(&self) -> crate::menubar::MenuAccelerators {
+        use crate::shortcuts::ShortcutId;
+        let map = |id| {
+            self.shortcuts.get(id).map(|b| {
+                let b = b.normalize();
+                crate::menubar::MenuAccel {
+                    command: b.command,
+                    alt: b.alt,
+                    ctrl: b.ctrl,
+                    shift: b.shift,
+                    key: b.key,
+                }
+            })
+        };
+        crate::menubar::MenuAccelerators {
+            settings: map(ShortcutId::Settings),
+            toggle: map(ShortcutId::TogglePlay),
+            next: map(ShortcutId::NextTrack),
+            prev: map(ShortcutId::PrevTrack),
+            volume_up: map(ShortcutId::VolumeUp),
+            volume_down: map(ShortcutId::VolumeDown),
+            lyrics: map(ShortcutId::ToggleLyrics),
+            up_next: map(ShortcutId::NowPlayingUpNext),
+            mini: map(ShortcutId::MiniPlayer),
+        }
+    }
+
+    pub(in crate::ui) fn apply_shortcuts_changed(&mut self) {
+        crate::menubar::sync(&self.menu_accelerators());
     }
 
     pub(super) fn set_spotify_mode(&mut self, on: bool) {
@@ -2269,7 +2348,17 @@ impl eframe::App for App {
         self.window_hidden = ctx.input(|i| i.viewport().minimized == Some(true) || i.viewport().visible() == Some(false));
         self.tray_window(ctx);
         self.sync_discord();
-        self.sync_lastfm();
+        #[cfg(target_os = "macos")]
+        {
+            let cur = self.discord_status();
+            if cur != self.discord_last_status {
+                self.discord_last_status = cur;
+                if self.settings_window_open {
+                    ctx.request_repaint_of(pages::settings_workspace::viewport_id());
+                }
+            }
+        }
+        self.sync_lastfm(ctx);
         self.sync_dock(ctx);
         self.sync_menubar(ctx);
         #[cfg(target_os = "macos")]
@@ -2847,6 +2936,7 @@ impl eframe::App for App {
             self.lyric_prefs.save(storage);
         }
         storage.set_string("np_art", b(self.np_tab == NpTab::Art));
+        storage.set_string("shortcuts", serde_json::to_string(&self.shortcuts).unwrap_or_default());
         // Background test runs leave the user's real "last song" alone unless asked.
         let test_run = std::env::var_os("YTM_BACKGROUND").is_some() && std::env::var_os("YTM_SAVE_SESSION").is_none();
         if let Some(s) = self.session_json().filter(|_| !test_run) {

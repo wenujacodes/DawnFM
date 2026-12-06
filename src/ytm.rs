@@ -6,7 +6,7 @@ use std::collections::HashMap;
 
 use serde_json::{Value, json};
 
-use crate::backend::{ArtistPage, ArtistSub, Collection};
+use crate::backend::{ArtistPage, ArtistSub, Collection, TrackDates};
 use crate::model::{Card, Chip, Link, Shelf, ShelfKind, Target, Thumb, Track};
 use crate::ytmapi::Api;
 
@@ -679,6 +679,9 @@ fn swap_songs(a: &mut Collection, videos: &[usize], songs: &[AlbumSong]) -> usiz
     for &i in videos {
         let (Some(t), Some(s)) = (a.tracks.get_mut(i), songs.get(i)) else { continue };
         if t.id != s.id && same_title(&t.title, &s.title) {
+            if let Some(dates) = a.track_dates.remove(&t.id) {
+                a.track_dates.insert(s.id.clone(), dates);
+            }
             (t.id, t.duration) = (s.id.clone(), s.duration.or(t.duration));
             t.music_video = false;
             swapped += 1;
@@ -718,13 +721,13 @@ fn parse_album(v: &Value, id: &str) -> Option<(Collection, Vec<usize>)> {
     let year = words.iter().rev().find(|w| w.len() == 4 && w.bytes().all(|b| b.is_ascii_digit())).cloned();
     let artists = links(&h["straplineTextOne"]);
     let names = artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-    let subtitle = [Some(kind), (!names.is_empty()).then_some(names), year].into_iter().flatten().collect::<Vec<_>>().join(" • ");
+    let subtitle = [Some(kind), (!names.is_empty()).then_some(names), year.clone()].into_iter().flatten().collect::<Vec<_>>().join(" • ");
     let thumbs = thumbs(&h["thumbnail"]["musicThumbnailRenderer"]);
     let link = Link { name: title.clone(), id: Some(id.to_owned()) };
     let rows = arr(&two["secondaryContents"]["sectionListRenderer"]["contents"]).iter().flat_map(|s| arr(&s["musicShelfRenderer"]["contents"]));
     let rows: Vec<(Track, bool)> = rows.filter_map(|i| Some((list_item(&i["musicResponsiveListItemRenderer"])?, is_video(i)))).collect();
     let videos = rows.iter().enumerate().filter(|(_, (_, video))| *video).map(|(i, _)| i).collect();
-    let tracks = rows
+    let tracks: Vec<Track> = rows
         .into_iter()
         .map(|(mut t, _)| {
             // Album rows leave out what the header already says.
@@ -738,6 +741,18 @@ fn parse_album(v: &Value, id: &str) -> Option<(Collection, Vec<usize>)> {
             t
         })
         .collect();
+    let mut track_dates = HashMap::new();
+    if let Some(release_date) = year {
+        for t in &tracks {
+            track_dates.insert(
+                t.id.clone(),
+                TrackDates {
+                    release_date: Some(release_date.clone()),
+                    added_at: None,
+                },
+            );
+        }
+    }
     // The album's playlist ID, which saving it to the library needs.
     let save_id = arr(&h["buttons"]).iter().find_map(|b| {
         let play = &b["musicPlayButtonRenderer"]["playNavigationEndpoint"];
@@ -759,6 +774,7 @@ fn parse_album(v: &Value, id: &str) -> Option<(Collection, Vec<usize>)> {
         set_ids: Vec::new(),
         count: None,
         owned: false,
+        track_dates,
     };
     Some((a, videos))
 }
@@ -768,12 +784,19 @@ pub async fn playlist(api: &Api, id: &str, auth: bool, limit: Option<usize>) -> 
     let (mut pl, mut token, limit) = playlist_start(api, id, auth, limit).await?;
     while pl.tracks.len() < limit {
         let Some(t) = token.take() else { break };
-        let (more, ids, next) = playlist_more(api, &t, auth).await?;
+        let v = api.call("browse", json!({ "continuation": t }), auth).await?;
+        let (more, ids, dates, next) = playlist_continuation_with_dates(&v);
         if more.is_empty() {
             break;
         }
-        pl.tracks.extend(more);
-        pl.set_ids.extend(ids);
+        let take = (limit - pl.tracks.len()).min(more.len());
+        for tr in more.iter().take(take) {
+            if let Some(d) = dates.get(&tr.id) {
+                pl.track_dates.entry(tr.id.clone()).or_insert_with(|| d.clone());
+            }
+        }
+        pl.tracks.extend(more.into_iter().take(take));
+        pl.set_ids.extend(ids.into_iter().take(take));
         token = next;
     }
     pl.tracks.truncate(limit);
@@ -836,6 +859,7 @@ async fn mix(api: &Api, id: &str, auth: bool, limit: Option<usize>) -> anyhow::R
         tracks,
         count: None,
         owned: false,
+        track_dates: HashMap::new(),
     };
     Ok((collection, None, limit))
 }
@@ -853,7 +877,7 @@ fn parse_playlist(v: &Value, id: &str) -> Option<(Collection, Option<String>, Op
     let h = header(two)?;
     let shelf = &two["secondaryContents"]["sectionListRenderer"]["contents"][0];
     let shelf = if shelf["musicPlaylistShelfRenderer"].is_null() { &shelf["musicShelfRenderer"] } else { &shelf["musicPlaylistShelfRenderer"] };
-    let (tracks, set_ids, token) = list_page(arr(&shelf["contents"]));
+    let (tracks, set_ids, track_dates, token) = list_page_with_dates(arr(&shelf["contents"]));
     let token = token.or_else(|| continuation(shelf));
     // The owner: a channel avatar row on newer pages, a strapline on older ones.
     let face = &h["facepile"]["avatarStackViewModel"];
@@ -884,6 +908,7 @@ fn parse_playlist(v: &Value, id: &str) -> Option<(Collection, Option<String>, Op
             tracks,
             set_ids,
             owned: owned(two),
+            track_dates,
         },
         token,
         count,
@@ -904,26 +929,69 @@ fn owned(two: &Value) -> bool {
 }
 
 fn playlist_continuation(v: &Value) -> (Vec<Track>, Vec<Option<String>>, Option<String>) {
-    let items = &v["onResponseReceivedActions"][0]["appendContinuationItemsAction"]["continuationItems"];
-    if !items.is_null() {
-        return list_page(arr(items));
-    }
-    let shelf = &v["continuationContents"]["musicPlaylistShelfContinuation"];
-    let (tracks, ids, token) = list_page(arr(&shelf["contents"]));
-    (tracks, ids, token.or_else(|| continuation(shelf)))
+    let (tracks, ids, _, token) = playlist_continuation_with_dates(v);
+    (tracks, ids, token)
 }
 
-/// Song rows, each one's playlist entry id (`setVideoId`, what removing it takes), and the
-/// token for the next page when the list continues.
-fn list_page(items: &[Value]) -> (Vec<Track>, Vec<Option<String>>, Option<String>) {
-    let (tracks, ids) = items
-        .iter()
-        .filter_map(|i| {
-            let r = &i["musicResponsiveListItemRenderer"];
-            Some((list_item(r)?, r["playlistItemData"]["playlistSetVideoId"].as_str().map(str::to_owned)))
-        })
-        .unzip();
-    (tracks, ids, item_token(items))
+fn playlist_continuation_with_dates(
+    v: &Value,
+) -> (Vec<Track>, Vec<Option<String>>, HashMap<String, TrackDates>, Option<String>) {
+    let items = &v["onResponseReceivedActions"][0]["appendContinuationItemsAction"]["continuationItems"];
+    if !items.is_null() {
+        return list_page_with_dates(arr(items));
+    }
+    let shelf = &v["continuationContents"]["musicPlaylistShelfContinuation"];
+    let (tracks, ids, dates, token) = list_page_with_dates(arr(&shelf["contents"]));
+    (tracks, ids, dates, token.or_else(|| continuation(shelf)))
+}
+
+fn list_page_with_dates(
+    items: &[Value],
+) -> (Vec<Track>, Vec<Option<String>>, HashMap<String, TrackDates>, Option<String>) {
+    let mut tracks = Vec::new();
+    let mut ids = Vec::new();
+    let mut track_dates = HashMap::new();
+    for i in items {
+        let r = &i["musicResponsiveListItemRenderer"];
+        let Some(track) = list_item(r) else { continue };
+        if let Some(release_date) = extract_row_release_date(r) {
+            track_dates.entry(track.id.clone()).or_insert(TrackDates {
+                release_date: Some(release_date),
+                added_at: None,
+            });
+        }
+        tracks.push(track);
+        ids.push(r["playlistItemData"]["playlistSetVideoId"].as_str().map(str::to_owned));
+    }
+    (tracks, ids, track_dates, item_token(items))
+}
+
+fn extract_row_release_date(r: &Value) -> Option<String> {
+    let cols = arr(&r["flexColumns"]);
+    let mut in_artists = true;
+    for c in 1..cols.len() {
+        let text = &cols[c]["musicResponsiveListItemFlexColumnRenderer"]["text"];
+        for run in runs(text) {
+            let raw = run["text"].as_str().unwrap_or_default();
+            let trimmed = raw.trim();
+            if c == 1 && in_artists {
+                if trimmed == "•" {
+                    in_artists = false;
+                }
+                continue;
+            }
+            if page_type(run).is_none()
+                && trimmed.len() == 4
+                && trimmed.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(y) = trimmed.parse::<u16>()
+                && (1900..=2100).contains(&y)
+            {
+                return Some(trimmed.to_owned());
+            }
+        }
+        in_artists = false;
+    }
+    None
 }
 
 // ----------------------------------------------------------------------- artists
@@ -2277,6 +2345,13 @@ mod tests {
         let t = &a.tracks[0];
         assert_eq!(t.artists[0].name, "The Weeknd");
         assert_eq!(t.album.as_ref().and_then(|l| l.id.as_deref()), Some("MPREb_x"));
+        assert_eq!(
+            a.track_dates.get(&t.id),
+            Some(&TrackDates {
+                release_date: Some("2020".to_string()),
+                added_at: None,
+            })
+        );
     }
 
     /// An album row as the web album page lists it (trimmed); `kind` is its musicVideoType.
@@ -2430,6 +2505,50 @@ mod tests {
         assert_eq!(p.artists[0].id.as_deref(), Some("UC0"));
         assert_eq!(p.tracks.len(), 1);
         assert_eq!(token.as_deref(), Some("NEXT"));
+    }
+
+    #[test]
+    fn playlist_rows_extract_release_year_when_present() {
+        let row_with_year = json!({"musicResponsiveListItemRenderer": {
+            "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Less Than Zero", "navigationEndpoint": {"watchEndpoint": {"videoId": "vid1"}}}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "The Weeknd"}, {"text": " • "}, {"text": "Dawn FM"}, {"text": " • "}, {"text": "2022"}]}}}
+            ],
+            "playlistItemData": {"videoId": "vid1"}
+        }});
+        let v = json!({"contents": {"twoColumnBrowseResultsRenderer": {
+            "tabs": [{"tabRenderer": {"content": {"sectionListRenderer": {"contents": [{"musicResponsiveHeaderRenderer": {
+                "title": {"runs": [{"text": "Mix"}]}
+            }}]}}}}],
+            "secondaryContents": {"sectionListRenderer": {"contents": [{"musicPlaylistShelfRenderer": {"contents": [row_with_year]}}]}}
+        }}});
+        let (p, _, _) = parse_playlist(&v, "PLy").unwrap();
+        assert_eq!(
+            p.track_dates.get("vid1"),
+            Some(&TrackDates {
+                release_date: Some("2022".to_string()),
+                added_at: None,
+            })
+        );
+    }
+
+    #[test]
+    fn swap_songs_migrates_album_track_dates_to_swapped_id() {
+        let mut page = album_page(&RICK_ROWS);
+        page["contents"]["twoColumnBrowseResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]
+            ["sectionListRenderer"]["contents"][0]["musicResponsiveHeaderRenderer"]["subtitle"] =
+            json!({"runs": [{"text": "Album"}, {"text": " • "}, {"text": "1987"}]});
+        let (mut a, videos) = parse_album(&page, "MPREb_x").unwrap();
+        let songs = album_songs(&vr_album("Album - Whenever You Need Somebody", &RICK_SONGS)).unwrap();
+        assert_eq!(swap_songs(&mut a, &videos, &songs), 2);
+        assert!(a.track_dates.get("dQw4w9WgXcQ").is_none());
+        assert_eq!(
+            a.track_dates.get("lYBUbBu4W08"),
+            Some(&TrackDates {
+                release_date: Some("1987".to_string()),
+                added_at: None,
+            })
+        );
     }
 
     #[test]

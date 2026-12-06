@@ -9,6 +9,7 @@ use crate::audio::AudioCmd;
 use crate::backend::{self, Req};
 use crate::lyrics::Lyrics;
 use crate::model::Track;
+use crate::sync::MutexExt;
 
 use super::queue::QueueFill;
 use super::{App, MixFrom, PlayingAs, Session, jam, lyric_prefs};
@@ -491,6 +492,49 @@ impl App {
         } else {
             "Shuffle off · click to turn on"
         }
+    }
+
+    /// Stop active playback and clear the current queue, track metadata, and Now Playing state.
+    pub(in crate::ui) fn clear_playback(&mut self) {
+        self.audio.send(AudioCmd::Stop);
+        self.generation += 1;
+        self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
+        self.audio.status.playing.store(false, Ordering::Relaxed);
+        self.audio.status.duration_ms.store(0, Ordering::Relaxed);
+        self.audio.status.position_ms.store(0, Ordering::Relaxed);
+        self.queue = super::queue::Queue::new(self.queue.repeat);
+        self.playing_as = None;
+        self.mix_from = None;
+        self.pending_mix = None;
+        self.handoff = false;
+        self.resume_at = None;
+        self.resume_counts = false;
+        self.buffering = false;
+        self.skip_streak = 0;
+        self.recoveries = 0;
+        self.radio_pending = false;
+        self.smart_shuffle_round = self.smart_shuffle_round.wrapping_add(1);
+        self.queue_source = None;
+        self.play_pending = None;
+        self.seek_drag = None;
+        self.lyrics = None;
+        self.lyrics_extras = None;
+        self.extras_asked = None;
+        self.lyric_view.reset();
+        self.audio_info = None;
+        self.art_key = None;
+        self.accent = crate::theme::BLUE;
+        self.dominant = egui::Color32::from_rgb(0x18, 0x14, 0x1c);
+        self.scrobble = None;
+        if let Some(d) = &self.discord {
+            d.set(None);
+        }
+        self.discord_sent = None;
+        *self.media_cover.lock_unpoisoned() = None;
+        if let Some(m) = &mut self.media {
+            m.set_playing(false);
+        }
+        self.np_open = false;
     }
 
     fn request_smart_shuffle(&mut self) {

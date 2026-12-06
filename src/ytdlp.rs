@@ -92,10 +92,11 @@ pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, vide
         formats.push("bestaudio[ext=m4a]".to_owned());
     }
     let formats = formats.join("/");
-    let mut s = tokio::task::spawn_blocking(move || run(&bin, &data_dir, &video_id, &cookie, &formats)).await??;
+    let (mut s, used_ipv4) = tokio::task::spawn_blocking(move || run(&bin, &data_dir, &video_id, &cookie, &formats)).await??;
     // The range downloader needs the exact size; yt-dlp sometimes only estimates it.
     if s.size == 0 {
-        let head = http.head(&s.url).header("User-Agent", &s.user_agent).send().await?.error_for_status()?;
+        let client = if used_ipv4 { crate::proxy::http_ipv4() } else { http.clone() };
+        let head = client.head(&s.url).header("User-Agent", &s.user_agent).send().await?.error_for_status()?;
         // Not `content_length()`: for a HEAD response that reports the empty body.
         let len = head.headers().get(reqwest::header::CONTENT_LENGTH).and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
         s.size = len.filter(|&n| n > 0).ok_or_else(|| anyhow::anyhow!("unknown stream size"))?;
@@ -103,7 +104,46 @@ pub async fn resolve(http: &reqwest::Client, data_dir: &Path, cookie: &str, vide
     Ok(s)
 }
 
-fn run(bin: &Path, data_dir: &Path, video_id: &str, cookie: &str, formats: &str) -> anyhow::Result<Stream> {
+fn is_network_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    [
+        "http error",
+        "403 forbidden",
+        "status 403",
+        "unable to download",
+        "urlopen error",
+        "timed out",
+        "timeout",
+        "connection",
+        "network",
+        "unreachable",
+        "reset by peer",
+        "name resolution",
+        "failed to resolve",
+        "gaierror",
+        "unexpected eof",
+        "eof occurred",
+        "handshake",
+        "certificate",
+        "socket",
+        "proxy error",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
+fn run(bin: &Path, data_dir: &Path, video_id: &str, cookie: &str, formats: &str) -> anyhow::Result<(Stream, bool)> {
+    match run_once(bin, data_dir, video_id, cookie, formats, false) {
+        Ok(s) => Ok((s, false)),
+        Err(e) if is_network_error(&format!("{e:#}")) => {
+            log::warn!("yt-dlp failed with network/HTTP error ({e:#}); retrying with --force-ipv4");
+            run_once(bin, data_dir, video_id, cookie, formats, true).map(|s| (s, true))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn run_once(bin: &Path, data_dir: &Path, video_id: &str, cookie: &str, formats: &str, force_ipv4: bool) -> anyhow::Result<Stream> {
     // Unique name per call; removed on every exit path by the guard below.
     let nonce = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
     let jar = data_dir.join(format!("cookies-{nonce}.txt"));
@@ -125,8 +165,11 @@ fn run(bin: &Path, data_dir: &Path, video_id: &str, cookie: &str, formats: &str)
     let mut cmd = Command::new(bin);
     cmd.args(["--js-runtimes", "node", "--no-warnings", "--no-playlist", "--no-cache-dir", "-f", formats, "-j", "--cookies"])
         .arg(&jar)
-        .args(crate::proxy::ytdlp_args())
-        .arg(format!("https://music.youtube.com/watch?v={video_id}"));
+        .args(crate::proxy::ytdlp_args());
+    if force_ipv4 {
+        cmd.arg("--force-ipv4");
+    }
+    cmd.arg(format!("https://music.youtube.com/watch?v={video_id}"));
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

@@ -33,6 +33,7 @@ pub mod preset;
 pub mod proxy;
 pub mod renderer;
 pub mod shader;
+pub mod shortcuts;
 pub mod spotify;
 pub mod stream;
 pub mod sync;

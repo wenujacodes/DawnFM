@@ -67,7 +67,7 @@ pub enum Req {
     ServerQueue,
     /// Save a song's audio to the downloads folder. `for_video`: the music video it's the
     /// song version of, which then plays it from the file (offline too).
-    Download { track: Box<Track>, for_video: Option<String> },
+    Download { track: Box<Track>, for_video: Option<String>, batch: Option<u64> },
     Lyrics(Box<Track>),
     /// Romanization and translation for the lyric lines of one source.
     LyricsExtras { video_id: String, source: String, lines: Vec<String>, lang: Option<String>, target: String },
@@ -204,6 +204,12 @@ pub struct SearchResults {
     pub playlists: Vec<Card>,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TrackDates {
+    pub release_date: Option<String>,
+    pub added_at: Option<String>,
+}
+
 /// An album or playlist page.
 pub struct Collection {
     pub id: String,
@@ -224,6 +230,8 @@ pub struct Collection {
     pub count: Option<u64>,
     /// The account's own playlist (editable), not one saved from someone else.
     pub owned: bool,
+    /// Release / added timestamps keyed by track ID, when reported by the source.
+    pub track_dates: std::collections::HashMap<String, TrackDates>,
 }
 
 impl Collection {
@@ -1005,18 +1013,31 @@ impl Backend {
                     let tracks = ytm::play_mix(api, &seed, me).await?;
                     Resp::PlayQueue { target: Target::Playlist(seed.playlist_id), tracks }
                 }
-                Req::Download { track: t, for_video } => {
-                    let Some(job) = crate::downloads::DownloadJob::start(&t) else { return Ok(None) };
+                Req::Download { track: t, for_video, batch } => {
+                    let Some(job) = crate::downloads::DownloadJob::start_in_batch(&t, batch) else { return Ok(None) };
                     self.wake();
-                    let path = tokio::select! {
+                    let res = tokio::select! {
                         biased;
                         _ = job.cancelled() => {
                             log::info!("download {}: cancelled", t.id);
                             return Ok(None);
                         }
-                        res = self.download(&t, for_video, &job) => res?,
+                        res = self.download(&t, for_video, &job) => res,
                     };
-                    Resp::Downloaded { title: t.title, path }
+                    match res {
+                        Ok(path) => {
+                            if let Some(b) = batch {
+                                crate::downloads::mark_batch_done(b);
+                            }
+                            Resp::Downloaded { title: t.title, path }
+                        }
+                        Err(e) => {
+                            if batch.is_some() {
+                                crate::downloads::cancel(&t.id);
+                            }
+                            return Err(e);
+                        }
+                    }
                 }
                 Req::Play { video_id, generation, at, report, extra } => {
                     let PlayExtra { song_of, song, track } = *extra;
@@ -1737,7 +1758,8 @@ impl Backend {
         Ok(shared)
     }
 
-    /// Resolves a fresh URL from the same source and format, for a download that got a 403.
+    /// Resolves a fresh URL from the same source and format, for a download that got a 403
+    /// or connection failure.
     fn refresher(&self, source: Source, video_id: &str, stream: &ResolvedStream, track: Option<Track>) -> stream::Refresh {
         let (format, itag, size) = (stream.format.clone(), stream.itag, stream.size);
         let (this, id) = (self.clone(), video_id.to_owned());
@@ -1745,7 +1767,27 @@ impl Backend {
             let (this, id, track) = (this.clone(), id.clone(), track.clone());
             let format = format.clone();
             Box::pin(async move {
-                let s = this.resolve_from(source, &id, itag.as_slice(), track.as_ref()).await?;
+                crate::proxy::rebuild_http();
+                let s = match this.resolve_from(source, &id, itag.as_slice(), track.as_ref()).await {
+                    Ok(s) => s,
+                    Err(e) if source == Source::VisionOs && this.api.account().is_some() => {
+                        log::info!("{id}: visionOS refresh failed ({e:#}); falling back to signed-in player");
+                        if !this.jsc.ready()
+                            && let Err(warm_err) = this.jsc.warm(&this.http()).await
+                        {
+                            log::warn!("solver warm-up failed: {warm_err:#}");
+                        }
+                        let itags = itag.as_slice();
+                        match this.resolve_from(Source::WebMusic, &id, itags, track.as_ref()).await {
+                            Ok(s) => s,
+                            Err(web_err) => {
+                                log::warn!("web music refresh failed for {id} ({web_err:#}); using yt-dlp");
+                                this.resolve_from(Source::YtDlp, &id, itags, track.as_ref()).await?
+                            }
+                        }
+                    }
+                    Err(e) => return Err(e),
+                };
                 // The buffer is laid out for the format it started with.
                 anyhow::ensure!(s.format == format && s.size == size, "the stream changed format or length");
                 Ok(s.url)
@@ -1834,19 +1876,31 @@ impl Backend {
         }
         match self.resolve_from(Source::VisionOs, video_id, quality.public_itags(download), None).await {
             Ok(s) => Ok((Source::VisionOs, s)),
-            // Age-restricted or Premium-only: only signed-in web players get it.
-            Err(e) if needs_account(&e) => {
-                log::info!("{video_id} needs a signed-in player ({e:#})");
-                let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
-                if self.is_premium(&session).await {
-                    match self.resolve_from(Source::WebMusic, video_id, quality.aac_itags(), None).await {
-                        Ok(s) => return Ok((Source::WebMusic, s)),
-                        Err(e) => log::warn!("web music player failed ({e:#}); using yt-dlp"),
+            // Age-restricted, Premium-only, or VPN-blocked: fall back to the signed-in player.
+            Err(e) => {
+                let Some(session) = self.api.account() else {
+                    if needs_account(&e) {
+                        anyhow::bail!("sign in to play this song");
                     }
+                    return Err(e);
+                };
+                log::info!("{video_id}: visionOS player failed ({e:#}); trying signed-in player");
+                if !self.jsc.ready()
+                    && let Err(warm_err) = self.jsc.warm(&self.http()).await
+                {
+                    log::warn!("solver warm-up failed: {warm_err:#}");
+                }
+                let itags = if self.is_premium(&session).await {
+                    quality.aac_itags()
+                } else {
+                    quality.public_itags(download)
+                };
+                match self.resolve_from(Source::WebMusic, video_id, itags, None).await {
+                    Ok(s) => return Ok((Source::WebMusic, s)),
+                    Err(web_err) => log::warn!("web music player failed ({web_err:#}); using yt-dlp"),
                 }
                 Ok((Source::YtDlp, self.resolve_from(Source::YtDlp, video_id, quality.aac_itags(), None).await?))
             }
-            Err(e) => Err(e),
         }
     }
 
@@ -1875,7 +1929,8 @@ impl Backend {
             Source::VisionOs => plain(self.visionos_stream(video_id, itags).await?, innertube::UA),
             Source::WebMusic => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("signed out"))?;
-                plain(session.audio_stream(&self.http(), &self.jsc, video_id, itags).await?, webmusic::UA)
+                let vd = self.api.visitor_data(false).await.ok();
+                plain(session.audio_stream_with_visitor(&self.http(), &self.jsc, video_id, itags, vd.as_deref()).await?, webmusic::UA)
             }
             Source::YtDlp => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
@@ -1979,7 +2034,7 @@ impl Backend {
         let vd = self.api.visitor_data(false).await?;
         match innertube::audio_stream_with_itags(&self.http(), video_id, &vd, itags).await {
             Ok(s) => Ok(s),
-            Err(e) if needs_account(&e) => Err(e),
+            Err(e) if needs_account(&e) && self.api.account().is_some() => Err(e),
             Err(e) => {
                 // A stale/flagged visitor ID is the usual cause; retry once with a fresh one.
                 log::info!("visionOS player: {e:#}; retrying with new visitor data");
@@ -2185,7 +2240,7 @@ fn unreported(id: &str, e: Option<anyhow::Error>) {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     VisionOs,
     WebMusic,

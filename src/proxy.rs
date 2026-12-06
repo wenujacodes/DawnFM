@@ -131,6 +131,7 @@ pub fn apply(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
 /// 0 = no name (the proxy's own choice).
 static CIRCUIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static HTTP: std::sync::RwLock<Option<reqwest::Client>> = std::sync::RwLock::new(None);
+static HTTP_IPV4: std::sync::RwLock<Option<reqwest::Client>> = std::sync::RwLock::new(None);
 
 /// The client for YouTube Music and its streams. It's rebuilt when `new_circuit`
 /// picks another exit: pooled connections would otherwise stay on the old one.
@@ -141,7 +142,32 @@ pub fn http() -> reqwest::Client {
     HTTP.write_unpoisoned().get_or_insert_with(|| build_for(CIRCUIT.load(std::sync::atomic::Ordering::Relaxed))).clone()
 }
 
+/// An IPv4-only variant of [`http`] for direct connections, used when dual-stack
+/// IPv6 causes mismatches (e.g. VPNs that don't tunnel IPv6, leading to 403s).
+pub fn http_ipv4() -> reqwest::Client {
+    if let Some(c) = HTTP_IPV4.read_unpoisoned().as_ref() {
+        return c.clone();
+    }
+    HTTP_IPV4
+        .write_unpoisoned()
+        .get_or_insert_with(|| build_client(CIRCUIT.load(std::sync::atomic::Ordering::Relaxed), true))
+        .clone()
+}
+
+/// Rebuild the cached global `reqwest::Client`, clearing any stale pooled TCP
+/// connections or DNS cache (e.g. after connecting or disconnecting a VPN).
+pub fn rebuild_http() {
+    let n = CIRCUIT.load(std::sync::atomic::Ordering::Relaxed);
+    *HTTP.write_unpoisoned() = Some(build_for(n));
+    *HTTP_IPV4.write_unpoisoned() = None;
+}
+
 fn build_for(n: u32) -> reqwest::Client {
+    build_client(n, false)
+}
+
+fn build_client(n: u32, ipv4_only: bool) -> reqwest::Client {
+    let has_proxy = active().resolve().is_some() || env_proxy().is_some();
     let b = match (n, active().resolve()) {
         (1.., Some(mut p)) => {
             let _ = p.set_username(&format!("ytm-rs-{n}"));
@@ -150,7 +176,12 @@ fn build_for(n: u32) -> reqwest::Client {
         }
         _ => apply(reqwest::Client::builder()),
     };
-    b.connect_timeout(Duration::from_secs(if active().resolve().is_some() { 15 } else { 5 }))
+    let b = if ipv4_only && !has_proxy {
+        b.local_address(std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED))
+    } else {
+        b
+    };
+    b.connect_timeout(Duration::from_secs(if has_proxy { 15 } else { 10 }))
         // Google keeps an idle connection open at least 150 s: keeping ours 120 s saves
         // the next song's `/player` call and stream a fresh TLS handshake each.
         .pool_idle_timeout(Duration::from_secs(120))
@@ -193,6 +224,7 @@ pub async fn new_circuit(available: impl AsyncFn(&reqwest::Client) -> bool) -> b
             log::info!("proxy: switched to another exit (circuit {n})");
             CIRCUIT.store(n, Relaxed);
             *HTTP.write_unpoisoned() = Some(c);
+            *HTTP_IPV4.write_unpoisoned() = None;
             return true;
         }
     }

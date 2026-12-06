@@ -192,32 +192,20 @@ impl App {
                 self.toast(format!("Downloading \u{201c}{}\u{201d}", track.title));
                 // The song version playing for a music video: that video plays the file too.
                 let for_video = if self.playing_as().is_some_and(|s| s.id == track.id) { self.current_id().map(str::to_owned) } else { None };
-                self.backend.request(Req::Download { track: Box::new(track), for_video });
+                self.backend.request(Req::Download { track: Box::new(track), for_video, batch: None });
             }
             Action::DownloadMany(tracks) => {
-                let missing: Vec<Track> = tracks.into_iter().filter(|t| crate::downloads::path(&t.id).is_none()).collect();
-                if missing.is_empty() {
-                    self.toast("Already downloaded");
-                    return;
-                }
-                if missing.len() == 1 {
-                    let track = missing.into_iter().next().unwrap();
-                    self.toast(format!("Downloading \u{201c}{}\u{201d}", track.title));
-                    let for_video = if self.playing_as().is_some_and(|s| s.id == track.id) { self.current_id().map(str::to_owned) } else { None };
-                    self.backend.request(Req::Download { track: Box::new(track), for_video });
-                } else {
-                    self.toast(format!("Downloading {} songs…", missing.len()));
-                    let playing_as_id = self.playing_as().map(|s| s.id.clone());
-                    let cur_id = self.current_id().map(str::to_owned);
-                    for track in missing {
-                        let for_video = if playing_as_id.as_deref() == Some(track.id.as_str()) { cur_id.clone() } else { None };
-                        self.backend.request(Req::Download { track: Box::new(track), for_video });
-                    }
-                }
+                self.download_batch_many(None, tracks);
             }
             Action::DownloadAlbum(id) => {
-                if let Some(tracks) = self.opened(&id).map(|opened| opened.c.tracks.clone()).filter(|tracks| !tracks.is_empty()) {
-                    self.actions.push(Action::DownloadMany(tracks));
+                if let Some(opened) = self.opened(&id)
+                    && !opened.c.tracks.is_empty()
+                {
+                    let title = (!opened.c.title.trim().is_empty())
+                        .then(|| opened.c.title.clone())
+                        .unwrap_or_else(|| if opened.c.is_album { "Album" } else { "Playlist" }.to_owned());
+                    let tracks = opened.c.tracks.clone();
+                    self.download_batch_many(Some(title), tracks);
                 } else {
                     self.pending_album_download = Some(id.clone());
                     self.toast("Loading album for download…");
@@ -399,39 +387,100 @@ impl App {
         }
     }
 
+    pub(super) fn download_batch_many(&mut self, title: Option<String>, tracks: Vec<Track>) {
+        let missing: Vec<Track> = tracks.into_iter().filter(|t| crate::downloads::path(&t.id).is_none()).collect();
+        if missing.is_empty() {
+            self.toast("Already downloaded");
+            return;
+        }
+        if missing.len() == 1 {
+            let track = missing.into_iter().next().unwrap();
+            self.toast(format!("Downloading \u{201c}{}\u{201d}", track.title));
+            let for_video = if self.playing_as().is_some_and(|s| s.id == track.id) { self.current_id().map(str::to_owned) } else { None };
+            self.backend.request(Req::Download { track: Box::new(track), for_video, batch: None });
+            return;
+        }
+        let batch_title = title
+            .filter(|t| !t.trim().is_empty())
+            .or_else(|| {
+                if matches!(self.page, Page::Album(_) | Page::Playlist(_)) {
+                    self.current_collection().map(|c| c.title.clone()).filter(|t| !t.trim().is_empty())
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| format!("{} songs", missing.len()));
+        let batch_id = crate::downloads::start_batch(&batch_title, missing.len());
+        self.toast(format!("Downloading {} songs…", missing.len()));
+        let playing_as_id = self.playing_as().map(|s| s.id.clone());
+        let cur_id = self.current_id().map(str::to_owned);
+        for track in missing {
+            let for_video = if playing_as_id.as_deref() == Some(track.id.as_str()) { cur_id.clone() } else { None };
+            self.backend.request(Req::Download { track: Box::new(track), for_video, batch: Some(batch_id) });
+        }
+    }
+
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.capturing_shortcut.is_some() {
+            return;
+        }
         let typing = ctx.egui_wants_keyboard_input();
         // In a text box, ⌘ with the arrows moves the cursor to line ends (and the text's
         // ends) instead; on a focused button or slider they still skip and change the volume.
         let editing = ctx.text_edit_focused();
+        let shortcuts = &self.shortcuts;
+        let allows = |id: crate::shortcuts::ShortcutId| -> bool {
+            let Some(b) = shortcuts.get(id).map(crate::shortcuts::Binding::normalize) else {
+                return false;
+            };
+            let has_mod = b.command || b.ctrl || b.alt;
+            if typing && !has_mod {
+                return false;
+            }
+            if editing
+                && matches!(
+                    b.key,
+                    egui::Key::ArrowLeft
+                        | egui::Key::ArrowRight
+                        | egui::Key::ArrowUp
+                        | egui::Key::ArrowDown
+                        | egui::Key::Backspace
+                        | egui::Key::Delete
+                        | egui::Key::Enter
+                        | egui::Key::Tab
+                        | egui::Key::Home
+                        | egui::Key::End
+                )
+            {
+                return false;
+            }
+            true
+        };
+        use crate::shortcuts::ShortcutId;
         let i = ctx.input(|i| {
-            // Plain keys only: ⌘L and ⌘F are their own shortcuts, ⌘Q quits.
-            let k = |key| !typing && i.modifiers == egui::Modifiers::NONE && i.key_pressed(key);
-            // ⌘ on macOS (`command` is Ctrl elsewhere).
-            let cmd = |key| !editing && i.modifiers.command && i.key_pressed(key);
+            let hit = |id| allows(id) && shortcuts.matches(id, i);
+            let hit_once = |id| allows(id) && shortcuts.matches_no_repeat(id, i);
             (
-                k(egui::Key::Space),
-                i.pointer.button_pressed(egui::PointerButton::Extra1)
-                    || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowLeft)),
-                i.pointer.button_pressed(egui::PointerButton::Extra2)
-                    || (i.modifiers.alt && i.key_pressed(egui::Key::ArrowRight)),
-                cmd(egui::Key::ArrowRight),
-                cmd(egui::Key::ArrowLeft),
-                k(egui::Key::L),
-                k(egui::Key::Q),
-                k(egui::Key::F),
+                hit(ShortcutId::TogglePlay),
+                i.pointer.button_pressed(egui::PointerButton::Extra1) || hit(ShortcutId::Back),
+                i.pointer.button_pressed(egui::PointerButton::Extra2) || hit(ShortcutId::Forward),
+                hit(ShortcutId::NextTrack),
+                hit(ShortcutId::PrevTrack),
+                hit(ShortcutId::NowPlayingLyrics),
+                hit(ShortcutId::NowPlayingUpNext),
+                hit(ShortcutId::Fullscreen),
                 // Holding Escape must not dismiss Now Playing and then exit fullscreen.
                 i.events.iter().any(|e| matches!(e, egui::Event::Key {
                     key: egui::Key::Escape, pressed: true, repeat: false, ..
                 })),
-                cmd(egui::Key::ArrowUp),
-                cmd(egui::Key::ArrowDown),
+                hit(ShortcutId::VolumeUp),
+                hit(ShortcutId::VolumeDown),
                 // Once per press: holding it doesn't flip back and forth.
-                i.events.iter().any(|e| matches!(e, egui::Event::Key { key: egui::Key::M, pressed: true, repeat: false, modifiers, .. } if modifiers.command && modifiers.alt)),
-                cmd(egui::Key::L),
-                i.modifiers.command && i.key_pressed(egui::Key::Comma),
-                cmd(egui::Key::W),
-                cmd(egui::Key::F),
+                hit_once(ShortcutId::MiniPlayer),
+                hit(ShortcutId::ToggleLyrics),
+                hit(ShortcutId::Settings),
+                hit(ShortcutId::QuitWindow),
+                hit(ShortcutId::Search),
             )
         });
         let (space, back, fwd, next, prev, lyr, queue, full, esc, vol_up, vol_down, mini, lyr_panel, settings, close_w, find) = i;
@@ -509,7 +558,7 @@ impl App {
         if close_w {
             self.quit(ctx);
         }
-    if vol_up || vol_down {
+        if vol_up || vol_down {
             let v = (self.audio.volume() + if vol_up { 0.05 } else { -0.05 }).clamp(0.0, 1.0);
             self.audio.set_volume(v);
         }

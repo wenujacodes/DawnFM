@@ -312,7 +312,21 @@ impl App {
                     }
                 }
             }
-            Resp::Collection { load, c, more } => self.collection_in(load, c, more),
+            Resp::Collection { load, c, more } => {
+                let pending_title = (!more && self.pending_album_download.as_deref() == Some(c.id.as_str())).then(|| {
+                    (!c.title.trim().is_empty())
+                        .then(|| c.title.clone())
+                        .unwrap_or_else(|| if c.is_album { "Album" } else { "Playlist" }.to_owned())
+                });
+                self.collection_in(load, c, more);
+                if let Some(title) = pending_title
+                    && self.pending_album_download.is_none()
+                    && matches!(self.actions.last(), Some(Action::DownloadMany(_)))
+                    && let Some(Action::DownloadMany(tracks)) = self.actions.pop()
+                {
+                    self.download_batch_many(Some(title), tracks);
+                }
+            }
             Resp::CollectionMore { id, load, tracks, set_ids, more } => self.collection_more(id, load, tracks, set_ids, more),
             Resp::ArtistPhoto { id, thumbs } => {
                 self.artist_photos.insert(id, thumbs);
@@ -489,6 +503,10 @@ impl App {
                 }
             }
             Resp::Radio { seed, tracks } => {
+                if !self.radio_pending || self.queue.index.is_none() {
+                    self.radio_pending = false;
+                    return;
+                }
                 self.radio_pending = false;
                 let was_at_end = self.queue.add_radio(&seed, tracks);
                 if was_at_end && self.queue.index.is_some() && !self.buffering && !self.playing() {
@@ -643,6 +661,7 @@ impl App {
                     None => {
                         // Everything reloads as after signing in, but it's the same sign-in
                         // with the same channels: only which one is used changed.
+                        self.clear_playback();
                         let channels = self.channels.take().map(|c| crate::backend::Channels { current: page_id, epoch, ..c });
                         let asked = self.channels_asked;
                         self.on_resp(Resp::LoggedIn(true), now);
@@ -655,8 +674,14 @@ impl App {
             Resp::SpotifyAuth { username, challenge, message } => {
                 self.spotify_auth_busy = false;
                 let was_signed_in = self.spotify_user.is_some();
+                let was_logged_in = self.logged_in;
+                let was_spotify_mode = self.spotify_mode;
                 self.spotify_user = username.clone();
                 self.spotify_challenge = challenge;
+                let now_signed_in = self.spotify_user.is_some();
+                if was_signed_in != now_signed_in || (now_signed_in && (was_logged_in || !was_spotify_mode)) {
+                    self.clear_playback();
+                }
                 if let Some(_u) = username {
                     self.spotify_code.clear();
                     self.spotify_password.clear();
@@ -897,6 +922,8 @@ impl App {
     /// Signed in or out: what belonged to the last account goes, and the new one's home,
     /// library and likes load.
     fn on_logged_in(&mut self, v: bool, now: f64) {
+        let was_logged_in = self.logged_in;
+        let was_spotify_mode = self.spotify_mode;
         self.logged_in = v;
         if v {
             self.spotify_user = None;
@@ -909,6 +936,9 @@ impl App {
             }
             self.spotify_mode = false;
             self.queue.clear_smart_shuffle();
+        }
+        if was_logged_in != v || (v && was_spotify_mode) {
+            self.clear_playback();
         }
         self.channels = None;
         self.channels_asked = None;

@@ -1404,6 +1404,43 @@ pub fn track_bpm_key(t: &Track) -> (u16, &'static str) {
     (bpm, key)
 }
 
+/// Formats downloaded byte progress in megabytes (using 1024 * 1024).
+pub fn format_download_mb(bytes: u64, total_bytes: Option<u64>) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    if let Some(total) = total_bytes.filter(|&total| total > 0) {
+        format!("{:.1} / {:.1} MB", bytes as f64 / MB, total as f64 / MB)
+    } else if bytes > 0 {
+        format!("{:.1} MB", bytes as f64 / MB)
+    } else {
+        String::new()
+    }
+}
+
+fn paint_download_ring(ui: &Ui, ring: Pos2, fraction: Option<f32>, hovered: bool) {
+    if hovered {
+        ui.painter().circle_filled(ring, 11.0, theme::glass(0.24));
+        ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(1.5, theme::glass(0.45)));
+        icon_at(ui, ring, theme::icon::X, 11.5, theme::text());
+    } else {
+        ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(2.0, theme::glass(0.22)));
+        match fraction {
+            Some(fraction) if fraction < 1.0 => {
+                let points = (0..=32).map(|step| {
+                    let angle = std::f32::consts::TAU * fraction * step as f32 / 32.0 - std::f32::consts::FRAC_PI_2;
+                    ring + Vec2::angled(angle) * 11.0
+                }).collect();
+                ui.painter().add(egui::Shape::line(points, egui::Stroke::new(2.0, theme::text())));
+                let percent = (fraction * 100.0) as u8;
+                ui.painter().text(ring, Align2::CENTER_CENTER, format!("{percent}"), theme::regular(8.0), theme::text());
+            }
+            _ => {
+                let spinner = Rect::from_center_size(ring, Vec2::splat(16.0));
+                egui::Spinner::new().size(16.0).paint_at(ui, spinner);
+            }
+        }
+    }
+}
+
 /// An in-progress download, with a compact form for the sidebar.
 pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, compact: bool) -> Response {
     let track = &download.track;
@@ -1432,6 +1469,7 @@ pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, 
     let cover = Rect::from_center_size(pos2(rect.left() + 8.0 + cover_size / 2.0, rect.center().y), Vec2::splat(cover_size));
     let x = cover.right() + 10.0;
     let width = ring.x - x - 16.0;
+    let mb = format_download_mb(download.bytes, download.total_bytes);
     {
         let mut content = ui.new_child(egui::UiBuilder::new().max_rect(rect));
         if !compact {
@@ -1440,9 +1478,21 @@ pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, 
         let ui = &content;
         paint_cover(ui, cover, &track.thumbs, theme::thumb_radius(), 1.0);
         text_at(ui, pos2(x, rect.center().y - 16.0), &track.title, theme::semibold(13.0), theme::text(), width);
-        let mut details = track.artist_line();
+        let mut details = if compact {
+            let artist = track.artist_line();
+            if mb.is_empty() {
+                artist
+            } else if artist.is_empty() {
+                mb.clone()
+            } else {
+                format!("{mb} · {artist}")
+            }
+        } else {
+            track.artist_line()
+        };
         if !compact {
             for detail in [
+                (!mb.is_empty()).then(|| mb.clone()),
                 track.album.as_ref().map(|album| album.name.clone()),
                 track.plays.map(|plays| format!("{} plays", crate::backend::compact(plays))),
                 track.duration.map(super::fmt_time),
@@ -1457,32 +1507,20 @@ pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, 
     }
 
     let status = match download.fraction {
-        Some(fraction) if fraction < 1.0 => format!("Downloading · {}%", (fraction * 100.0) as u8),
-        Some(_) => "Saving…".into(),
-        None => "Preparing download…".into(),
-    };
-    if cancel_resp.hovered() {
-        ui.painter().circle_filled(ring, 11.0, theme::glass(0.24));
-        ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(1.5, theme::glass(0.45)));
-        icon_at(ui, ring, theme::icon::X, 11.5, theme::text());
-    } else {
-        ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(2.0, theme::glass(0.22)));
-        match download.fraction {
-            Some(fraction) if fraction < 1.0 => {
-                let points = (0..=32).map(|step| {
-                    let angle = std::f32::consts::TAU * fraction * step as f32 / 32.0 - std::f32::consts::FRAC_PI_2;
-                    ring + Vec2::angled(angle) * 11.0
-                }).collect();
-                ui.painter().add(egui::Shape::line(points, egui::Stroke::new(2.0, theme::text())));
-                let percent = (fraction * 100.0) as u8;
-                ui.painter().text(ring, Align2::CENTER_CENTER, format!("{percent}"), theme::regular(8.0), theme::text());
-            }
-            _ => {
-                let spinner = Rect::from_center_size(ring, Vec2::splat(16.0));
-                egui::Spinner::new().size(16.0).paint_at(ui, spinner);
+        Some(fraction) if fraction < 1.0 => {
+            let pct = (fraction * 100.0) as u8;
+            if mb.is_empty() {
+                format!("Downloading · {pct}%")
+            } else {
+                format!("Downloading · {pct}% ({mb})")
             }
         }
-    }
+        Some(_) => {
+            if mb.is_empty() { "Saving…".into() } else { format!("Saving… ({mb})") }
+        }
+        None => "Preparing download…".into(),
+    };
+    paint_download_ring(ui, ring, download.fraction, cancel_resp.hovered());
     let name = format!("{} · {status}", track.title);
     if compact {
         named(response, &name).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name)
@@ -1490,6 +1528,74 @@ pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, 
         response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
         if cancel_resp.hovered() { response } else { response.on_hover_text(name) }
     }
+}
+
+/// An expandable grouped batch download row (album or playlist), with a compact form for the sidebar.
+pub fn download_batch_row(ui: &mut Ui, batch: &crate::downloads::DownloadBatchProgress, expanded: bool, compact: bool) -> Response {
+    let height = if compact { 46.0 } else { ROW_H };
+    let (rect, base) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+    let ring = pos2(rect.right() - 19.0, rect.center().y);
+    let ring_rect = Rect::from_center_size(ring, Vec2::splat(24.0));
+    let cancel_id = ui.scope_id().with(("download-batch-cancel", compact, batch.id));
+    let cancel_resp = named(ui.interact(ring_rect, cancel_id, Sense::click()), "Cancel batch download")
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text("Cancel batch download");
+    if cancel_resp.clicked() {
+        crate::downloads::cancel_batch(batch.id);
+        ui.ctx().request_repaint();
+    }
+    let hit_rect = Rect::from_min_max(rect.min, pos2((ring_rect.left() - 2.0).max(rect.left()), rect.bottom()));
+    let response = ui.interact(hit_rect, base.id.with("batch-row"), Sense::click());
+    if compact {
+        ui.painter().rect_filled(rect, theme::thumb_radius(), theme::glass(if base.contains_pointer() { 0.12 } else { 0.07 }));
+    } else if response.hovered() {
+        ui.painter().rect_filled(rect, 8.0, theme::glass(0.06));
+    }
+
+    let cover_size = height - 14.0;
+    let cover = Rect::from_center_size(pos2(rect.left() + 8.0 + cover_size / 2.0, rect.center().y), Vec2::splat(cover_size));
+    let thumbs: &[Thumb] = batch.items.first().map_or(&[], |item| item.track.thumbs.as_slice());
+    paint_cover(ui, cover, thumbs, theme::thumb_radius(), 1.0);
+
+    let chev_x = ring_rect.left() - 10.0;
+    let chev_icon = if expanded { icon::CHEVRON_DOWN } else { icon::CHEVRON_RIGHT };
+    let chev_color = if response.hovered() { theme::text() } else { theme::text_dim() };
+    icon_at(ui, pos2(chev_x, rect.center().y), chev_icon, 11.0, chev_color);
+
+    let x = cover.right() + 10.0;
+    let width = (chev_x - x - 8.0).max(20.0);
+    text_at(ui, pos2(x, rect.center().y - 16.0), &batch.title, theme::semibold(13.0), theme::text(), width);
+
+    let total_active_bytes: u64 = batch.items.iter().map(|item| item.bytes).sum();
+    let mb = if total_active_bytes > 0 {
+        format_download_mb(total_active_bytes, None)
+    } else {
+        String::new()
+    };
+    let counts = format!("{}/{} downloaded", batch.done, batch.total);
+    let subtitle = if mb.is_empty() {
+        counts.clone()
+    } else if compact {
+        format!("{}/{} · {mb}", batch.done, batch.total)
+    } else {
+        format!("{counts} · {mb}")
+    };
+    text_at(ui, pos2(x, rect.center().y + 1.0), &subtitle, theme::regular(11.5), theme::text_dim(), width);
+
+    let active_frac: f32 = batch
+        .items
+        .iter()
+        .filter_map(|item| item.fraction)
+        .map(|f| f.clamp(0.0, 1.0))
+        .sum();
+    let has_progress = batch.done > 0 || batch.items.iter().any(|item| item.fraction.is_some());
+    let aggregate = ((batch.done as f32 + active_frac) / batch.total.max(1) as f32).clamp(0.0, 1.0);
+    paint_download_ring(ui, ring, has_progress.then_some(aggregate), cancel_resp.hovered());
+
+    let status = if mb.is_empty() { counts } else { format!("{counts} · {mb}") };
+    let name = format!("{} · {status}", batch.title);
+    let response = named(response, &name).on_hover_cursor(egui::CursorIcon::PointingHand);
+    if cancel_resp.hovered() { response } else { response.on_hover_text(name) }
 }
 
 pub(super) const FAVOURITE_STAR: Color32 = Color32::from_rgb(255, 204, 64);
@@ -1592,26 +1698,19 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         if o.current {
             ui.painter().rect_filled(img, tr, theme::shade(0.45));
             equalizer(ui, img.shrink(10.0), o.time, o.playing, Color32::WHITE);
-        } else if h > 0.5 && o.selected.is_none() && !o.pick && !o.hide_cover_favourite {
-            ui.painter().rect_filled(img, tr, theme::shade(0.5));
-            favourite_star(ui, img, base.id.with("favourite"), t, o.liked, acts);
         }
         x += 54.0;
     }
     let right = if o.draggable { rect.right() - 36.0 } else { rect.right() - 20.0 };
     let dur_w = 56.0;
     // Breathing room between the texts and the length at the row's end.
-    let dur_gap = 18.0;
+    let dur_gap = 34.0;
     let avail = right - dur_w - x;
     let wide = avail > 520.0;
     // Wide album rows lay out title, artist, play count and length in columns.
-    // Other lists can opt in to displaying the play count.
+    // Every song list shows the play count alongside the duration whenever available.
     let album_row = o.is_album || (o.number.is_some() && !o.show_album);
-    let plays_text: Option<String> = if album_row || o.show_plays {
-        t.plays.map(crate::backend::compact)
-    } else {
-        None
-    };
+    let plays_text: Option<String> = t.plays.map(crate::backend::compact);
     let plays_w = if plays_text.is_some() { 64.0 } else { 0.0 };
     // The play count column sits before the length, with a gap between them.
     let plays_right = right - dur_w - if plays_text.is_some() { dur_gap } else { 0.0 };
@@ -2250,5 +2349,128 @@ mod tests {
         }).collect());
         assert!(!played);
         assert!(matches!(actions.as_slice(), [Action::Like(track, false)] if track.id == "test"));
+    }
+
+    #[test]
+    fn format_download_mb_formats_known_unknown_and_zero_totals() {
+        let mb = 1024 * 1024;
+        assert_eq!(format_download_mb(0, None), "");
+        assert_eq!(format_download_mb(0, Some(0)), "");
+        assert_eq!(format_download_mb(mb * 2 + mb / 2, None), "2.5 MB");
+        assert_eq!(format_download_mb(mb * 2, Some(mb * 5)), "2.0 / 5.0 MB");
+    }
+
+    fn collect_texts(shapes: &[egui::epaint::ClippedShape]) -> Vec<String> {
+        fn walk(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(ts) => out.push(ts.galley.text().to_owned()),
+                egui::Shape::Vec(list) => {
+                    for s in list {
+                        walk(s, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        for clipped in shapes {
+            walk(&clipped.shape, &mut out);
+        }
+        out
+    }
+
+    #[test]
+    fn hovering_album_art_does_not_draw_favourite_star_and_shows_plays() {
+        let ctx = egui::Context::default();
+        let track = Track {
+            id: "song1".into(),
+            title: "Blinding Lights".into(),
+            artists: Vec::new(),
+            album: None,
+            duration: Some(200),
+            thumbs: Vec::new(),
+            track_nr: None,
+            plays: Some(1_500_000),
+            music_video: false,
+            explicit: false,
+        };
+        let opts = RowOpts { number: None, liked: true, ..Default::default() };
+        let mut actions = Vec::new();
+        let mut clicked_row = false;
+        let mut run = |events, clicked: &mut bool| -> (Vec<String>, Pos2) {
+            let mut cover_center = Pos2::ZERO;
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 400.0))),
+                events,
+                ..Default::default()
+            }, |ui| {
+                let response = track_row(ui, &track, &opts, &mut actions);
+                cover_center = pos2(response.rect.left() + 30.0, response.rect.center().y);
+                *clicked |= response.clicked();
+            });
+            let texts = collect_texts(&output.shapes);
+            output.textures_delta.clear();
+            (texts, cover_center)
+        };
+        let (texts, pos) = run(Vec::new(), &mut clicked_row);
+        assert!(texts.iter().any(|t| t == "1.5M"));
+        run(vec![egui::Event::PointerMoved(pos)], &mut clicked_row);
+        run([true, false].into_iter().map(|pressed| egui::Event::PointerButton {
+            pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        }).collect(), &mut clicked_row);
+        assert!(clicked_row);
+        assert!(!actions.iter().any(|a| matches!(a, Action::Like(..))));
+    }
+
+    #[test]
+    fn download_batch_row_renders_counts_and_is_clickable() {
+        let ctx = egui::Context::default();
+        let batch = crate::downloads::DownloadBatchProgress {
+            id: 42,
+            title: "Dawn FM".into(),
+            total: 10,
+            done: 3,
+            items: vec![crate::downloads::DownloadProgress {
+                track: Track {
+                    id: "t1".into(),
+                    title: "Gasoline".into(),
+                    artists: Vec::new(),
+                    album: None,
+                    duration: None,
+                    thumbs: Vec::new(),
+                    track_nr: None,
+                    plays: None,
+                    music_video: false,
+                    explicit: false,
+                },
+                fraction: Some(0.5),
+                bytes: 2 * 1024 * 1024,
+                total_bytes: Some(4 * 1024 * 1024),
+                batch_id: Some(42),
+            }],
+        };
+        let mut clicked = false;
+        let run = |events, clicked: &mut bool| -> (Vec<String>, Pos2) {
+            let mut row_pos = Pos2::ZERO;
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(212.0, 200.0))),
+                events,
+                ..Default::default()
+            }, |ui| {
+                let resp = download_batch_row(ui, &batch, false, true);
+                row_pos = resp.rect.center();
+                *clicked |= resp.clicked();
+            });
+            let texts = collect_texts(&output.shapes);
+            output.textures_delta.clear();
+            (texts, row_pos)
+        };
+        let (texts, row_pos) = run(Vec::new(), &mut clicked);
+        assert!(texts.iter().any(|t| t.contains("3/10")));
+        assert!(texts.iter().any(|t| t.contains("2.0 MB")));
+        run([true, false].into_iter().map(|pressed| egui::Event::PointerButton {
+            pos: row_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
+        }).collect(), &mut clicked);
+        assert!(clicked);
     }
 }

@@ -5,11 +5,14 @@
 //! (Discord rate-limits activity updates). While Discord is closed it only looks for
 //! Discord's socket every 15 s, and backs off when the socket is there but won't connect.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender};
 use discord_rich_presence::activity::{Activity, ActivityType, Assets, Button, StatusDisplayType, Timestamps};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
+
+use crate::sync::MutexExt;
 
 /// Application ID from the Discord Developer Portal. Its name is what Discord shows
 /// as "Listening to <name>" in the profile card.
@@ -24,7 +27,9 @@ const MAX_RETRY: Duration = Duration::from_secs(300);
 
 /// Where the crate looks for `discord-ipc-0`..`9`, so we can skip `connect` (and its
 /// warning) while Discord isn't running.
+#[cfg(not(windows))]
 const ENV_KEYS: [&str; 4] = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"];
+#[cfg(not(windows))]
 const APP_SUBPATHS: [&str; 7] = [
     "",
     "app/com.discordapp.Discord/",
@@ -36,9 +41,27 @@ const APP_SUBPATHS: [&str; 7] = [
 ];
 
 fn socket_exists() -> bool {
-    ENV_KEYS.iter().filter_map(std::env::var_os).map(std::path::PathBuf::from).filter(|b| b.is_dir()).any(|base| {
-        (0..10).any(|i| APP_SUBPATHS.iter().any(|sub| base.join(sub).join(format!("discord-ipc-{i}")).exists()))
-    })
+    #[cfg(windows)]
+    {
+        // `discord-rich-presence` uses Windows named pipes (`\\?\pipe\discord-ipc-{i}`),
+        // not files in %TEMP%. Return true so `c.connect()` actually runs and probes them.
+        true
+    }
+    #[cfg(not(windows))]
+    {
+        ENV_KEYS.iter().filter_map(std::env::var_os).map(std::path::PathBuf::from).filter(|b| b.is_dir()).any(|base| {
+            (0..10).any(|i| APP_SUBPATHS.iter().any(|sub| base.join(sub).join(format!("discord-ipc-{i}")).exists()))
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    Disconnected,
+    Connecting,
+    Connected,
+    NotRunning,
+    Error(String),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -53,86 +76,193 @@ pub struct Presence {
     pub end_ms: Option<i64>,
 }
 
+enum Msg {
+    Set(Option<Presence>),
+    Reconnect,
+}
+
 pub struct Discord {
-    tx: Sender<Option<Presence>>,
+    tx: Sender<Msg>,
+    status: Arc<Mutex<Status>>,
 }
 
 impl Discord {
     pub fn spawn() -> Option<Self> {
+        Self::spawn_with_wake(Arc::new(|| {}))
+    }
+
+    pub fn spawn_with_wake(wake: Arc<dyn Fn() + Send + Sync>) -> Option<Self> {
         let id = std::env::var("YTM_DISCORD_ID").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| CLIENT_ID.to_owned());
         let (tx, rx) = crossbeam_channel::unbounded();
-        std::thread::Builder::new().name("discord".into()).spawn(move || run(&id, rx)).ok()?;
-        Some(Self { tx })
+        let status = Arc::new(Mutex::new(Status::Disconnected));
+        let worker_status = status.clone();
+        std::thread::Builder::new()
+            .name("discord".into())
+            .spawn(move || run(&id, rx, worker_status, Some(wake)))
+            .ok()?;
+        Some(Self { tx, status })
     }
 
     /// `None` clears the status (paused / stopped).
     pub fn set(&self, p: Option<Presence>) {
-        let _ = self.tx.send(p);
+        let _ = self.tx.send(Msg::Set(p));
+    }
+
+    pub fn status(&self) -> Status {
+        self.status.lock_unpoisoned().clone()
+    }
+
+    /// Reset retry backoff and wake the worker to attempt connecting immediately.
+    pub fn reconnect(&self) {
+        let _ = self.tx.send(Msg::Reconnect);
     }
 }
 
-fn run(id: &str, rx: Receiver<Option<Presence>>) {
+fn set_status(status: &Arc<Mutex<Status>>, wake: &Option<Arc<dyn Fn() + Send + Sync>>, next: Status) {
+    let changed = {
+        let mut guard = status.lock_unpoisoned();
+        if *guard == next {
+            false
+        } else {
+            *guard = next;
+            true
+        }
+    };
+    if changed {
+        if let Some(w) = wake {
+            w();
+        }
+    }
+}
+
+fn classify_connect_error(msg: &str) -> Status {
+    let lower = msg.to_ascii_lowercase();
+    if lower.contains("couldn't connect")
+        || lower.contains("could not connect")
+        || lower.contains("not found")
+        || lower.contains("cannot find")
+        || lower.contains("refused")
+        || lower.contains("no such file")
+        || lower.contains("os error 2")
+    {
+        Status::NotRunning
+    } else {
+        Status::Error(msg.to_owned())
+    }
+}
+
+fn run(id: &str, rx: Receiver<Msg>, status: Arc<Mutex<Status>>, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
     let mut client: Option<DiscordIpcClient> = None;
     let mut want: Option<Presence> = None;
     let mut dirty = false;
+    // Connect once on startup even while idle so Settings shows immediate status.
+    let mut need_connect = true;
     let mut next_try = Instant::now();
     let mut backoff = RETRY;
     loop {
-        match rx.recv_timeout(RETRY) {
-            Ok(p) => {
-                // Let a burst (skip, skip, seek) settle, then send only the last state.
-                std::thread::sleep(Duration::from_millis(400));
-                want = rx.try_iter().last().unwrap_or(p);
-                dirty = true;
+        if client.is_none() && (need_connect || dirty) && Instant::now() >= next_try {
+            if !socket_exists() {
+                set_status(&status, &wake, Status::NotRunning);
+                next_try = Instant::now() + RETRY;
+            } else {
+                set_status(&status, &wake, Status::Connecting);
+                let mut c = DiscordIpcClient::new(id);
+                match c.connect() {
+                    Ok(()) => {
+                        log::info!("discord: connected");
+                        client = Some(c);
+                        backoff = RETRY;
+                        need_connect = false;
+                        set_status(&status, &wake, Status::Connected);
+                    }
+                    Err(e) => {
+                        log::warn!("discord: connect failed: {e}");
+                        set_status(&status, &wake, classify_connect_error(&e.to_string()));
+                        // The socket is there or unreachable (Discord closed, starting, or stale).
+                        next_try = Instant::now() + backoff;
+                        backoff = (backoff * 2).min(MAX_RETRY);
+                    }
+                }
+            }
+        }
+
+        if dirty {
+            if let Some(c) = client.as_mut() {
+                let res = match &want {
+                    Some(p) => c.set_activity(activity(p)),
+                    None => c.clear_activity(),
+                };
+                // Read Discord's reply: it reports rejected payloads there, and leaving
+                // replies unread would fill the pipe over a long session.
+                let res = res.and_then(|()| c.recv());
+                match res {
+                    Ok((_, reply)) => {
+                        if reply["evt"] == "ERROR" {
+                            let msg = reply["data"]["message"]
+                                .as_str()
+                                .map(str::to_owned)
+                                .unwrap_or_else(|| reply["data"].to_string());
+                            log::warn!("discord rejected activity: {msg}");
+                            set_status(&status, &wake, Status::Error(msg));
+                        } else {
+                            log::debug!("discord: activity set");
+                            set_status(&status, &wake, Status::Connected);
+                        }
+                        dirty = false;
+                    }
+                    Err(e) => {
+                        log::warn!("discord: {e}; reconnecting");
+                        let _ = c.close();
+                        client = None;
+                        next_try = Instant::now() + RETRY;
+                        let next = if !socket_exists() { Status::NotRunning } else { Status::Disconnected };
+                        set_status(&status, &wake, next);
+                    }
+                }
+            }
+        }
+
+        let wait = if client.is_none() && (need_connect || dirty) {
+            next_try.saturating_duration_since(Instant::now()).max(Duration::from_millis(50))
+        } else {
+            RETRY
+        };
+        match rx.recv_timeout(wait) {
+            Ok(msg) => {
+                let mut reconnecting = matches!(msg, Msg::Reconnect);
+                if let Msg::Set(p) = msg {
+                    want = p;
+                    dirty = true;
+                }
+                if !reconnecting {
+                    // Let a burst (skip, skip, seek) settle, then send only the last state.
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                for m in rx.try_iter() {
+                    match m {
+                        Msg::Set(p) => {
+                            want = p;
+                            dirty = true;
+                        }
+                        Msg::Reconnect => {
+                            reconnecting = true;
+                        }
+                    }
+                }
+                if reconnecting {
+                    if let Some(mut c) = client.take() {
+                        let _ = c.close();
+                    }
+                    backoff = RETRY;
+                    next_try = Instant::now();
+                    need_connect = true;
+                    if want.is_some() {
+                        dirty = true;
+                    }
+                }
             }
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => break,
-        }
-        if !dirty {
-            continue;
-        }
-        if client.is_none() {
-            if Instant::now() < next_try || !socket_exists() {
-                continue;
-            }
-            let mut c = DiscordIpcClient::new(id);
-            match c.connect() {
-                Ok(()) => {
-                    log::info!("discord: connected");
-                    client = Some(c);
-                    backoff = RETRY;
-                }
-                Err(_) => {
-                    // The socket is there but won't answer (Discord starting, or a stale one).
-                    next_try = Instant::now() + backoff;
-                    backoff = (backoff * 2).min(MAX_RETRY);
-                    continue;
-                }
-            }
-        }
-        let c = client.as_mut().expect("connected above");
-        let res = match &want {
-            Some(p) => c.set_activity(activity(p)),
-            None => c.clear_activity(),
-        };
-        // Read Discord's reply: it reports rejected payloads there, and leaving
-        // replies unread would fill the pipe over a long session.
-        let res = res.and_then(|()| c.recv());
-        match res {
-            Ok((_, reply)) => {
-                if reply["evt"] == "ERROR" {
-                    log::warn!("discord rejected activity: {}", reply["data"]);
-                } else {
-                    log::debug!("discord: activity set");
-                }
-                dirty = false;
-            }
-            Err(e) => {
-                log::warn!("discord: {e}; reconnecting");
-                let _ = c.close();
-                client = None;
-                next_try = Instant::now() + RETRY;
-            }
         }
     }
     if let Some(mut c) = client {

@@ -9,7 +9,6 @@ use egui::{
 };
 
 use crate::theme::{self, icon};
-use crate::ui::shell;
 
 use super::{App, widgets};
 
@@ -66,7 +65,7 @@ impl Tab {
                 }
                 super::settings_network(app, ui);
             }
-            Self::Shortcuts => super::settings_shortcuts(ui),
+            Self::Shortcuts => super::settings_shortcuts(app, ui),
             Self::About => {
                 ui.vertical_centered(|ui| {
                     ui.add_space(18.0);
@@ -197,10 +196,11 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
     let ctx = ui.ctx().clone();
     let close = ctx.input(|input| {
         input.viewport().close_requested()
-            || (input.modifiers.command && input.key_pressed(egui::Key::W))
+            || (app.capturing_shortcut.is_none() && input.modifiers.command && input.key_pressed(egui::Key::W))
     });
     if close {
         crate::images::pin_textures(false);
+        app.capturing_shortcut = None;
         app.settings_window_open = false;
         app.settings_window_focus = false;
         ctx.request_repaint_of(ViewportId::ROOT);
@@ -235,7 +235,6 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
     let colour_before = crate::preset::colour().id;
     let prev_mix = theme::push_mode_mix(blend);
     show(app, ui);
-    shell::toast(app, &ctx, ctx.input(|input| input.time));
     theme::push_mode_mix(prev_mix);
     let (changed_after, _) = app.sync_appearance_fade(&ctx, now_instant);
     let colour_changed = crate::preset::colour().id != colour_before;
@@ -327,6 +326,9 @@ fn show(app: &mut App, ui: &mut Ui) {
                 ui.add_space(((width - total) * 0.5 - gap).max(0.0));
                 for tab in Tab::ALL {
                     if tab_button(ui, tab, tab_width, tab == nav.tab).clicked() && tab != nav.tab {
+                        if nav.tab == Tab::Shortcuts {
+                            app.capturing_shortcut = None;
+                        }
                         nav.tab = tab;
                         nav.reset_scroll = true;
                         nav.changed_at = Some(now);

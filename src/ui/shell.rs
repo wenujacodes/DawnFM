@@ -414,16 +414,47 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             });
         }
         if p != Page::Downloads {
-            let downloads = crate::downloads::active();
-            if !downloads.is_empty() {
+            let batches = crate::downloads::active_batches();
+            let singles = crate::downloads::active_singles();
+            if !batches.is_empty() || !singles.is_empty() {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(125));
                 ui.add_space(4.0);
-                ui.label(egui::RichText::new("Downloading").font(theme::semibold(12.0)).color(theme::text_dim()));
+                let heading = if batches.is_empty() {
+                    "Downloading".to_owned()
+                } else {
+                    let done: usize = batches.iter().map(|b| b.done).sum();
+                    let total: usize = batches.iter().map(|b| b.total).sum::<usize>() + singles.len();
+                    format!("Downloading ({done}/{total})")
+                };
+                ui.label(egui::RichText::new(heading).font(theme::semibold(12.0)).color(theme::text_dim()));
                 egui::ScrollArea::vertical().id_salt("sidebar_downloads").max_height(146.0).show(ui, |ui| {
-                    for download in &downloads {
-                        if widgets::download_row(ui, download, true).clicked() {
-                            go_to = Some(Page::Downloads);
+                    for batch in &batches {
+                        let expanded = app.downloads_expanded.contains(&batch.id);
+                        if widgets::download_batch_row(ui, batch, expanded, true).clicked()
+                            && !app.downloads_expanded.remove(&batch.id)
+                        {
+                            app.downloads_expanded.insert(batch.id);
                         }
+                        if expanded {
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin { left: 10, ..egui::Margin::ZERO })
+                                .show(ui, |ui| {
+                                    for item in &batch.items {
+                                        ui.push_id(&item.track.id, |ui| {
+                                            if widgets::download_row(ui, item, true).clicked() {
+                                                go_to = Some(Page::Downloads);
+                                            }
+                                        });
+                                    }
+                                });
+                        }
+                    }
+                    for download in &singles {
+                        ui.push_id(&download.track.id, |ui| {
+                            if widgets::download_row(ui, download, true).clicked() {
+                                go_to = Some(Page::Downloads);
+                            }
+                        });
                     }
                 });
             }
