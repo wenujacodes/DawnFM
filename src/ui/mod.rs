@@ -554,7 +554,6 @@ pub struct App {
     bg_time: f64,
     last_frame: f64,
     search_rect: Option<egui::Rect>,
-    show_welcome: bool,
     search_focused: bool,
     /// Give the search box its focus back (removing a past search takes it away).
     search_refocus: bool,
@@ -1009,11 +1008,6 @@ impl App {
             bg_time: 0.0,
             last_frame: 0.0,
             search_rect: None,
-            // Older releases always saved "repeat". Only a fresh profile needs the card.
-            show_welcome: !logged_in && !spotify_mode && get("welcome_dismissed").map_or_else(
-                || get("repeat").is_none(),
-                |dismissed| dismissed == "0",
-            ),
             search_focused: false,
             search_refocus: false,
             forget_held: false,
@@ -2833,7 +2827,6 @@ impl eframe::App for App {
         };
         storage.set_string("repeat", repeat.into());
         let b = |v: bool| if v { "1" } else { "0" }.to_owned();
-        storage.set_string("welcome_dismissed", b(!self.show_welcome));
         storage.set_string("autoplay", b(self.autoplay));
         storage.set_string("spotify_mode", b(self.spotify_mode));
         storage.set_string("recent_searches", serde_json::to_string(&self.recent_searches).unwrap_or_default());
