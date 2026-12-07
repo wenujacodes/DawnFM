@@ -252,7 +252,11 @@ fn artist_share_rect(hero: Rect) -> Rect {
 }
 
 /// Artist page loading skeleton: cinematic full-width hero header with artist name and action
-/// buttons, followed by latest release card, top song rows, and album shelf.
+/// buttons, followed by latest release card, top song rows, and album shelves.
+///
+/// Every metric here mirrors the real page — hero height, the 132 pt latest-release card,
+/// the 46 pt top-song tiles, and `card_row`'s shelf spacing and card size — so the content
+/// lands where the skeleton was drawn instead of the page jumping as it arrives.
 fn placeholder_artist(app: &mut App, ui: &mut Ui, now: f64) {
     if check_failed(app, ui) {
         return;
@@ -262,8 +266,7 @@ fn placeholder_artist(app: &mut App, ui: &mut Ui, now: f64) {
     let w = ui.available_width();
 
     // ── Hero banner ───────────────────────────────────────────────────────────
-    // Matches the real artist page: (w * 0.48).clamp(340, 560) px tall, fading its own
-    // alpha to transparent so it dissolves cleanly into the backdrop below.
+    // Same height and fade as the real page, so the backdrop doesn't change shape.
     let hero_h = (w * 0.48).clamp(340.0, 560.0);
     let (hero, _) = ui.allocate_exact_size(vec2(w, hero_h), Sense::hover());
     widgets::rect_vfade(ui.painter(), hero, widgets::skeleton_color(now), 0.38);
@@ -271,25 +274,22 @@ fn placeholder_artist(app: &mut App, ui: &mut Ui, now: f64) {
     let share_rect = artist_share_rect(hero);
     sk(ui, share_rect, share_rect.height() * 0.5);
 
-    // ── Name + stats overlay at the base of the hero ──────────────────────────
-    // stats line sits 8 px above the hero bottom; name sits 18 px above that.
+    // ── Button row (58 px spacer below hero, then play + follow pill) ─────────
+    // Laid out before the name overlay, exactly as the real page does.
     let base_x = hero.left() + 28.0;
-    let stats_y  = hero.bottom() - 8.0;
-    let name_bottom_y = stats_y - 18.0;
-    // Name: bold(52) → represent as a tall-ish rect.
-    let name_w = (w * 0.45).clamp(220.0, 400.0);
-    sk(ui, Rect::from_min_max(pos2(base_x, name_bottom_y - 46.0), pos2(base_x + name_w, name_bottom_y)), 8.0);
-    // Stats: semibold(13.5) → one narrow line.
-    sk(ui, Rect::from_min_size(pos2(base_x, stats_y - 13.0), vec2(160.0, 13.0)), 4.0);
-
-    // ── Button row (58 px spacer below hero, then play + subscribe pill) ──────
     let (below, _) = ui.allocate_exact_size(vec2(w, 58.0), Sense::hover());
     let btn_y = below.top() + 26.0;
-    // Play circle: 48 × 48 px
     let play_center = pos2(base_x + 24.0, btn_y);
     sk(ui, Rect::from_center_size(play_center, vec2(48.0, 48.0)), 24.0);
-    // Subscribe pill: typical width ~130 px, 34 px tall
     sk(ui, Rect::from_min_size(pos2(play_center.x + 24.0 + 14.0, btn_y - 17.0), vec2(130.0, 34.0)), 17.0);
+
+    // ── Name + stats overlay at the base of the hero ──────────────────────────
+    // Same baselines as the real page: stats 8 px above the hero bottom, name 18 px above that.
+    let stats_y = hero.bottom() - 8.0;
+    let name_bottom_y = stats_y - 18.0;
+    let name_w = (w * 0.45).clamp(220.0, 400.0);
+    sk(ui, Rect::from_min_max(pos2(base_x, name_bottom_y - 46.0), pos2(base_x + name_w, name_bottom_y)), 8.0);
+    sk(ui, Rect::from_min_size(pos2(base_x, stats_y - 13.0), vec2(160.0, 13.0)), 4.0);
 
     // ── Content sections ──────────────────────────────────────────────────────
     egui::Frame::new()
@@ -301,81 +301,98 @@ fn placeholder_artist(app: &mut App, ui: &mut Ui, now: f64) {
 
             // Latest Release card (left) + Top Songs (right) — mirrors the real layout.
             if is_wide {
-                let left_w  = (cw * 0.30).clamp(280.0, 320.0);
+                let left_w = (cw * 0.30).clamp(280.0, 320.0);
                 let right_w = (cw - left_w - 32.0).max(360.0);
                 ui.horizontal_top(|ui| {
                     ui.allocate_ui_with_layout(vec2(left_w, 0.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                        // "Latest Release" heading skeleton
-                        let (head, _) = ui.allocate_exact_size(vec2(140.0, 22.0), Sense::hover());
-                        sk_at(ui, head, 4.0, 0.0);
+                        let (head, _) = ui.allocate_exact_size(vec2(140.0, 24.0), Sense::hover());
+                        sk_at(ui, head, 6.0, 0.0);
                         ui.add_space(8.0);
-                        // Card image + sub-label
-                        let (card_r, _) = ui.allocate_exact_size(vec2(left_w, left_w * 0.65), Sense::hover());
-                        sk_at(ui, card_r, 12.0, 0.04);
-                        ui.add_space(8.0);
-                        let (sub, _) = ui.allocate_exact_size(vec2(left_w * 0.7, 13.0), Sense::hover());
-                        sk_at(ui, sub, 4.0, 0.08);
+                        artist_latest_release_skeleton(ui, now, left_w, 0.04);
                     });
                     ui.add_space(24.0);
                     ui.allocate_ui_with_layout(vec2(right_w, 0.0), egui::Layout::top_down(egui::Align::LEFT), |ui| {
-                        // "Top Songs" heading skeleton
-                        let (head, _) = ui.allocate_exact_size(vec2(120.0, 22.0), Sense::hover());
-                        sk_at(ui, head, 4.0, 0.0);
-                        ui.add_space(8.0);
-                        widgets::skeleton_rows(ui, now, 5);
+                        let (head, _) = ui.allocate_exact_size(vec2(120.0, 28.0), Sense::hover());
+                        sk_at(ui, head, 6.0, 0.0);
+                        ui.add_space(10.0);
+                        artist_top_songs_skeleton(ui, now, right_w);
                     });
                 });
             } else {
-                let (head, _) = ui.allocate_exact_size(vec2(140.0, 22.0), Sense::hover());
-                sk(ui, head, 4.0);
+                let (head, _) = ui.allocate_exact_size(vec2(140.0, 24.0), Sense::hover());
+                sk(ui, head, 6.0);
                 ui.add_space(8.0);
-                widgets::skeleton_rows(ui, now, 5);
+                artist_latest_release_skeleton(ui, now, cw.min(420.0), 0.02);
+                ui.add_space(20.0);
+                let (head, _) = ui.allocate_exact_size(vec2(120.0, 28.0), Sense::hover());
+                sk(ui, head, 6.0);
+                ui.add_space(10.0);
+                artist_top_songs_skeleton(ui, now, cw);
             }
 
-            // Albums & singles shelf
-            ui.add_space(26.0);
-            let (albums_head, _) = ui.allocate_exact_size(vec2(170.0, 22.0), Sense::hover());
-            sk_at(ui, albums_head, 4.0, 0.0);
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                for i in 0..5 {
-                    let offset = i as f64 * 0.05;
-                    let (r, _) = ui.allocate_exact_size(vec2(CARD, CARD + 46.0), Sense::hover());
-                    sk_at(ui, Rect::from_min_size(r.min, Vec2::splat(CARD)), 8.0, offset);
-                    sk_at(ui, Rect::from_min_size(r.min + vec2(0.0, CARD + 10.0), vec2(CARD * 0.75, 12.0)), 4.0, offset + 0.02);
-                    sk_at(ui, Rect::from_min_size(r.min + vec2(0.0, CARD + 28.0), vec2(CARD * 0.45, 10.0)), 4.0, offset + 0.04);
-                }
-            });
-
-            // Featured on shelf
-            ui.add_space(26.0);
-            let (featured_head, _) = ui.allocate_exact_size(vec2(130.0, 22.0), Sense::hover());
-            sk_at(ui, featured_head, 4.0, 0.08);
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                for i in 0..4 {
-                    let offset = 0.08 + i as f64 * 0.05;
-                    let (r, _) = ui.allocate_exact_size(vec2(CARD, CARD + 46.0), Sense::hover());
-                    sk_at(ui, Rect::from_min_size(r.min, Vec2::splat(CARD)), 8.0, offset);
-                    sk_at(ui, Rect::from_min_size(r.min + vec2(0.0, CARD + 10.0), vec2(CARD * 0.75, 12.0)), 4.0, offset + 0.02);
-                }
-            });
-
-            // Fans also like shelf
-            ui.add_space(26.0);
-            let (fans_head, _) = ui.allocate_exact_size(vec2(180.0, 22.0), Sense::hover());
-            sk_at(ui, fans_head, 4.0, 0.16);
-            ui.add_space(14.0);
-            ui.horizontal(|ui| {
-                for i in 0..5 {
-                    let offset = 0.16 + i as f64 * 0.05;
-                    let (r, _) = ui.allocate_exact_size(vec2(CARD, CARD + 46.0), Sense::hover());
-                    sk_at(ui, Rect::from_min_size(r.min, Vec2::splat(CARD)), 8.0, offset);
-                    sk_at(ui, Rect::from_min_size(r.min + vec2(0.0, CARD + 10.0), vec2(CARD * 0.75, 12.0)), 4.0, offset + 0.02);
-                }
-            });
+            // Shelves: card_row's own spacing (34 / 14) and tile size, so they don't shift.
+            for (i, _) in ["Albums & singles", "Featured on", "Fans might also like"].iter().enumerate() {
+                ui.add_space(34.0);
+                let (head, _) = ui.allocate_exact_size(vec2(170.0, 26.0), Sense::hover());
+                sk_at(ui, head, 6.0, i as f64 * 0.06);
+                ui.add_space(14.0);
+                let tile = feed_tile(ui, true);
+                let n = (((ui.available_width() + 20.0) / (tile + 20.0)).floor() as usize).max(1);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 20.0;
+                    for c in 0..n {
+                        let off = i as f64 * 0.06 + c as f64 * 0.03;
+                        let (r, _) = ui.allocate_exact_size(vec2(tile, tile + 58.0), Sense::hover());
+                        sk_at(ui, Rect::from_min_size(r.min, Vec2::splat(tile)), theme::card_radius(), off);
+                        sk_at(ui, Rect::from_min_size(r.min + vec2(0.0, tile + 10.0), vec2(tile * 0.75, 12.0)), 4.0, off + 0.01);
+                        sk_at(ui, Rect::from_min_size(r.min + vec2(0.0, tile + 28.0), vec2(tile * 0.45, 10.0)), 4.0, off + 0.02);
+                    }
+                });
+            }
         });
     super::animate(ui.ctx());
+}
+
+/// The real latest-release card is 132 pt tall: 106 pt art on the left and three text lines
+/// stacked to its right. The skeleton uses the same box so the section keeps its height.
+fn artist_latest_release_skeleton(ui: &mut Ui, now: f64, width: f32, offset: f64) {
+    let (card, _) = ui.allocate_exact_size(vec2(width, 132.0), Sense::hover());
+    let art = 106.0;
+    let art_rect = Rect::from_min_size(pos2(card.left() + 2.0, card.center().y - art / 2.0), Vec2::splat(art));
+    widgets::skeleton_rect_at(ui, art_rect, 8.0, now, offset);
+    let text_x = art_rect.right() + 14.0;
+    let text_w = (card.right() - text_x - 12.0).max(40.0);
+    let cy = card.center().y;
+    widgets::skeleton_rect_at(ui, Rect::from_min_size(pos2(text_x, cy - 36.0), vec2(text_w * 0.55, 10.0)), 4.0, now, offset + 0.02);
+    widgets::skeleton_rect_at(ui, Rect::from_min_size(pos2(text_x, cy - 14.0), vec2(text_w * 0.85, 14.0)), 4.0, now, offset + 0.04);
+    widgets::skeleton_rect_at(ui, Rect::from_min_size(pos2(text_x, cy + 24.0), vec2(text_w * 0.30, 10.0)), 4.0, now, offset + 0.06);
+}
+
+/// The real Top Songs grid: 46 pt rows of tiles, `row_gap` 8 between them. Five rows is the
+/// tallest page, so the skeleton reserves exactly that.
+fn artist_top_songs_skeleton(ui: &mut Ui, now: f64, width: f32) {
+    let num_cols = if width >= 650.0 { 3 } else if width >= 420.0 { 2 } else { 1 };
+    let col_gap = 12.0;
+    let row_gap = 8.0;
+    let col_w = ((width - (num_cols - 1) as f32 * col_gap) / num_cols as f32).max(120.0);
+    for row in 0..5 {
+        if row > 0 {
+            ui.add_space(row_gap);
+        }
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = col_gap;
+            for col in 0..num_cols {
+                let off = (row * num_cols + col) as f64 * 0.03;
+                let (r, _) = ui.allocate_exact_size(vec2(col_w, 46.0), Sense::hover());
+                let art = Rect::from_center_size(pos2(r.left() + 23.0, r.center().y), Vec2::splat(40.0));
+                widgets::skeleton_rect_at(ui, art, 6.0, now, off);
+                let text_x = art.right() + 10.0;
+                let text_w = ((r.right() - text_x - 12.0) * 0.75).max(20.0);
+                widgets::skeleton_rect_at(ui, Rect::from_min_size(pos2(text_x, r.center().y - 9.0), vec2(text_w, 10.0)), 4.0, now, off + 0.01);
+                widgets::skeleton_rect_at(ui, Rect::from_min_size(pos2(text_x, r.center().y + 4.0), vec2(text_w * 0.55, 8.0)), 4.0, now, off + 0.02);
+            }
+        });
+    }
 }
 
 /// Search loading skeleton: 2-row Top Results tiles, followed by Artists, Albums, and Songs.
