@@ -1281,6 +1281,8 @@ pub struct RowOpts {
     pub show_album: bool,
     /// Show the play count on rows that aren't album songs (an artist's Top Songs).
     pub show_plays: bool,
+    /// Never show the play count, even when the track has one (the queue manager).
+    pub hide_plays: bool,
     pub is_album: bool,
     pub current: bool,
     pub playing: bool,
@@ -1763,7 +1765,7 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     // Wide album rows lay out title, artist, play count and length in columns.
     // Every song list shows the play count alongside the duration whenever available.
     let album_row = o.is_album || (o.number.is_some() && !o.show_album);
-    let plays_text: Option<String> = t.plays.map(crate::backend::compact);
+    let plays_text: Option<String> = if o.hide_plays { None } else { t.plays.map(crate::backend::compact) };
     let plays_w = if plays_text.is_some() { 64.0 } else { 0.0 };
     // The play count column sits before the length, with a gap between them.
     let plays_right = right - dur_w - if plays_text.is_some() { dur_gap } else { 0.0 };

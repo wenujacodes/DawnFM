@@ -1505,6 +1505,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 draggable: can_drag,
                 drag_handle: can_drag,
                 is_dragged,
+                hide_plays: true,
                 remove_queue: (!current).then_some(i),
                 added_by: by.get(&t.id).cloned(),
                 recommended: app.queue.is_recommendation(i),

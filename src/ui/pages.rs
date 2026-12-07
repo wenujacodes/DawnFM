@@ -144,6 +144,7 @@ impl Rows {
             number,
             show_album,
             show_plays: false,
+            hide_plays: false,
             is_album: number.is_some() && !show_album,
             current: self.current.as_deref() == Some(t.id.as_str()),
             playing: self.playing,
