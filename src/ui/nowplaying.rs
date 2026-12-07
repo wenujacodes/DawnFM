@@ -1061,10 +1061,20 @@ fn lyrics_panel(app: &mut App, ui: &mut Ui, rect: Rect, now: f64, centered: bool
     let Some((id, set)) = app.lyrics.take() else { return };
     if let Some(lyrics) = app.lyric_prefs.choose(&id, &set).and_then(|p| set.get(p)) {
         let panel = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 4.0));
+        // A new song's words ease in: changing track reads as a handover, not a cut.
+        let fade_key = egui::Id::unique("lyrics-fade-in");
+        let started = ui.ctx().data(|d| d.get_temp::<(String, f64)>(fade_key)).filter(|(k, _)| *k == id).map_or(now, |(_, t)| t);
+        let fade = if started >= now { 0.0 } else { theme::ease_out((((now - started) / 0.32) as f32).clamp(0.0, 1.0)) };
+        if fade < 1.0 {
+            ui.ctx().data_mut(|d| d.insert_temp(fade_key, (id.clone(), started)));
+            super::animate(ui.ctx());
+        }
+        let mut body = ui.new_child(egui::UiBuilder::new().max_rect(panel));
+        body.set_opacity(fade);
         if lyrics.sync == Sync::None {
-            plain_lyrics(app, ui, panel, lyrics, bg_light);
+            plain_lyrics(app, &mut body, panel, lyrics, bg_light);
         } else {
-            synced(app, ui, panel, &id, lyrics, now, centered, bg_light);
+            synced(app, &mut body, panel, &id, lyrics, now, centered, bg_light);
         }
     } else if show_empty_notice {
         ui.add_space(rect.height() * 0.4);
