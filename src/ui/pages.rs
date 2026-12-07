@@ -791,8 +791,8 @@ fn spotify_world_rank_badge(ui: &mut Ui, label: &str) {
     ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, fg);
 }
 
-/// Spotify's verified badge pill: a 10-lobed green scalloped seal (`#1DB954`) with a crisp
-/// white checkmark before `"Verified by Spotify"`.
+/// Spotify's verified badge pill: a 10-lobed pale green scalloped seal (`#C6F0C9`) with a crisp
+/// black checkmark before `"Verified by Spotify"`.
 fn spotify_verified_badge(ui: &mut Ui) {
     let label = "Verified by Spotify";
     let font = theme::semibold(11.5);
@@ -806,16 +806,16 @@ fn spotify_verified_badge(ui: &mut Ui) {
         ui.painter().rect_filled(rect, 12.0, theme::glass(0.12));
     }
     let center = pos2(rect.left() + 9.0 + 7.5, rect.center().y);
-    let spotify_green = Color32::from_rgb(29, 185, 84);
+    let seal = Color32::from_rgb(0xC6, 0xF0, 0xC9);
     let mut mesh = egui::Mesh::default();
-    mesh.colored_vertex(center, spotify_green);
+    mesh.colored_vertex(center, seal);
     let lobes = 10;
     let steps = lobes * 4;
     for k in 0..steps {
         let angle = (k as f32 / steps as f32) * std::f32::consts::TAU;
         let lobe = (angle * lobes as f32 * 0.5).cos().abs();
         let r = 5.5 + 2.0 * lobe;
-        mesh.colored_vertex(center + vec2(angle.cos() * r, angle.sin() * r), spotify_green);
+        mesh.colored_vertex(center + vec2(angle.cos() * r, angle.sin() * r), seal);
     }
     for k in 0..steps {
         let next = (k + 1) % steps;
@@ -824,7 +824,7 @@ fn spotify_verified_badge(ui: &mut Ui) {
     ui.painter().add(egui::Shape::mesh(mesh));
     ui.painter().add(egui::Shape::line(
         vec![center + vec2(-2.9, 0.2), center + vec2(-0.8, 2.3), center + vec2(3.2, -2.1)],
-        egui::Stroke::new(1.75, Color32::WHITE),
+        egui::Stroke::new(1.75, Color32::BLACK),
     ));
     let text_x = rect.left() + 9.0 + icon_w;
     ui.painter().galley(pos2(text_x, rect.center().y - galley.size().y / 2.0), galley, theme::text_dim());
