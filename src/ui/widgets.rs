@@ -1673,8 +1673,11 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         let line_right = if o.drag_handle { rect.right() - 12.0 } else { rect.right() - 18.0 };
         ui.painter().hline((rect.left() + 10.0)..=line_right, rect.bottom() - 0.5, egui::Stroke::new(1.0, divider));
     }
-    if o.current {
-        ui.painter().rect_filled(rect, 8.0, theme::glass(0.07));
+    // The highlight eases between rows as playback moves on: the row that just lost
+    // the song fades out while the next one fades in, instead of the two cutting over.
+    let current_a = theme::anim_bool(ui.ctx(), base.id.with("current"), o.current, 0.16);
+    if current_a > 0.001 {
+        ui.painter().rect_filled(rect, 8.0, theme::glass(0.07 * current_a));
     }
     if o.is_dragged {
         ui.painter().rect(
