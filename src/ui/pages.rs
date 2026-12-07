@@ -976,7 +976,7 @@ fn song_grid_inner(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: 
                 ui.set_width(col_w);
                 ui.vertical(|ui| {
                     for (i, t) in col.iter().enumerate() {
-                        let o = RowOpts { pick, hide_cover_favourite: mode == SongGridMode::FirstHomeGrid, ..rows_ctx.opts(liked, t, None, false) };
+                        let o = RowOpts { pick, hide_cover_favourite: mode == SongGridMode::FirstHomeGrid, hide_plays: true, ..rows_ctx.opts(liked, t, None, false) };
                         if widgets::track_row_with_feedback(ui, t, &o, feedback.and_then(|menus| menus.get(&t.id)), acts).clicked() {
                             picked = Some(c * rows + i);
                         }
