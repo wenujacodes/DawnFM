@@ -2654,16 +2654,10 @@ impl eframe::App for App {
             ctx.data_mut(|d| d.insert_temp(egui::Id::unique("drawer-left"), drawer_left));
             let is_artist = matches!(self.page, Page::Artist(_));
             let left_margin = if is_artist { 0 } else { 28 };
-            // Keep these scroll panes below the window buttons, including while their headers scroll.
-            let top_margin = if matches!(self.page, Page::Artist(_) | Page::Album(_) | Page::Playlist(_))
-                && titlebar::buttons_rect(&ctx).is_some()
-            {
-                titlebar::HEIGHT as i8 + 6
-            } else if is_artist {
-                0
-            } else {
-                titlebar::top_margin(14, 42.0)
-            };
+            // Content runs under the window buttons, as it does under the macOS traffic
+            // lights. Reserving a strip for them only pushed every page's top down into
+            // an empty band, so pages start at the top instead.
+            let top_margin = if is_artist { 0 } else { titlebar::top_margin(14, 42.0) };
             egui::CentralPanel::default()
                 // No right margin: the page's scroll bar sits at the very edge; the page
                 // keeps the same gap inside (see `pages::page`).
