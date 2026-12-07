@@ -285,7 +285,7 @@ impl Updater {
             }
         }
         let unpacked = self.dir.join(format!("dawnfm-{version}"));
-        let ready = if !portable { open_dmg(&path, &unpacked)? } else { unzip_exe(&path, &unpacked)? };
+        let ready = prepare_ready_artifact(&path, &unpacked, portable, cfg!(target_os = "macos"))?;
         log::info!("update: {version} ready at {}", ready.display());
         Ok(State::Ready { version, installer: ready })
     }
@@ -516,7 +516,28 @@ fn relaunch_bundle(app: &Path, bin_name: Option<&std::ffi::OsStr>) {
     run_detached(&script);
 }
 
+/// Prepare the downloaded release asset for installation: unpack a `.dmg` on macOS
+/// or a portable `.zip`, and return downloaded installer executables directly on Windows.
+fn prepare_ready_artifact(path: &Path, unpacked: &Path, portable: bool, is_macos: bool) -> anyhow::Result<PathBuf> {
+    if portable {
+        unzip_exe(path, unpacked)
+    } else if is_macos {
+        #[cfg(target_os = "macos")]
+        {
+            open_dmg(path, unpacked)
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = unpacked;
+            anyhow::bail!("disk image unpacking is only supported on macOS")
+        }
+    } else {
+        Ok(path.to_path_buf())
+    }
+}
+
 /// macOS: the app from a downloaded installer disk image, copied out into `dir`.
+#[cfg(target_os = "macos")]
 fn open_dmg(dmg: &Path, dir: &Path) -> anyhow::Result<PathBuf> {
     let _ = std::fs::remove_dir_all(dir);
     let mnt = dir.join("mnt");
@@ -568,7 +589,10 @@ fn run_detached(script: &str) {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        if let Err(e) = std::process::Command::new("cmd").arg("/C").raw_arg(script).creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn() {
+        let cmd_exe = std::env::var_os("SystemRoot")
+            .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from)
+            .join(r"System32\cmd.exe");
+        if let Err(e) = std::process::Command::new(cmd_exe).arg("/C").raw_arg(script).creation_flags(CREATE_NO_WINDOW | DETACHED_PROCESS).spawn() {
             log::warn!("update: couldn't run the update: {e}");
         }
     }
@@ -680,6 +704,14 @@ mod tests {
         assert!(exe.is_file(), "{}", exe.display());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_portable_non_macos_installer_uses_downloaded_executable_directly() {
+        let exe = std::path::Path::new("C:\\Users\\test\\AppData\\Roaming\\DawnFM\\updates\\DawnFM-2.8.0-windows-x64-setup.exe");
+        let unpacked = std::path::Path::new("C:\\Users\\test\\AppData\\Roaming\\DawnFM\\updates\\dawnfm-2.8.0");
+        let ready = super::prepare_ready_artifact(exe, unpacked, false, false).unwrap();
+        assert_eq!(ready, exe);
     }
 
     #[test]
