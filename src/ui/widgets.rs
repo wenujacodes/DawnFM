@@ -1708,7 +1708,18 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     if let Some(n) = o.number {
         let slot = Rect::from_center_size(pos2(x + 12.0, cy), vec2(24.0, 24.0));
         if o.current {
-            equalizer(ui, slot.shrink(4.0), o.time, o.playing, o.accent);
+            // The bars sit where the number was; pointing at the row turns them into a
+            // pause button, so the playing song can be stopped without restarting it.
+            let hit = named(ui.interact(slot, base.id.with("pause"), Sense::click()), "Pause or play this song")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if hit.clicked() {
+                acts.push(Action::TogglePlay);
+            }
+            if base.contains_pointer() {
+                play_pause_glyph(ui, slot.center(), 5.5, theme::text(), o.playing);
+            } else {
+                equalizer(ui, slot.shrink(4.0), o.time, o.playing, o.accent);
+            }
         } else if h > 0.5 && o.selected.is_none() && !o.pick {
             favourite_star(ui, slot, base.id.with("favourite"), t, o.liked, acts);
         } else if h > 0.5 {
@@ -1729,7 +1740,17 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         }
         if o.current {
             ui.painter().rect_filled(img, tr, theme::shade(0.45));
-            equalizer(ui, img.shrink(10.0), o.time, o.playing, Color32::WHITE);
+            // Hovering the cover of the playing song offers pause, not a restart.
+            let hit = named(ui.interact(img, base.id.with("pause"), Sense::click()), "Pause or play this song")
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if hit.clicked() {
+                acts.push(Action::TogglePlay);
+            }
+            if base.contains_pointer() {
+                play_pause_glyph(ui, img.center(), 7.0, Color32::WHITE, o.playing);
+            } else {
+                equalizer(ui, img.shrink(10.0), o.time, o.playing, Color32::WHITE);
+            }
         }
         x += 54.0;
     }
