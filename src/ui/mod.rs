@@ -554,6 +554,8 @@ pub struct App {
     bg_time: f64,
     last_frame: f64,
     search_rect: Option<egui::Rect>,
+    /// No saved window/egui state yet: a fresh profile opens at a share of the screen.
+    first_launch: bool,
     search_focused: bool,
     /// Give the search box its focus back (removing a past search takes it away).
     search_refocus: bool,
@@ -1008,6 +1010,7 @@ impl App {
             bg_time: 0.0,
             last_frame: 0.0,
             search_rect: None,
+            first_launch: get("egui").is_none(),
             search_focused: false,
             search_refocus: false,
             forget_held: false,
@@ -2333,7 +2336,7 @@ impl eframe::App for App {
                 }
             }
         }
-        fit_window_to_monitor(ctx);
+        fit_window_to_monitor(ctx, self.first_launch);
         // Dev hook: YTM_MINI=<secs>[,<secs>…] switches between the mini player and the
         // full window at those times (YTM_MINI=1: the mini player after a second).
         if let Some(v) = dev_var("YTM_MINI") {
@@ -2979,7 +2982,7 @@ struct PlayingAs {
 
 /// A restored window size can exceed the monitor (e.g. saved after maximizing),
 /// leaving the player bar partly off-screen. Once at startup, maximize instead.
-fn fit_window_to_monitor(ctx: &egui::Context) {
+fn fit_window_to_monitor(ctx: &egui::Context, first_launch: bool) {
     let done = egui::Id::unique("fit-window-checked");
     if ctx.data(|d| d.get_temp::<bool>(done).unwrap_or(false)) {
         return;
@@ -3002,9 +3005,19 @@ fn fit_window_to_monitor(ctx: &egui::Context) {
     let (Some(outer), Some(monitor)) = (outer, monitor) else { return };
     ctx.data_mut(|d| d.insert_temp(done, true));
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, monitor);
+    let min = egui::Vec2::from(crate::MIN_SIZE);
+    // A fresh profile opens at a share of the screen (80% on Windows, 90% on macOS),
+    // centred; every later launch keeps the size the user chose.
+    if first_launch && maximized != Some(true) {
+        let share = if cfg!(windows) { 0.8 } else { 0.9 };
+        let size = (monitor * share).max(min).min(monitor);
+        log::info!("first launch: opening at {size:?} ({}% of {monitor:?})", (share * 100.0) as u32);
+        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(size));
+        ctx.send_viewport_cmd(egui::ViewportCommand::OuterPosition(((monitor - size) / 2.0).max(egui::Vec2::ZERO).to_pos2()));
+        return;
+    }
     // A saved size below the minimum (closed while minimized saves a tiny one, which
     // eframe restores as-is) would open a window too small to see: start over centred.
-    let min = egui::Vec2::from(crate::MIN_SIZE);
     if maximized != Some(true) && (outer.width() < min.x || outer.height() < min.y) {
         let size = egui::Vec2::from(crate::DEFAULT_SIZE).min(monitor * 0.9).max(min);
         log::info!("window {outer:?} is below the minimum size; resetting to {size:?}");
