@@ -62,6 +62,11 @@ jobs:
   build-windows:
     name: Build Windows (x64)
     runs-on: windows-latest
+    # Link the MSVC runtime statically: without it the exe needs the Visual C++
+    # Redistributable on the user's PC and otherwise dies on launch with
+    # "VCRUNTIME140.dll was not found".
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v7
 

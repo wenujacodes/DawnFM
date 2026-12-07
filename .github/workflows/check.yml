@@ -33,6 +33,10 @@ jobs:
   build-and-test-windows:
     name: Build and test (Windows)
     runs-on: windows-latest
+    # Same static MSVC runtime as the release build, so CI catches a link failure
+    # before a tag ships an exe that needs the VC++ Redistributable.
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v7
 
