@@ -639,7 +639,13 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let hover = if response.hovered() { 1.0 } else { 0.0 };
         let icon_fg = nav_bg(ui, look, rect, hover, 0.0);
         icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::CIRCLE_USER, 15.0, icon_fg);
-        ui.painter().text(pos2(rect.left() + LABEL_X, rect.center().y), Align2::LEFT_CENTER, t!("my_account"), theme::semibold(13.0), theme::label());
+        // The signed-in account's name: the YouTube channel or the Spotify profile,
+        // falling back to the generic label until it arrives.
+        let account = if app.spotify_mode { app.spotify_user.clone() } else { app.account_name.clone() };
+        let account = account.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
+        let label = account.unwrap_or_else(|| t!("my_account"));
+        let label_w = full_w - LABEL_X - 10.0;
+        widgets::text_at(ui, pos2(rect.left() + LABEL_X, rect.center().y - 8.0), &label, theme::semibold(13.0), theme::label(), label_w);
         if response.clicked() {
             app.go_account_settings();
         }
