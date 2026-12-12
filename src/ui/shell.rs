@@ -212,7 +212,7 @@ fn top_button(ui: &mut Ui, rect: Rect, key: &str, name: &str, paint: impl FnOnce
 
 /// The chevron pair that walks the page history.
 fn history_button(ui: &mut Ui, rect: Rect, glyph: char, name: &str) -> bool {
-    top_button(ui, rect, name, name, |ui, at, c| icon_at(ui, at, glyph, 16.0, c))
+    top_button(ui, rect, name, name, |ui, at, c| icon_at(ui, at, glyph, 15.0, c))
 }
 
 /// Animates a collapsible sidebar section's height and opacity over `k` (`0.0..=1.0`).
@@ -305,13 +305,13 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let icon_fg = nav_bg(ui, look, rect, h, s);
         paint(ui, pos2(rect.left() + ICON_X, rect.center().y), icon_fg);
         let fg = theme::label();
-        ui.painter().text(pos2(rect.left() + LABEL_X, rect.center().y), Align2::LEFT_CENTER, label, theme::semibold(13.0), fg);
+        ui.painter().text(pos2(rect.left() + LABEL_X, rect.center().y), Align2::LEFT_CENTER, label, theme::regular(13.0), fg);
         if resp.clicked() {
             *go_to = Some(page);
         }
     };
     let icon_row = |ui: &mut Ui, glyph: char, label: &str, page: Page, selected: bool, go_to: &mut Option<Page>| {
-        row(ui, &|ui: &Ui, at: Pos2, c: Color32| icon_at(ui, at, glyph, 15.0, c), label, page, selected, go_to);
+        row(ui, &|ui: &Ui, at: Pos2, c: Color32| icon_at(ui, at, glyph, 14.0, c), label, page, selected, go_to);
     };
     // A section's heading; a click folds the section away (remembered across launches).
     let section = |ui: &mut Ui, title: &str| -> f32 {
@@ -321,7 +321,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let resp = named(resp, title).on_hover_cursor(egui::CursorIcon::PointingHand);
         let h = if resp.hovered() { 1.0 } else { 0.0 };
         let c = theme::lerp_color(theme::text_faint(), theme::text_dim(), h);
-        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, title, theme::semibold(11.0), c);
+        ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, title, theme::regular(11.5), c);
         let k = theme::anim_bool(ui.ctx(), resp.id.with("open"), open, 0.22);
         let chev = pos2(r.right() - 12.0, r.center().y);
         if k < 0.99 {
@@ -344,14 +344,14 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let icon_fg = nav_bg(ui, look, rect, h, s);
         glyphs::draw(ui, pos2(rect.left() + ICON_X, rect.center().y), size, glyph, icon_fg);
         let fg = theme::label();
-        ui.painter().text(pos2(rect.left() + LABEL_X, rect.center().y), Align2::LEFT_CENTER, label, theme::semibold(13.0), fg);
+        ui.painter().text(pos2(rect.left() + LABEL_X, rect.center().y), Align2::LEFT_CENTER, label, theme::regular(13.0), fg);
         if resp.clicked() {
             *go_to = Some(page);
         }
     };
     let p = app.page.clone();
     // A size down from the desktop app's, for the shorter rows.
-    const APPLE: f32 = glyphs::APPLE_GLYPH - 3.0;
+    const APPLE: f32 = glyphs::APPLE_GLYPH - 4.5;
     const LUCIDE: f32 = glyphs::LUCIDE_GLYPH - 2.0;
 
     // Drag-to-reorder and right-click-to-hide results, applied once the rows are done.
@@ -403,7 +403,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     let img = Rect::from_center_size(pos2(rect.left() + ICON_X, rect.center().y), Vec2::splat(20.0));
                     paint_cover(ui, img, &c.thumbs, if c.round { 10.0 } else { theme::thumb_radius() }, 1.0);
                     let w = full_w - LABEL_X - 10.0;
-                    text_at(ui, pos2(rect.left() + LABEL_X, rect.center().y - 8.5), &c.title, theme::semibold(12.8), theme::label(), w);
+                    text_at(ui, pos2(rect.left() + LABEL_X, rect.center().y - 8.5), &c.title, theme::regular(12.8), theme::label(), w);
                     widgets::context_menu(&resp, |ui| {
                         ui.set_min_width(150.0);
                         if widgets::menu_action(ui, None, "Unpin") {
@@ -516,12 +516,12 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
                 let hover = if response.hovered() { 1.0 } else { 0.0 };
                 let icon_fg = nav_bg(ui, look, rect, hover, 0.0);
-                icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::CIRCLE_USER, 15.0, icon_fg);
+                icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::CIRCLE_USER, 14.0, icon_fg);
                 ui.painter().text(
                     pos2(rect.left() + LABEL_X, rect.center().y),
                     Align2::LEFT_CENTER,
                     "Log in",
-                    theme::semibold(13.0),
+                    theme::regular(13.0),
                     theme::label(),
                 );
                 if response.clicked() {
@@ -603,7 +603,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     paint_cover(ui, img, &c.thumbs, theme::thumb_radius(), 1.0);
                     let w = full_w - LABEL_X - 10.0;
                     let fg = theme::label();
-                    text_at(ui, pos2(rect.left() + LABEL_X, rect.center().y - 8.5), &c.title, theme::semibold(12.8), fg, w);
+                    text_at(ui, pos2(rect.left() + LABEL_X, rect.center().y - 8.5), &c.title, theme::regular(12.8), fg, w);
                     widgets::context_menu(&resp, |ui| {
                         ui.set_min_width(170.0);
                         if widgets::menu_action(ui, None, &t!("hide_from_sidebar")) {
@@ -638,14 +638,14 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let response = named(response, &t!("my_account")).on_hover_cursor(egui::CursorIcon::PointingHand);
         let hover = if response.hovered() { 1.0 } else { 0.0 };
         let icon_fg = nav_bg(ui, look, rect, hover, 0.0);
-        icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::CIRCLE_USER, 15.0, icon_fg);
+        icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::CIRCLE_USER, 14.0, icon_fg);
         // The signed-in account's name: the YouTube channel or the Spotify profile,
         // falling back to the generic label until it arrives.
         let account = if app.spotify_mode { app.spotify_user.clone() } else { app.account_name.clone() };
         let account = account.map(|n| n.trim().to_owned()).filter(|n| !n.is_empty());
         let label = account.unwrap_or_else(|| t!("my_account"));
         let label_w = full_w - LABEL_X - 10.0;
-        widgets::text_at(ui, pos2(rect.left() + LABEL_X, rect.center().y - 8.0), &label, theme::semibold(13.0), theme::label(), label_w);
+        widgets::text_at(ui, pos2(rect.left() + LABEL_X, rect.center().y - 8.0), &label, theme::regular(13.0), theme::label(), label_w);
         if response.clicked() {
             app.go_account_settings();
         }
