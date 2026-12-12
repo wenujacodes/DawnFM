@@ -2549,12 +2549,12 @@ impl eframe::App for App {
             let side_alpha = app_style.sidebar_alpha.clamp(0.0, 1.0);
             let white = 0.56 + 0.44 * side_alpha;
             let mid = (1.0 - (2.0 * light_mix - 1.0).abs()).powf(1.2);
-            if native_sidebar && (light_mix > 0.001 || mid > 0.001) {
+            // During a light/dark switch only, cover the sidebar so the native
+            // NSVisualEffectView polarity flip doesn't flash; at rest it stays clear.
+            if native_sidebar && mid > 0.001 {
                 let sidebar = egui::Rect::from_min_max(screen.min, egui::pos2(page_area.left(), screen.bottom()));
-                // Lift a dark desktop smoothly before compositing page gradients and shelf reflections,
-                // masking the native NSVisualEffectView polarity flip at the midpoint.
                 let pre_col = theme::lerp_color(Color32::from_gray(24), Color32::WHITE, light_mix);
-                let pre_a = (white * light_mix) + (0.94 - white * light_mix) * mid;
+                let pre_a = (0.94 - white * light_mix) * mid;
                 ui.painter().rect_filled(sidebar, 0.0, theme::with_alpha(pre_col, pre_a));
             }
             // Paint the smooth ambient artwork gradient across the window (Home in all themes; Album/Artist in default look).
@@ -2590,12 +2590,6 @@ impl eframe::App for App {
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     if native_sidebar {
-                        let post_a = side_alpha * 0.55 * (1.0 - light_mix) * (1.0 - mid);
-                        if post_a > 0.001 {
-                            // A white haze rather than a dark wash, for milky glass over
-                            // the native vibrancy.
-                            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(Color32::WHITE, post_a * 0.80));
-                        }
                         egui::Frame::NONE.inner_margin(inner_side_margin).show(ui, |ui| shell::sidebar(self, ui));
                     } else if glass_sidebar {
                         let corner = if app_style.sidebar == SidebarStyle::Floating {
@@ -2603,23 +2597,12 @@ impl eframe::App for App {
                         } else {
                             crate::glass::Corner::Circular(0.0)
                         };
-                        // An integrated sidebar should read as a softly blurred white
-                        // glass panel, not as a separate dark card.
-                        let tint = if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-                            Color32::from_white_alpha((20.0 + (38.0 - 20.0) * light_mix) as u8)
-                        } else {
-                            theme::lerp_color(
-                                theme::with_alpha(Color32::from_gray(42), 0.14),
-                                Color32::from_white_alpha(40),
-                                light_mix,
-                            )
-                        };
+                        // Transparent frosted glass: the blurred backdrop is the panel,
+                        // with no white tint laid over it.
                         let mut style = crate::glass::Style::thick(
                             corner,
-                            (tint.a() > 0).then_some(tint),
-                            // Bright mapping in both modes: the panel stays milky rather
-                            // than turning into a dark slab on a dark page.
-                            0.16 + (0.08 - 0.16) * light_mix,
+                            None,
+                            0.90 + (0.08 - 0.90) * light_mix,
                             1.0,
                         );
                         // Flat frosted glass: sample the backdrop without bending or
@@ -2642,8 +2625,9 @@ impl eframe::App for App {
                         // Only the page-facing right edge reflects; the window sides keep
                         // their neutral material.
                         style.material.reflect_edges = (1.0, 0.0, 0.0, 0.0);
-                        // Translucent white glass: the page backdrop shows through the panel.
-                        style.material.coverage = 0.45 + (0.60 - 0.45) * light_mix;
+                        // The same coverage in either appearance, so the panel is as
+                        // translucent on light pages as on dark ones.
+                        style.material.coverage = 0.55;
                         let lo = 0.66 + (0.12 - 0.66) * light_mix;
                         let hi = 1.0 + (0.92 - 1.0) * light_mix;
                         let dlo = 0.08 + (0.12 - 0.08) * light_mix;
