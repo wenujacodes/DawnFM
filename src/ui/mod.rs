@@ -2590,7 +2590,7 @@ impl eframe::App for App {
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     if native_sidebar {
-                        let post_a = side_alpha * (1.0 - light_mix) * (1.0 - mid);
+                        let post_a = side_alpha * 0.62 * (1.0 - light_mix) * (1.0 - mid);
                         if post_a > 0.001 {
                             ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(Color32::from_gray(20), post_a));
                         }
@@ -2635,6 +2635,9 @@ impl eframe::App for App {
                         // Only the page-facing right edge reflects; the window sides keep
                         // their neutral material.
                         style.material.reflect_edges = (1.0, 0.0, 0.0, 0.0);
+                        // A little translucency, so the page backdrop shows through the
+                        // panel instead of the glass covering it completely.
+                        style.material.coverage = 0.72 + (0.86 - 0.72) * light_mix;
                         let lo = 0.66 + (0.12 - 0.66) * light_mix;
                         let hi = 1.0 + (0.92 - 1.0) * light_mix;
                         let dlo = 0.08 + (0.12 - 0.08) * light_mix;

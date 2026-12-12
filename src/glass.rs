@@ -88,6 +88,9 @@ pub struct Material {
     /// Which edges reflect, as (right, left, bottom, top) weights. A sidebar only
     /// picks colour up along the page-facing side rather than all the way round.
     pub reflect_edges: (f32, f32, f32, f32),
+    /// How much of the glass covers the backdrop: 1 is opaque, lower lets the page
+    /// show through for a more translucent panel.
+    pub coverage: f32,
 }
 
 impl Material {
@@ -121,6 +124,7 @@ impl Material {
         tint_follow: 1.0,
         reflection: 0.70,
         reflect_edges: (1.0, 1.0, 1.0, 1.0),
+        coverage: 1.0,
     };
 
     /// Clear glass for controls floating over album artwork.
@@ -237,6 +241,7 @@ impl Material {
                 l(self.reflect_edges.2, o.reflect_edges.2),
                 l(self.reflect_edges.3, o.reflect_edges.3),
             ),
+            coverage: l(self.coverage, o.coverage),
         }
     }
 }
@@ -557,6 +562,7 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
                 reflect_edges[2],
                 reflect_edges[3],
             );
+            gl.uniform_1_f32(u.coverage.as_ref(), m.coverage);
             gl.uniform_1_f32(u.sideways.as_ref(), m.sideways);
             gl.uniform_1_f32(u.corner_disp.as_ref(), m.corner_dispersion);
             gl.uniform_1_f32(u.opacity.as_ref(), presence);
@@ -705,6 +711,7 @@ struct GlassUniforms {
     tint_follow: Option<glow::UniformLocation>,
     reflect: Option<glow::UniformLocation>,
     reflect_edges: Option<glow::UniformLocation>,
+    coverage: Option<glow::UniformLocation>,
     sideways: Option<glow::UniformLocation>,
     corner_disp: Option<glow::UniformLocation>,
     opacity: Option<glow::UniformLocation>,
@@ -815,6 +822,7 @@ impl GlProgramState {
                 tint_follow: loc("u_tint_follow"),
                 reflect: loc("u_reflect"),
                 reflect_edges: loc("u_reflect_edges"),
+                coverage: loc("u_coverage"),
                 sideways: loc("u_sideways"),
                 corner_disp: loc("u_corner_disp"),
                 opacity: loc("u_opacity"),
@@ -973,6 +981,7 @@ uniform vec4 u_tint;
 uniform float u_tint_follow;
 uniform vec4 u_reflect;  // .a = edge colour-reflection strength
 uniform vec4 u_reflect_edges;  // right, left, bottom, top weights
+uniform float u_coverage;  // 1 = opaque, lower lets the backdrop through
 uniform float u_sideways;
 uniform float u_corner_disp;
 uniform float u_opacity;
@@ -1272,7 +1281,7 @@ void main() {
     c = mix(c, rim_rgb, rim_a);
 
     float fade = smoothstep(0.0, 0.25, op);
-    float a = cov * fade;
+    float a = cov * fade * u_coverage;
     out_c = vec4(clamp(c, 0.0, 1.0) * a, a) + under * (1.0 - a);
   }
 
@@ -1677,6 +1686,7 @@ mod tests {
         assert!(GLASS_FRAG.contains("u_shadow"));
         assert!(GLASS_FRAG.contains("u_reflect"));
         assert!(GLASS_FRAG.contains("u_reflect_edges"));
+        assert!(GLASS_FRAG.contains("u_coverage"));
     }
 
     #[test]
