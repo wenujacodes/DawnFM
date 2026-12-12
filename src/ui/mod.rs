@@ -2590,9 +2590,11 @@ impl eframe::App for App {
                 .show_separator_line(false)
                 .show(ui, |ui| {
                     if native_sidebar {
-                        let post_a = side_alpha * 0.62 * (1.0 - light_mix) * (1.0 - mid);
+                        let post_a = side_alpha * 0.55 * (1.0 - light_mix) * (1.0 - mid);
                         if post_a > 0.001 {
-                            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(Color32::from_gray(20), post_a));
+                            // A white haze rather than a dark wash, for milky glass over
+                            // the native vibrancy.
+                            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::with_alpha(Color32::WHITE, post_a * 0.80));
                         }
                         egui::Frame::NONE.inner_margin(inner_side_margin).show(ui, |ui| shell::sidebar(self, ui));
                     } else if glass_sidebar {
@@ -2601,18 +2603,23 @@ impl eframe::App for App {
                         } else {
                             crate::glass::Corner::Circular(0.0)
                         };
-                        // An integrated sidebar should read as a softly blurred
-                        // sidebar material, not as a separate tinted card.
-                        let dark_tint = if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-                            Color32::TRANSPARENT
+                        // An integrated sidebar should read as a softly blurred white
+                        // glass panel, not as a separate dark card.
+                        let tint = if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+                            Color32::from_white_alpha((20.0 + (38.0 - 20.0) * light_mix) as u8)
                         } else {
-                            theme::with_alpha(Color32::from_gray(42), 0.14)
+                            theme::lerp_color(
+                                theme::with_alpha(Color32::from_gray(42), 0.14),
+                                Color32::from_white_alpha(40),
+                                light_mix,
+                            )
                         };
-                        let tint = theme::lerp_color(dark_tint, Color32::from_white_alpha(40), light_mix);
                         let mut style = crate::glass::Style::thick(
                             corner,
                             (tint.a() > 0).then_some(tint),
-                            0.90 + (0.08 - 0.90) * light_mix,
+                            // Bright mapping in both modes: the panel stays milky rather
+                            // than turning into a dark slab on a dark page.
+                            0.16 + (0.08 - 0.16) * light_mix,
                             1.0,
                         );
                         // Flat frosted glass: sample the backdrop without bending or
@@ -2635,9 +2642,8 @@ impl eframe::App for App {
                         // Only the page-facing right edge reflects; the window sides keep
                         // their neutral material.
                         style.material.reflect_edges = (1.0, 0.0, 0.0, 0.0);
-                        // A little translucency, so the page backdrop shows through the
-                        // panel instead of the glass covering it completely.
-                        style.material.coverage = 0.72 + (0.86 - 0.72) * light_mix;
+                        // Translucent white glass: the page backdrop shows through the panel.
+                        style.material.coverage = 0.45 + (0.60 - 0.45) * light_mix;
                         let lo = 0.66 + (0.12 - 0.66) * light_mix;
                         let hi = 1.0 + (0.92 - 1.0) * light_mix;
                         let dlo = 0.08 + (0.12 - 0.08) * light_mix;
