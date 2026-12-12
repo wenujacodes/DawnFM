@@ -2631,6 +2631,10 @@ impl eframe::App for App {
                         style.material.inner_glow = 0.0;
                         style.material.inner_shadow = 0.0;
                         style.material.shadow = 0.0;
+                        style.material.reflection = 0.95;
+                        // Only the page-facing right edge reflects; the window sides keep
+                        // their neutral material.
+                        style.material.reflect_edges = (1.0, 0.0, 0.0, 0.0);
                         let lo = 0.66 + (0.12 - 0.66) * light_mix;
                         let hi = 1.0 + (0.92 - 1.0) * light_mix;
                         let dlo = 0.08 + (0.12 - 0.08) * light_mix;

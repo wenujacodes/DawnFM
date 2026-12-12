@@ -82,6 +82,12 @@ pub struct Material {
     pub shadow_y: f32,
     pub shadow_tint: f32,
     pub tint_follow: f32,
+    /// Colour reflection: how strongly the glass picks up the colours immediately
+    /// outside its own edge. Edge only — the face keeps its neutral material.
+    pub reflection: f32,
+    /// Which edges reflect, as (right, left, bottom, top) weights. A sidebar only
+    /// picks colour up along the page-facing side rather than all the way round.
+    pub reflect_edges: (f32, f32, f32, f32),
 }
 
 impl Material {
@@ -113,6 +119,8 @@ impl Material {
         shadow_y: 6.0,
         shadow_tint: 0.35,
         tint_follow: 1.0,
+        reflection: 0.70,
+        reflect_edges: (1.0, 1.0, 1.0, 1.0),
     };
 
     /// Clear glass for controls floating over album artwork.
@@ -129,6 +137,7 @@ impl Material {
         rim: 0.82,
         inner_glow: 0.14,
         inner_shadow: 0.07,
+        reflection: 0.90,
         ..Self::REGULAR
     };
 
@@ -148,6 +157,7 @@ impl Material {
         shadow_y: 10.0,
         light_spill: 0.24,
         inner_glow: 0.11,
+        reflection: 0.80,
         ..Self::REGULAR
     };
 
@@ -173,6 +183,7 @@ impl Material {
         shadow_radius: 9.0,
         shadow_y: 5.0,
         shadow_tint: 0.95,
+        reflection: 0.95,
         ..Self::REGULAR
     };
 
@@ -219,6 +230,13 @@ impl Material {
             shadow_y: l(self.shadow_y, o.shadow_y),
             shadow_tint: l(self.shadow_tint, o.shadow_tint),
             tint_follow: l(self.tint_follow, o.tint_follow),
+            reflection: l(self.reflection, o.reflection),
+            reflect_edges: (
+                l(self.reflect_edges.0, o.reflect_edges.0),
+                l(self.reflect_edges.1, o.reflect_edges.1),
+                l(self.reflect_edges.2, o.reflect_edges.2),
+                l(self.reflect_edges.3, o.reflect_edges.3),
+            ),
         }
     }
 }
@@ -318,6 +336,7 @@ pub fn quiet_panel(corner: impl Into<Corner>, light: bool, alpha: f32) -> Style 
     style.material.inner_glow = 0.0;
     style.material.shadow_tint = 0.0;
     style.material.tint_follow = 0.0;
+    style.material.reflection = 0.0;
     style
 }
 
@@ -407,6 +426,8 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
             a as f32 / 255.0,
         ]
     });
+    let reflect = [0.0, 0.0, 0.0, m.reflection * presence];
+    let reflect_edges = [m.reflect_edges.0, m.reflect_edges.1, m.reflect_edges.2, m.reflect_edges.3];
 
     let cb = eframe::egui_glow::CallbackFn::new(move |info, painter| {
         let vp = info.viewport_in_pixels();
@@ -528,6 +549,14 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
 
             gl.uniform_4_f32(u.tint.as_ref(), tint[0], tint[1], tint[2], tint[3]);
             gl.uniform_1_f32(u.tint_follow.as_ref(), m.tint_follow);
+            gl.uniform_4_f32(u.reflect.as_ref(), reflect[0], reflect[1], reflect[2], reflect[3]);
+            gl.uniform_4_f32(
+                u.reflect_edges.as_ref(),
+                reflect_edges[0],
+                reflect_edges[1],
+                reflect_edges[2],
+                reflect_edges[3],
+            );
             gl.uniform_1_f32(u.sideways.as_ref(), m.sideways);
             gl.uniform_1_f32(u.corner_disp.as_ref(), m.corner_dispersion);
             gl.uniform_1_f32(u.opacity.as_ref(), presence);
@@ -674,6 +703,8 @@ struct GlassUniforms {
     light: Option<glow::UniformLocation>,
     tint: Option<glow::UniformLocation>,
     tint_follow: Option<glow::UniformLocation>,
+    reflect: Option<glow::UniformLocation>,
+    reflect_edges: Option<glow::UniformLocation>,
     sideways: Option<glow::UniformLocation>,
     corner_disp: Option<glow::UniformLocation>,
     opacity: Option<glow::UniformLocation>,
@@ -782,6 +813,8 @@ impl GlProgramState {
                 light: loc("u_light"),
                 tint: loc("u_tint"),
                 tint_follow: loc("u_tint_follow"),
+                reflect: loc("u_reflect"),
+                reflect_edges: loc("u_reflect_edges"),
                 sideways: loc("u_sideways"),
                 corner_disp: loc("u_corner_disp"),
                 opacity: loc("u_opacity"),
@@ -938,6 +971,8 @@ uniform float u_ppp;
 uniform vec2 u_light;
 uniform vec4 u_tint;
 uniform float u_tint_follow;
+uniform vec4 u_reflect;  // .a = edge colour-reflection strength
+uniform vec4 u_reflect_edges;  // right, left, bottom, top weights
 uniform float u_sideways;
 uniform float u_corner_disp;
 uniform float u_opacity;
@@ -1073,6 +1108,19 @@ vec3 vibrance(vec3 c, float s) {
   return max(mix(vec3(luma(c)), c, s), vec3(0.0));
 }
 
+float max_channel(vec3 c) {
+  return max(c.r, max(c.g, c.b));
+}
+
+float chroma(vec3 c) {
+  return max_channel(c) - min(c.r, min(c.g, c.b));
+}
+
+float saturation(vec3 c) {
+  float mx = max_channel(c);
+  return mx > 0.001 ? chroma(c) / mx : 0.0;
+}
+
 void main() {
   vec2 p = v_pos;
   vec3 f = sd_squircle(p - u_center, u_half, u_radius, u_power);
@@ -1165,6 +1213,42 @@ void main() {
       c = mix(c, mix(u_tint.rgb, toned, u_tint_follow), ta);
     }
 
+    // Colour reflection (Liquid Glass style): only a narrow rim picks up the colour
+    // of what lies just outside it, so artwork passing one side lights that side in
+    // real time while the rest of the rim and the face stay neutral. Black, grey and
+    // ash never reflect.
+    vec3 surround = vec3(0.0);
+    float colorful = 0.0;
+    if (u_reflect.a > 0.001) {
+      float edge_w;
+      if (abs(n.x) > abs(n.y)) {
+        edge_w = n.x > 0.0 ? u_reflect_edges.x : u_reflect_edges.y;
+      } else {
+        edge_w = n.y > 0.0 ? u_reflect_edges.z : u_reflect_edges.w;
+      }
+      if (edge_w > 0.001) {
+        float out_d = max(d, 0.0);
+        float ring = max(9.0 * u_ppp, 6.0);
+        // Sample a few rings just outside the edge, weighting by colour and distance so
+        // a cover a few points away warms the rim without washing the whole side.
+        vec3 n1 = sample_wide(p + n * (out_d + ring), ring * 0.8);
+        vec3 n2 = sample_wide(p + n * (out_d + ring * 2.2), ring * 1.1);
+        vec3 n3 = sample_wide(p + n * (out_d + ring * 3.6), ring * 1.5);
+        float w1 = chroma(n1);
+        float w2 = chroma(n2) * 0.60;
+        float w3 = chroma(n3) * 0.35;
+        float wsum = w1 + w2 + w3;
+        surround = vibrance((n1 * w1 + n2 * w2 + n3 * w3) / max(wsum, 1e-3), 1.8);
+        float prox = clamp(wsum * 2.0, 0.0, 1.0);
+        colorful = smoothstep(0.18, 0.38, saturation(surround))
+                 * smoothstep(0.05, 0.18, max_channel(surround))
+                 * prox * edge_w;
+        float band = 1.0 - smoothstep(0.0, max(9.0 * u_ppp, 6.0), depth);
+        float k = u_reflect.a * band * mix(0.45, 1.0, near) * op * colorful;
+        c = mix(c, surround, clamp(k * 0.42, 0.0, 0.45));
+      }
+    }
+
     float body = max(min(half_min * 0.95, 34.0 * u_ppp), 1.0);
     float ef = 1.0 - smoothstep(0.0, body, depth);
     c = c * (1.0 - u_glow.z * ef * ef * near * op);
@@ -1183,6 +1267,7 @@ void main() {
     float dir = (1.0 - 0.9 * u_edge.w) * pow(near, 1.6) + pow(far, 1.2);
     float key = u_edge.z + (1.0 - u_edge.z) * min(dir, 1.0);
     vec3 rim_rgb = mix(vec3(1.0), min(vibrance(c, 1.4) * 1.5 + 0.15, vec3(1.0)), 0.25);
+    rim_rgb = mix(rim_rgb, surround, clamp(u_reflect.a * 0.55 * colorful, 0.0, 0.85));
     float rim_a = clamp(u_edge.x * (key * line + dir * halo), 0.0, 1.0) * op;
     c = mix(c, rim_rgb, rim_a);
 
@@ -1590,6 +1675,8 @@ mod tests {
         assert!(GLASS_FRAG.contains("sd_squircle"));
         assert!(GLASS_FRAG.contains("u_mip5"));
         assert!(GLASS_FRAG.contains("u_shadow"));
+        assert!(GLASS_FRAG.contains("u_reflect"));
+        assert!(GLASS_FRAG.contains("u_reflect_edges"));
     }
 
     #[test]

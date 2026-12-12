@@ -865,8 +865,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
 
         let p_col = app.page_color(&ctx);
         if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-            // Match the sidebar's restrained glass: blur and refract the live page,
-            // while keeping the material neutral instead of picking up album colors.
+            // Match the sidebar's restrained glass: blur and refract the live page.
+            // Colour only enters along the edges, where nearby artwork reflects into
+            // the rim; the face itself stays neutral.
             let tint = theme::mix_color(Color32::from_rgba_unmultiplied(28, 28, 30, 42), Color32::from_white_alpha(24));
             let mut style = crate::glass::Style::thick(crate::glass::Corner::Capsule, Some(tint), theme::mix_f32(0.90, 0.08), 1.0);
             style.material.blur = 14.0;
@@ -881,6 +882,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
             style.material.rim_base = 0.18;
             style.material.light_spill = 0.06;
             style.material.inner_glow = 0.035;
+            style.material.reflection = 0.85;
+            // Only the top edge and the shoulders pick up nearby artwork; the underside
+            // floats over empty page and stays neutral.
+            style.material.reflect_edges = (0.25, 0.25, 0.0, 1.0);
             crate::glass::paint(ui, egui::Id::unique("player-bar-liquid-glass"), cap, style);
         } else {
             let dark_fill = theme::with_alpha(theme::lerp_color(p_col, Color32::from_rgb(0x16, 0x16, 0x18), 0.45), 0.72);
