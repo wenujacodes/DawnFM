@@ -174,7 +174,10 @@ impl NavLook {
 fn nav_bg(ui: &Ui, look: NavLook, rect: Rect, h: f32, s: f32) -> Color32 {
     use crate::preset::NavStyle;
     let (nav_r, accent) = (look.radius, look.accent);
-    let icon_fg = theme::lerp_color(theme::text_dim(), theme::text(), (h + s).min(1.0));
+    // Icons take the same ink as their row's label, so a theme's sidebar reads as one
+    // piece: black on light pages, white on dark ones. The fill and accent bar carry
+    // the hover and selection instead of the icon colour.
+    let icon_fg = theme::label();
     match look.style {
         NavStyle::Pill => {
             ui.painter().rect_filled(rect, nav_r, theme::glass(0.05 * h + 0.10 * s));
@@ -182,7 +185,7 @@ fn nav_bg(ui: &Ui, look: NavLook, rect: Rect, h: f32, s: f32) -> Color32 {
         }
         NavStyle::Accent => {
             ui.painter().rect_filled(rect, nav_r, theme::glass(0.05 * h + 0.08 * s));
-            accent
+            icon_fg
         }
         NavStyle::Bar => {
             ui.painter().rect_filled(rect, nav_r, theme::glass(0.05 * h));
