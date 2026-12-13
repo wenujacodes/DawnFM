@@ -1247,6 +1247,18 @@ fn without_counts(s: &str) -> String {
     s.split(" • ").filter(|p| !count(p)).collect::<Vec<_>>().join(" • ")
 }
 
+/// An album's release year (a 4-digit part) stripped from the subtitle, so the home
+/// page's saved album cards don't show the year of release.
+fn without_year(s: &str) -> String {
+    s.split(" • ")
+        .filter(|p| {
+            let p = p.trim();
+            !(p.len() == 4 && p.chars().all(|ch| ch.is_ascii_digit()))
+        })
+        .collect::<Vec<_>>()
+        .join(" • ")
+}
+
 #[cfg(windows)]
 fn local_hour() -> u32 {
     #[repr(C)]
@@ -1385,8 +1397,8 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                     for c in &cards {
                         let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
                         let is_pinned = pinned.iter().any(|saved| saved.target == c.target);
-                        // Home shows no play or view counts.
-                        let c = Card { subtitle: without_counts(&c.subtitle), ..(*c).clone() };
+                        // Home shows no play or view counts, and no album year.
+                        let c = Card { subtitle: without_year(&without_counts(&c.subtitle)), ..(*c).clone() };
                         widgets::card_with_feedback(ui, &c, tile, is_liked, Some(is_pinned), feedback.and_then(|menus| menus.get(c.target.id())), acts);
                     }
                 });
