@@ -76,6 +76,14 @@ pub struct SpotifyClient {
     editorial_cache: RwLock<Option<Vec<Card>>>,
     user_names: RwLock<HashMap<String, String>>,
     collection_loaded: RwLock<bool>,
+    library_cache: tokio::sync::Mutex<Option<LibraryCache>>,
+}
+
+/// The last library load, shared with everyone who asks within a moment of it, so the
+/// Home page, the request queue and a page visit don't each load it again.
+struct LibraryCache {
+    at: std::time::Instant,
+    value: (Library, Option<Vec<Card>>),
 }
 
 impl SpotifyClient {
@@ -90,6 +98,7 @@ impl SpotifyClient {
             editorial_cache: RwLock::new(None),
             user_names: RwLock::new(HashMap::new()),
             collection_loaded: RwLock::new(false),
+            library_cache: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -160,6 +169,7 @@ impl SpotifyClient {
         *self.editorial_cache.write().await = None;
         self.user_names.write().await.clear();
         *self.collection_loaded.write().await = false;
+        *self.library_cache.lock().await = None;
     }
 
     pub async fn liked_uris(&self) -> Vec<String> {
@@ -1397,17 +1407,50 @@ impl SpotifyClient {
         Ok(col)
     }
 
+    /// The signed-in account's library: playlists, albums and followed artists.
+    ///
+    /// Loads are single-flight and briefly shared. At launch the Home page and the
+    /// request queue each asked for the library at the same moment, and loading it
+    /// three times at once tripled the work and made every request time out.
     pub async fn library(&self) -> Result<(Library, Option<Vec<Card>>)> {
+        const REUSE: std::time::Duration = std::time::Duration::from_secs(4);
+        let mut cache = self.library_cache.lock().await;
+        if let Some(cached) = cache.as_ref().filter(|c| c.at.elapsed() < REUSE) {
+            return Ok(cached.value.clone());
+        }
+        let value = self.load_library().await?;
+        *cache = Some(LibraryCache { at: std::time::Instant::now(), value: value.clone() });
+        Ok(value)
+    }
+
+    async fn load_library(&self) -> Result<(Library, Option<Vec<Card>>)> {
         let username = self
             .signed_in_username()
             .await
             .ok_or_else(|| anyhow!("Not signed in to Spotify"))?;
 
+        let t_lib = std::time::Instant::now();
         let (collection_res, artists_res, rootlist_res) = tokio::join!(
-            self.collection_page_all("collection"),
-            self.followed_artist_cards(),
-            self.rootlist(&username),
+            async {
+                let t = std::time::Instant::now();
+                let r = self.collection_page_all("collection").await;
+                eprintln!("LIB timing: collection {:?}", t.elapsed());
+                r
+            },
+            async {
+                let t = std::time::Instant::now();
+                let r = self.followed_artist_cards().await;
+                eprintln!("LIB timing: artists {:?}", t.elapsed());
+                r
+            },
+            async {
+                let t = std::time::Instant::now();
+                let r = self.rootlist(&username).await;
+                eprintln!("LIB timing: rootlist {:?}", t.elapsed());
+                r
+            },
         );
+        eprintln!("LIB timing: join {:?}", t_lib.elapsed());
 
         let albums_failed = collection_res.is_err();
         let mut track_uris = Vec::new();
@@ -1445,8 +1488,10 @@ impl SpotifyClient {
         };
 
         self.fill_missing_playlist_covers(&mut playlists).await;
+        eprintln!("LIB timing: covers {:?}", t_lib.elapsed());
 
         let albums_res = self.hydrate_albums(&album_uris).await;
+        eprintln!("LIB timing: albums {:?}", t_lib.elapsed());
 
         let mut all_playlists = Vec::with_capacity(playlists.len() + 1);
         all_playlists.push(Card {
@@ -1465,6 +1510,7 @@ impl SpotifyClient {
 
         let albums = albums_res.unwrap_or_default();
         let artists = artists_res.inspect_err(|e| log::warn!("spotify followed artists failed: {e:#}")).ok();
+        eprintln!("LIB timing: done {:?}", t_lib.elapsed());
         log::info!(
             "spotify library loaded: {} liked songs, {} playlists, {} albums, {} artists",
             track_uris.len(),
@@ -1948,7 +1994,7 @@ impl SpotifyClient {
         // timeout, which used to strand the whole library behind the artist names. Ask in
         // small batches, a few at a time, and keep whichever batches answer.
         const BATCH: usize = 8;
-        const AT_ONCE: usize = 3;
+        const AT_ONCE: usize = 12;
         let mut by_uri: HashMap<String, Card> = HashMap::new();
         for group in uris.chunks(BATCH * AT_ONCE) {
             let batches = join_all(group.chunks(BATCH).map(|chunk| async move {
