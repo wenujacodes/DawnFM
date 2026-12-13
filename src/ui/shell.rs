@@ -1438,8 +1438,7 @@ fn paint_automix_icon(painter: &egui::Painter, c: Pos2, r: f32, col: Color32) {
 }
 
 /// Pill toggle button for the Queue panel top row (`AutoPlay` / `AutoMix`).
-/// Shows the name and the logo together.
-fn queue_top_pill(ui: &mut Ui, width: f32, key: &str, name: &str, tip: &str, active: bool, draw_icon: impl FnOnce(&egui::Painter, Pos2, Color32)) -> bool {
+fn queue_top_pill(ui: &mut Ui, width: f32, key: &str, tip: &str, active: bool, draw_icon: impl FnOnce(&egui::Painter, Pos2, Color32)) -> bool {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), Sense::hover());
     let resp = ui.interact(rect, ui.scope_id().with(("q-pill", key)), Sense::click());
     let resp = named(resp, tip).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -1453,12 +1452,7 @@ fn queue_top_pill(ui: &mut Ui, width: f32, key: &str, name: &str, tip: &str, act
     ui.painter().rect_filled(draw_r, draw_r.height() * 0.5, fill);
     let off_ink = theme::mix_ink(Color32::from_white_alpha(230), Color32::BLACK);
     let on_ink = theme::mix_ink(Color32::from_rgb(0x18, 0x18, 0x1b), Color32::WHITE);
-    let col = theme::lerp_color(off_ink, on_ink, s);
-    let name_g = widgets::galley(ui, name, theme::regular(10.0), col, width);
-    let name_h = name_g.size().y;
-    let icon_cy = draw_r.center().y + 8.0;
-    draw_icon(ui.painter(), pos2(draw_r.center().x, icon_cy), col);
-    ui.painter().galley(pos2(draw_r.center().x - name_g.size().x * 0.5, draw_r.center().y - 8.0 - name_h * 0.5), name_g, col);
+    draw_icon(ui.painter(), draw_r.center(), theme::lerp_color(off_ink, on_ink, s));
     resp.clicked()
 }
 
@@ -1470,12 +1464,12 @@ pub fn queue_drawer(app: &mut App, ui: &mut Ui) {
     let pill_w = ((avail - gap) * 0.5).max(70.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
-        if queue_top_pill(ui, pill_w, "autoplay", "AutoPlay", "AutoPlay", app.autoplay, |p, c, col| {
-            paint_infinity(p, c, 7.0, egui::Stroke::new(1.6, col));
+        if queue_top_pill(ui, pill_w, "autoplay", "AutoPlay", app.autoplay, |p, c, col| {
+            paint_infinity(p, c, 9.5, egui::Stroke::new(1.8, col));
         }) {
             app.autoplay = !app.autoplay;
         }
-        if queue_top_pill(ui, pill_w, "automix", "AutoMix", "AutoMix", app.automix, |p, c, col| {
+        if queue_top_pill(ui, pill_w, "automix", "AutoMix", app.automix, |p, c, col| {
             paint_automix_icon(p, c, 9.0, col);
         }) {
             app.automix = !app.automix;
