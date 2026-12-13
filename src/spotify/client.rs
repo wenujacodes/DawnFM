@@ -1489,26 +1489,18 @@ impl SpotifyClient {
         let uris: Vec<_> = uris.into_iter().filter(|uri| uri.starts_with("spotify:artist:")).collect();
         *self.followed_artists.write().await = uris.iter().cloned().collect();
 
-        let mut cards = HashMap::new();
-        for chunk in uris.chunks(40) {
-            match self.hydrate_artists(chunk).await {
-                Ok(batch) => cards.extend(batch.into_iter().filter_map(|card| {
-                    let Target::Artist(id) = &card.target else { return None };
-                    Some((id.clone(), card))
-                })),
-                Err(e) => log::warn!("spotify followed artist metadata: {e:#}"),
-            }
-        }
-        let missing: Vec<_> = uris.iter().filter(|id| !cards.contains_key(*id)).cloned().collect();
-        // Smaller retries recover incomplete responses without repeating successful lookups.
-        for chunk in missing.chunks(8) {
-            if let Ok(recovered) = self.hydrate_artists(chunk).await {
-                cards.extend(recovered.into_iter().filter_map(|card| {
-                    let Target::Artist(id) = &card.target else { return None };
-                    Some((id.clone(), card))
-                }));
-            }
-        }
+        // One pass of small, concurrent batches: a batch that fails only costs its own
+        // artists, and the names fill in on the next library refresh.
+        let mut cards: HashMap<String, Card> = self
+            .hydrate_artists(&uris)
+            .await
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|card| match &card.target {
+                Target::Artist(id) => Some((id.clone(), card)),
+                _ => None,
+            })
+            .collect();
         Ok(uris.into_iter().map(|id| cards.remove(&id).unwrap_or_else(|| Card {
             title: "Artist details unavailable".into(),
             subtitle: "Spotify artist".into(),
@@ -1952,15 +1944,30 @@ impl SpotifyClient {
         if uris.is_empty() {
             return Ok(Vec::new());
         }
+        // A 40-artist batch takes long enough over this endpoint to hit the 15 s request
+        // timeout, which used to strand the whole library behind the artist names. Ask in
+        // small batches, a few at a time, and keep whichever batches answer.
+        const BATCH: usize = 8;
+        const AT_ONCE: usize = 3;
         let mut by_uri: HashMap<String, Card> = HashMap::new();
-        for chunk in uris.chunks(40) {
-            let queries: Vec<(&str, i32)> = chunk.iter().map(|u| (u.as_str(), EXT_ARTIST_V4)).collect();
-            let meta = self.extended_metadata(&queries).await?;
-            if let Some(map) = meta.get(&EXT_ARTIST_V4) {
-                for (uri, raw) in map {
-                    if let Ok(card) = parse_artist_card(uri, raw) {
-                        by_uri.insert(uri.clone(), card);
+        for group in uris.chunks(BATCH * AT_ONCE) {
+            let batches = join_all(group.chunks(BATCH).map(|chunk| async move {
+                let queries: Vec<(&str, i32)> = chunk.iter().map(|u| (u.as_str(), EXT_ARTIST_V4)).collect();
+                (chunk, self.extended_metadata(&queries).await)
+            }))
+            .await;
+            for (chunk, meta) in batches {
+                match meta {
+                    Ok(meta) => {
+                        if let Some(map) = meta.get(&EXT_ARTIST_V4) {
+                            for (uri, raw) in map {
+                                if let Ok(card) = parse_artist_card(uri, raw) {
+                                    by_uri.insert(uri.clone(), card);
+                                }
+                            }
+                        }
                     }
+                    Err(e) => log::warn!("spotify artist metadata for {} artists: {e:#}", chunk.len()),
                 }
             }
         }
