@@ -58,9 +58,10 @@ use lists::{LIKED_MUSIC, Lists};
 use dev::{dev_pace, dev_screenshot, dev_var};
 use dialogs::text_field;
 
-/// Animated sleeves are off until the decoder is fixed: the surfacing call sites stay
-/// in place, so turning this back on is all it takes to try again.
-const MOTION_COVERS: bool = false;
+/// Animated sleeves are on once a decoder is present (Windows Media Foundation,
+/// macOS AVFoundation below): the surfacing call sites stay in place, so turning
+/// this back on lets Apple motion sleeves play where a decoder exists.
+const MOTION_COVERS: bool = true;
 
 #[derive(Clone, PartialEq, Hash, Debug)]
 pub enum Page {

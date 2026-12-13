@@ -9,9 +9,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
-use std::time::Duration;
-#[cfg(windows)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 pub struct Frame {
     pub w: usize,
@@ -64,8 +62,8 @@ impl Drop for Motion {
     }
 }
 
-/// Media Foundation plays the clip on Windows; macOS has no decoder yet.
-const DECODES: bool = cfg!(windows);
+/// Media Foundation plays the clip on Windows; AVFoundation plays it on macOS.
+const DECODES: bool = cfg!(any(target_os = "macos", windows));
 
 static STREAMS: LazyLock<Mutex<HashMap<String, Weak<Motion>>>> = LazyLock::new(Default::default);
 
@@ -269,7 +267,151 @@ unsafe fn play_once(motion: &Motion, ctx: &egui::Context, url: windows::core::PC
     }
 }
 
-#[cfg(not(windows))]
+/// Decodes an Apple motion-sleeve clip with AVFoundation (macOS).
+///
+/// The clip is a fragmented MP4 downloaded to the cache. We read it frame by
+/// frame with an `AVAssetReader`, request 32BGRA frames, convert them to RGBA
+/// and publish the newest frame for the UI to paint in place of the still sleeve.
+#[cfg(target_os = "macos")]
+#[allow(deprecated)] // tracksWithMediaType is deprecated but avoids loading blocks on a local cache file.
+fn decode(motion: &Arc<Motion>, path: &std::path::Path, ctx: &egui::Context, _max_width: u32) {
+    use core::ffi::c_void;
+    use objc2::rc::Retained;
+    use objc2::runtime::AnyObject;
+    use objc2::{class, msg_send};
+    use objc2_av_foundation::{
+        AVAsset, AVAssetReader, AVAssetReaderTrackOutput, AVAssetTrack, AVMediaTypeVideo,
+    };
+    use objc2_foundation::{
+        ns_string, NSArray, NSDictionary, NSUInteger, NSString, NSURL,
+    };
+
+    // CoreVideo C accessors for reading the decoded pixel buffer.
+    unsafe extern "C" {
+        fn CVPixelBufferLockBaseAddress(pixelBuffer: *mut c_void, flags: u32) -> i32;
+        fn CVPixelBufferUnlockBaseAddress(pixelBuffer: *mut c_void, flags: u32);
+        fn CVPixelBufferGetBaseAddress(pixelBuffer: *const c_void) -> *mut c_void;
+        fn CVPixelBufferGetWidth(pixelBuffer: *const c_void) -> usize;
+        fn CVPixelBufferGetHeight(pixelBuffer: *const c_void) -> usize;
+        fn CVPixelBufferGetBytesPerRow(pixelBuffer: *const c_void) -> usize;
+        fn CVPixelBufferGetPixelFormatType(pixelBuffer: *const c_void) -> u32;
+    }
+
+    // kCVPixelFormatType_32BGRA = 0x42475241 ('BGRA' bytes in memory).
+    const BGRA: u32 = 0x42475241;
+
+    unsafe {
+        let ns_path = NSString::from_str(&path.to_string_lossy());
+        let url: Retained<NSURL> = msg_send![class!(NSURL), fileURLWithPath: &*ns_path];
+        let asset = AVAsset::assetWithURL(&*url);
+
+        // The video track isn't available until the asset has loaded it; poll for it
+        // (a local cache file loads quickly) instead of using loading blocks.
+        let media_type = AVMediaTypeVideo.expect("apple: AVMediaTypeVideo missing");
+        let mut track: Option<Retained<AVAssetTrack>> = None;
+        for _ in 0..200 {
+            if motion.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            let tracks: Retained<NSArray<AVAssetTrack>> = asset.tracksWithMediaType(media_type);
+            if let Some(t) = tracks.firstObject() {
+                track = Some(t);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let track = match track {
+            Some(t) => t,
+            None => {
+                log::warn!("apple: no video track in motion clip");
+                return;
+            }
+        };
+
+        // Replay the clip until the page goes away, like the Windows decoder does.
+        for _ in 0..100 {
+            if motion.stop.load(Ordering::Relaxed) {
+                break;
+            }
+            let reader = match AVAssetReader::assetReaderWithAsset_error(&*asset) {
+                Ok(r) => r,
+                Err(_) => {
+                    log::warn!("apple: failed to create asset reader");
+                    break;
+                }
+            };
+
+            let num: Retained<AnyObject> =
+                msg_send![class!(NSNumber), numberWithUnsignedInt: BGRA as NSUInteger];
+            let key = ns_string!("kCVPixelBufferPixelFormatTypeKey");
+            let dict: Retained<NSDictionary<NSString, AnyObject>> =
+                NSDictionary::from_slices(&[&*key], &[&*num]);
+            let settings: &NSDictionary<NSString, AnyObject> = &*dict;
+
+            let output: Retained<AVAssetReaderTrackOutput> =
+                AVAssetReaderTrackOutput::assetReaderTrackOutputWithTrack_outputSettings(
+                    &*track,
+                    Some(settings),
+                );
+            reader.addOutput(&*output);
+            if !reader.startReading() {
+                log::warn!("apple: failed to start reading motion clip");
+                break;
+            }
+
+            let mut last = Instant::now();
+            loop {
+                if motion.stop.load(Ordering::Relaxed) {
+                    break;
+                }
+                let sample = match output.copyNextSampleBuffer() {
+                    Some(s) => s,
+                    None => break, // end of stream: replay the clip in the outer loop
+                };
+                let Some(pixel_buf) = sample.image_buffer() else {
+                    continue;
+                };
+                let pb_ptr: *mut c_void = &*pixel_buf as *const _ as *mut c_void;
+
+                CVPixelBufferLockBaseAddress(pb_ptr, 0);
+                let base = CVPixelBufferGetBaseAddress(pb_ptr) as *mut u8;
+                let width = CVPixelBufferGetWidth(pb_ptr);
+                let height = CVPixelBufferGetHeight(pb_ptr);
+                let bytes_per_row = CVPixelBufferGetBytesPerRow(pb_ptr);
+                let format = CVPixelBufferGetPixelFormatType(pb_ptr);
+                let ok = width > 0 && height > 0 && format == BGRA;
+                CVPixelBufferUnlockBaseAddress(pb_ptr, 0);
+                if !ok {
+                    continue;
+                }
+
+                // Throttle to ~30 fps so we don't churn texture uploads for a sleeve.
+                if last.elapsed() < Duration::from_millis(33) {
+                    continue;
+                }
+                last = Instant::now();
+
+                let mut rgba = vec![0u8; width * height * 4];
+                for y in 0..height {
+                    let row = base.add(y * bytes_per_row);
+                    for x in 0..width {
+                        let px = row.add(x * 4);
+                        let (r, g, b, a) = (*px.add(2), *px.add(1), *px.add(0), *px.add(3));
+                        let o = x * 4;
+                        rgba[o] = r;
+                        rgba[o + 1] = g;
+                        rgba[o + 2] = b;
+                        rgba[o + 3] = a;
+                    }
+                }
+                motion.publish(ctx, width, height, rgba);
+            }
+        }
+    }
+}
+
+/// Platforms without a decoder: motion sleeves stay still.
+#[cfg(not(any(target_os = "macos", windows)))]
 fn decode(_motion: &Arc<Motion>, _path: &std::path::Path, _ctx: &egui::Context, _max_width: u32) {}
 
 /// The frame buffer's real row length in bytes, and whether its rows run bottom-up. Media

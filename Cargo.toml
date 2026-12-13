@@ -92,7 +92,11 @@ winresource = "0.1.31"
 keyring = { version = "3.6.3", features = ["apple-native"] }
 # Jam links: the kAEGetURL Apple Event handler (deeplink.rs). The versions winit/wry lock.
 objc2 = "0.6.5"
-objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSString", "NSGeometry", "NSDictionary"] }
+# AVFoundation: decode Apple motion-sleeve clips on macOS.
+objc2-av-foundation = { version = "0.3", features = ["AVAssetTrack", "objc2-core-media", "objc2-core-video"] }
+# objc2-core-media's `objc2-core-video` feature gates CMSampleBuffer::image_buffer.
+objc2-core-media = { version = "0.3", features = ["objc2-core-video"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
