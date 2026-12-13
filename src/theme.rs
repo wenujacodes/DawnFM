@@ -393,6 +393,23 @@ pub(crate) fn macos_window(title: &str) -> Option<objc2::rc::Retained<objc2::run
     }
 }
 
+/// The `NSVisualEffectView` this app added, kept so its appearance can be set directly.
+/// A view with no appearance of its own keeps resolving the blur through the system's
+/// appearance, even when the window's is set, so the sidebar came up in the system's
+/// mode on launch instead of the player's.
+#[cfg(target_os = "macos")]
+static VIBRANCY_VIEW: std::sync::atomic::AtomicPtr<core::ffi::c_void> =
+    std::sync::atomic::AtomicPtr::new(std::ptr::null_mut());
+
+/// Named appearance for the player's mode: never `nil`, which would follow the system.
+#[cfg(target_os = "macos")]
+fn native_appearance(light: bool) -> Option<objc2::rc::Retained<objc2::runtime::AnyObject>> {
+    use objc2::msg_send;
+    let name = if light { "NSAppearanceNameAqua" } else { "NSAppearanceNameDarkAqua" };
+    let name = objc2_foundation::NSString::from_str(name);
+    unsafe { msg_send![objc2::class!(NSAppearance), appearanceNamed: &*name] }
+}
+
 /// Place AppKit's window-background material behind the renderer.
 #[cfg(target_os = "macos")]
 pub fn apply_native_vibrancy() {
@@ -401,30 +418,34 @@ pub fn apply_native_vibrancy() {
     }
 }
 
+/// The appearance last given to the native window, or 2 before the first one.
+#[cfg(target_os = "macos")]
+static NATIVE_APPEARANCE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+
 /// Keep the native blur and shadow in sync with the player’s appearance.
 #[cfg(target_os = "macos")]
 pub fn set_native_window_appearance(light: bool) {
-    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::atomic::Ordering;
     use objc2::msg_send;
 
-    static LAST: AtomicU8 = AtomicU8::new(2);
     let wanted = u8::from(light);
-    if LAST.load(Ordering::Relaxed) == wanted {
+    if NATIVE_APPEARANCE.load(Ordering::Relaxed) == wanted {
         return;
     }
     let Some(window) = macos_window("Dawn FM") else { return };
     unsafe {
-        use objc2::{rc::Retained, runtime::AnyObject};
-        let appearance: Option<Retained<AnyObject>> = if light {
-            let name = objc2_foundation::NSString::from_str("NSAppearanceNameAqua");
-            msg_send![objc2::class!(NSAppearance), appearanceNamed: &*name]
-        } else {
-            None
-        };
+        use objc2::rc::Retained;
+        let appearance = native_appearance(light);
         let () = msg_send![&*window, setAppearance: appearance.as_deref()];
         let () = msg_send![&*window, setHasShadow: !light];
+        // The vibrancy view is where the sidebar's blur is resolved: give it the same
+        // appearance so it can't keep following the system.
+        let view = VIBRANCY_VIEW.load(Ordering::Relaxed).cast::<objc2::runtime::AnyObject>();
+        if let Some(view) = Retained::retain(view) {
+            let () = msg_send![&*view, setAppearance: appearance.as_deref()];
+        }
     }
-    LAST.store(wanted, Ordering::Relaxed);
+    NATIVE_APPEARANCE.store(wanted, Ordering::Relaxed);
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -456,6 +477,12 @@ pub(crate) fn apply_window_vibrancy(window: &objc2::runtime::AnyObject) {
             let nil: *const AnyObject = std::ptr::null();
             let () = msg_send![&*content_view, addSubview: &*effect_view, positioned: NS_WINDOW_BELOW, relativeTo: nil];
         }
+        // Kept for `set_native_window_appearance`, which gives it the player's appearance
+        // directly. The window keeps the view alive; this reference lasts as long as it does.
+        let held = Retained::into_raw(effect_view);
+        VIBRANCY_VIEW.store(held.cast(), std::sync::atomic::Ordering::Relaxed);
+        // Applied again next frame, now that there is a view to give it to.
+        NATIVE_APPEARANCE.store(2, std::sync::atomic::Ordering::Relaxed);
     }
 }
 
