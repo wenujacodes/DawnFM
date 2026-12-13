@@ -1811,6 +1811,12 @@ impl ThemeFade {
     fn is_active(&self) -> bool {
         self.started_at.is_some()
     }
+
+    /// How far through the current switch the crossfade is, while one is running.
+    fn progress(&self, now: std::time::Instant) -> Option<f32> {
+        let start = self.started_at?;
+        Some((now.duration_since(start).as_secs_f32() / Self::DURATION).clamp(0.0, 1.0))
+    }
 }
 
 /// Wall-clock smooth transition for accent colour changes.
@@ -2463,6 +2469,7 @@ impl eframe::App for App {
         let now_instant = std::time::Instant::now();
         let target_light = self.light_pages(&ctx) && !np_fullscreen;
         let theme_changed = self.theme_fade.set_target(target_light, now_instant);
+        let theme_progress = self.theme_fade.progress(now_instant);
         let light_mix = self.theme_fade.value(now_instant);
         let light = light_mix >= 0.5;
         let target_accent = self.target_accent(light_mix);
@@ -2547,15 +2554,22 @@ impl eframe::App for App {
         }
         if !np_fullscreen && !covered {
             let side_alpha = app_style.sidebar_alpha.clamp(0.0, 1.0);
-            let white = 0.56 + 0.44 * side_alpha;
-            let mid = (1.0 - (2.0 * light_mix - 1.0).abs()).powf(1.2);
-            // During a light/dark switch only, cover the sidebar so the native
-            // NSVisualEffectView polarity flip doesn't flash; at rest it stays clear.
-            if native_sidebar && mid > 0.001 {
-                let sidebar = egui::Rect::from_min_max(screen.min, egui::pos2(page_area.left(), screen.bottom()));
-                let pre_col = theme::lerp_color(Color32::from_gray(24), Color32::WHITE, light_mix);
-                let pre_a = (0.94 - white * light_mix) * mid;
-                ui.painter().rect_filled(sidebar, 0.0, theme::with_alpha(pre_col, pre_a));
+            // The native sidebar swaps its appearance in an instant, so cover it through
+            // the crossfade: raised before the swap, cleared after. The pages and the
+            // sidebar then change in one pass, instead of the sidebar jumping ahead.
+            if native_sidebar {
+                if let Some(p) = theme_progress {
+                    let cover = if p < 0.4 {
+                        theme::ease_in_out(p / 0.4)
+                    } else if p < 0.55 {
+                        1.0
+                    } else {
+                        theme::ease_in_out((1.0 - p) / 0.45)
+                    };
+                    let sidebar = egui::Rect::from_min_max(screen.min, egui::pos2(page_area.left(), screen.bottom()));
+                    let pre_col = theme::lerp_color(Color32::from_gray(24), Color32::WHITE, light_mix);
+                    ui.painter().rect_filled(sidebar, 0.0, theme::with_alpha(pre_col, cover));
+                }
             }
             // Paint the smooth ambient artwork gradient across the window (Home in all themes; Album/Artist in default look).
             if look.id == crate::preset::DEFAULT_ID || matches!(self.page, Page::Home) {
