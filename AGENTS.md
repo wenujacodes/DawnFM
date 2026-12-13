@@ -1,4 +1,4 @@
-# Dawn FM (`GEMINI.md`)
+# Dawn FM (`AGENTS.md`)
 
 Project rules, release invariants, irreversible boundaries, and development conventions for AI agents and contributors working in `/Users/wenujaliyanamana/Desktop/DawnFM`.
 
