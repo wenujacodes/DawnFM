@@ -359,7 +359,12 @@ pub fn pill(ui: &mut Ui, label: &str, glyph: Option<char>, primary: bool) -> Res
 
     let mut x = draw_r.left() + 18.0;
     if let Some(g) = glyph {
-        icon_at(ui, pos2(x + 8.0, draw_r.center().y), g, 17.0 * press.scale, icon_col);
+        let center = pos2(x + 8.0, draw_r.center().y);
+        match g {
+            icon::PLAY => super::glyphs::draw(ui, center, 18.5 * press.scale, super::glyphs::PLAY, icon_col),
+            icon::PAUSE => super::glyphs::draw(ui, center, 18.5 * press.scale, super::glyphs::PAUSE, icon_col),
+            _ => icon_at(ui, center, g, 17.0 * press.scale, icon_col),
+        }
         x += icon_w;
     }
     ui.painter().galley(pos2(x, draw_r.center().y - text.size().y / 2.0), text, fg);
