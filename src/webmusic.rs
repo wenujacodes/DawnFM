@@ -355,7 +355,9 @@ impl Session {
             pairs.push((sp, sig));
         }
         url.query_pairs_mut().clear().extend_pairs(pairs);
-        Ok(Stream { itag, url: url.into(), size, duration_ms, loudness_db, opus: false })
+        let final_url: String = url.into();
+        anyhow::ensure!(!crate::innertube::is_url_expired(&final_url), "web music stream URL already expired");
+        Ok(Stream { itag, url: final_url, size, duration_ms, loudness_db, opus: false })
     }
 }
 

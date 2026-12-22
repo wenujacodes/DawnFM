@@ -26,6 +26,25 @@ pub struct Stream {
     pub opus: bool,
 }
 
+pub fn now_unix_secs() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+/// True when a googlevideo stream URL's `expire` timestamp is already past or within 60 seconds.
+pub fn is_url_expired_at(raw_url: &str, now_secs: u64) -> bool {
+    let Ok(parsed) = url::Url::parse(raw_url) else {
+        return false;
+    };
+    parsed
+        .query_pairs()
+        .find_map(|(k, v)| (k == "expire").then(|| v.parse::<u64>().ok()).flatten())
+        .is_some_and(|exp| exp <= now_secs.saturating_add(60))
+}
+
+pub fn is_url_expired(raw_url: &str) -> bool {
+    is_url_expired_at(raw_url, now_unix_secs())
+}
+
 /// A format's loudness relative to YouTube's target, falling back to the track-level
 /// figure in `playerConfig.audioConfig`.
 pub fn loudness(resp: &Value, format: &Value) -> Option<f32> {
@@ -195,9 +214,14 @@ fn extract_player_stream(label: &str, video_id: &str, resp: &Value, itags: &[u64
         .iter()
         .find_map(|itag| {
             let f = formats.iter().find(|f| f["itag"] == *itag)?;
+            let raw = f["url"].as_str()?;
+            if is_url_expired(raw) {
+                log::warn!("{label}: {video_id} itag {itag} URL already expired; ignoring");
+                return None;
+            }
             let stream = Stream {
                 itag: *itag,
-                url: f["url"].as_str()?.to_owned(),
+                url: raw.to_owned(),
                 size: f["contentLength"].as_str()?.parse().ok()?,
                 duration_ms: f["approxDurationMs"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0),
                 loudness_db: loudness(resp, f),
@@ -236,5 +260,13 @@ mod tests {
         let err = json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in"}});
         let msg = extract_player_stream("ANDROID_VR", "vid", &err, &[140]).err().unwrap().to_string();
         assert!(msg.contains("LOGIN_REQUIRED"));
+    }
+
+    #[test]
+    fn url_expiry_checks_expire_query_param() {
+        assert!(!is_url_expired_at("https://rr1.googlevideo.com/videoplayback?itag=140", 1_000));
+        assert!(!is_url_expired_at("https://rr1.googlevideo.com/videoplayback?expire=1500", 1_000));
+        assert!(is_url_expired_at("https://rr1.googlevideo.com/videoplayback?expire=1060", 1_000));
+        assert!(is_url_expired_at("https://rr1.googlevideo.com/videoplayback?expire=900", 1_000));
     }
 }

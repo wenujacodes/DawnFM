@@ -556,7 +556,7 @@ pub async fn like_many(api: &ytmapi::Api, ids: Vec<String>, like: bool, mut prog
 }
 
 /// Preferred quality for streaming or downloading.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum Quality {
     Auto,
     Low,
@@ -644,6 +644,8 @@ pub struct Backend {
     reverted: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Sources that failed mid-stream for a track, quarantined briefly so retries pick another source.
     failed_sources: Arc<std::sync::Mutex<FailedSources>>,
+    /// Recently probed, non-expired YouTube stream URLs so rapid seeks/re-opens avoid extra `/player` calls.
+    resolved_cache: Arc<std::sync::Mutex<ResolvedUrlCache>>,
     /// Song versions of music videos looked up this session (`None`: there's none), by
     /// video and whether the account has Premium (which gets YouTube's own pairs). One
     /// cell each, so a prefetch and the play of the same video share a lookup.
@@ -679,7 +681,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), streaming_quality: Default::default(), download_quality: Default::default(), hires: Default::default(), atmos: Default::default(), reverted: Default::default(), failed_sources: Default::default(), songs: Default::default(), spotify, spotify_matches: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), streaming_quality: Default::default(), download_quality: Default::default(), hires: Default::default(), atmos: Default::default(), reverted: Default::default(), failed_sources: Default::default(), resolved_cache: Default::default(), songs: Default::default(), spotify, spotify_matches: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -756,6 +758,7 @@ impl Backend {
         *premium = Err(None);
         drop(premium);
         self.failed_sources.lock_unpoisoned().clear_all();
+        self.resolved_cache.lock_unpoisoned().clear_all();
         self.warm_signed_in();
         log::info!("switched channel");
         Ok(epoch)
@@ -764,6 +767,7 @@ impl Backend {
     async fn forget_session(&self) {
         self.api.sign_out();
         self.failed_sources.lock_unpoisoned().clear_all();
+        self.resolved_cache.lock_unpoisoned().clear_all();
         *self.premium.lock().await = Err(None);
         let profile = self.login_profile();
         let _ = tokio::task::spawn_blocking(move || crate::login::forget(&profile)).await;
@@ -1921,6 +1925,13 @@ impl Backend {
                 q.clear(video_id);
             }
         }
+        if !download
+            && let Some((cached_src, cached_stream)) = self.resolved_cache.lock_unpoisoned().get(video_id, quality, std::time::Instant::now(), innertube::now_unix_secs())
+            && !is_q(cached_src)
+        {
+            log::debug!("{video_id}: reusing verified {cached_src:?} stream from short-lived cache");
+            return Ok((cached_src, cached_stream));
+        }
         if high && (download || quality == Quality::High)
             && !self.jsc.ready()
             && let Some(session) = self.api.account()
@@ -1944,21 +1955,21 @@ impl Backend {
             && self.is_premium(&session).await
         {
             if download || is_q(Source::VisionOs) {
-                match self.resolve_from(Source::WebMusic, video_id, quality.aac_itags(), None).await {
-                    Ok(s) => return Ok((Source::WebMusic, s)),
+                match self.resolve_verified(Source::WebMusic, video_id, quality.aac_itags()).await {
+                    Ok(s) => return Ok(self.remember_verified(video_id, quality, download, Source::WebMusic, s)),
                     // Not fatal: the usual 128 kbps stream still plays.
                     Err(e) => log::warn!("high quality stream failed for {video_id} ({e:#}); using standard quality"),
                 }
             } else {
-                let primary = self.resolve_from(Source::WebMusic, video_id, quality.aac_itags(), None);
+                let primary = self.resolve_verified(Source::WebMusic, video_id, quality.aac_itags());
                 match hedge_resolve(HEDGE_DELAY, primary, || {
                     log::info!("{video_id}: WebMusic slow (>{}ms); racing visionOS alongside", HEDGE_DELAY.as_millis());
-                    self.resolve_from(Source::VisionOs, video_id, quality.public_itags(false), None)
+                    self.resolve_verified(Source::VisionOs, video_id, quality.public_itags(false))
                 })
                 .await
                 {
-                    Ok((true, s)) => return Ok((Source::WebMusic, s)),
-                    Ok((false, s)) => return Ok((Source::VisionOs, s)),
+                    Ok((true, s)) => return Ok(self.remember_verified(video_id, quality, download, Source::WebMusic, s)),
+                    Ok((false, s)) => return Ok(self.remember_verified(video_id, quality, download, Source::VisionOs, s)),
                     Err(e) => log::warn!("high quality stream failed for {video_id} ({e:#}); using standard quality"),
                 }
             }
@@ -1966,18 +1977,18 @@ impl Backend {
         let vision_res = if is_q(Source::VisionOs) {
             Err(anyhow::anyhow!("visionOS quarantined for {video_id}"))
         } else if is_q(Source::AndroidVr) {
-            self.resolve_from(Source::VisionOs, video_id, quality.public_itags(download), None).await.map(|s| (true, s))
+            self.resolve_verified(Source::VisionOs, video_id, quality.public_itags(download)).await.map(|s| (true, s))
         } else {
-            let primary = self.resolve_from(Source::VisionOs, video_id, quality.public_itags(download), None);
+            let primary = self.resolve_verified(Source::VisionOs, video_id, quality.public_itags(download));
             hedge_resolve(HEDGE_DELAY, primary, || {
                 log::info!("{video_id}: visionOS slow (>{}ms); racing ANDROID_VR alongside", HEDGE_DELAY.as_millis());
-                self.resolve_from(Source::AndroidVr, video_id, quality.public_itags(download), None)
+                self.resolve_verified(Source::AndroidVr, video_id, quality.public_itags(download))
             })
             .await
         };
         match vision_res {
-            Ok((true, s)) => Ok((Source::VisionOs, s)),
-            Ok((false, s)) => Ok((Source::AndroidVr, s)),
+            Ok((true, s)) => Ok(self.remember_verified(video_id, quality, download, Source::VisionOs, s)),
+            Ok((false, s)) => Ok(self.remember_verified(video_id, quality, download, Source::AndroidVr, s)),
             // Age-restricted, Premium-only, or refused: try ANDROID_VR (if not quarantined/raced), WebMusic, then yt-dlp.
             Err(e) => {
                 if is_transport_error(&e) {
@@ -1985,8 +1996,8 @@ impl Backend {
                 }
                 if !needs_account(&e) && !is_q(Source::AndroidVr) {
                     log::info!("{video_id}: trying ANDROID_VR ({e:#})");
-                    match self.resolve_from(Source::AndroidVr, video_id, quality.public_itags(download), None).await {
-                        Ok(s) => return Ok((Source::AndroidVr, s)),
+                    match self.resolve_verified(Source::AndroidVr, video_id, quality.public_itags(download)).await {
+                        Ok(s) => return Ok(self.remember_verified(video_id, quality, download, Source::AndroidVr, s)),
                         Err(vr_err) => log::info!("{video_id}: ANDROID_VR failed ({vr_err:#})"),
                     }
                 }
@@ -2002,8 +2013,8 @@ impl Backend {
                     } else {
                         quality.public_itags(download)
                     };
-                    match self.resolve_from(Source::WebMusic, video_id, itags, None).await {
-                        Ok(s) => return Ok((Source::WebMusic, s)),
+                    match self.resolve_verified(Source::WebMusic, video_id, itags).await {
+                        Ok(s) => return Ok(self.remember_verified(video_id, quality, download, Source::WebMusic, s)),
                         Err(web_err) => log::warn!("web music player failed ({web_err:#}); using yt-dlp"),
                     }
                 } else if needs_account(&e) && self.api.account().is_none() {
@@ -2221,8 +2232,37 @@ impl Backend {
         self.failed_sources.lock_unpoisoned().clear(video_id);
     }
 
+    fn remember_verified(&self, video_id: &str, quality: Quality, download: bool, source: Source, stream: ResolvedStream) -> (Source, ResolvedStream) {
+        if !download {
+            self.resolved_cache.lock_unpoisoned().insert(video_id, quality, source, stream.clone(), std::time::Instant::now());
+        }
+        (source, stream)
+    }
+
+    async fn resolve_verified(&self, source: Source, video_id: &str, itags: &[u64]) -> anyhow::Result<ResolvedStream> {
+        let s = self.resolve_from(source, video_id, itags, None).await?;
+        match probe_youtube_stream(&self.youtube_http(), &s.url, s.size, &s.user_agent).await {
+            ProbeVerdict::Ok => Ok(s),
+            ProbeVerdict::Refused => {
+                if let Some(trial_key) = crate::proxy::begin_ipv4_trial() {
+                    let retry = self.resolve_from(source, video_id, itags, None).await;
+                    if let Ok(s2) = retry
+                        && probe_youtube_stream(&self.youtube_http(), &s2.url, s2.size, &s2.user_agent).await == ProbeVerdict::Ok
+                    {
+                        crate::proxy::end_ipv4_trial(&trial_key, true);
+                        return Ok(s2);
+                    }
+                    crate::proxy::end_ipv4_trial(&trial_key, false);
+                }
+                anyhow::bail!("{source:?} stream refused during 1 MiB health probe")
+            }
+            ProbeVerdict::Unreachable => anyhow::bail!("{source:?} stream stalled during health probe"),
+        }
+    }
+
     fn quarantine_source(&self, video_id: &str, source: Source) {
         self.failed_sources.lock_unpoisoned().quarantine(video_id, source, std::time::Instant::now());
+        self.resolved_cache.lock_unpoisoned().invalidate(video_id);
     }
 
     fn is_source_quarantined(&self, video_id: &str, source: Source) -> bool {
@@ -2434,6 +2474,89 @@ impl FailedSources {
     }
 }
 
+const RESOLVED_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(20 * 60);
+const MAX_RESOLVED_CACHE: usize = 32;
+
+#[derive(Default)]
+struct ResolvedUrlCache {
+    entries: std::collections::HashMap<(String, Quality), (std::time::Instant, Source, ResolvedStream)>,
+}
+
+impl ResolvedUrlCache {
+    fn get(&mut self, video_id: &str, quality: Quality, now: std::time::Instant, now_unix: u64) -> Option<(Source, ResolvedStream)> {
+        let key = (video_id.to_owned(), quality);
+        let (at, source, stream) = self.entries.get(&key)?;
+        if now.duration_since(*at) >= RESOLVED_CACHE_TTL || innertube::is_url_expired_at(&stream.url, now_unix) {
+            self.entries.remove(&key);
+            return None;
+        }
+        Some((*source, stream.clone()))
+    }
+
+    fn insert(&mut self, video_id: &str, quality: Quality, source: Source, stream: ResolvedStream, now: std::time::Instant) {
+        self.entries.retain(|_, (at, _, _)| now.duration_since(*at) < RESOLVED_CACHE_TTL);
+        if self.entries.len() >= MAX_RESOLVED_CACHE {
+            self.entries.clear();
+        }
+        self.entries.insert((video_id.to_owned(), quality), (now, source, stream));
+    }
+
+    fn invalidate(&mut self, video_id: &str) {
+        self.entries.retain(|(id, _), _| id != video_id);
+    }
+
+    fn clear_all(&mut self) {
+        self.entries.clear();
+    }
+}
+
+const AUTH_BOUNDARY_BYTES: u64 = 1024 * 1024;
+const PROBE_READ_BYTES: u64 = 16 * 1024;
+const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProbeVerdict {
+    Ok,
+    Refused,
+    Unreachable,
+}
+
+fn probe_range_bounds(size: u64) -> (u64, u64) {
+    let start = if size > AUTH_BOUNDARY_BYTES + PROBE_READ_BYTES { AUTH_BOUNDARY_BYTES } else { 0 };
+    let end = if size > 0 { start.saturating_add(PROBE_READ_BYTES).min(size) - 1 } else { PROBE_READ_BYTES - 1 };
+    (start, end)
+}
+
+fn classify_probe_response(status: reqwest::StatusCode, content_type: Option<&str>) -> Option<ProbeVerdict> {
+    if matches!(status, reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::GONE) {
+        return Some(ProbeVerdict::Refused);
+    }
+    if !status.is_success() && status != reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+        return Some(ProbeVerdict::Unreachable);
+    }
+    if content_type.is_some_and(|ct| ct.to_ascii_lowercase().starts_with("text/html")) {
+        return Some(ProbeVerdict::Refused);
+    }
+    None
+}
+
+async fn probe_youtube_stream(http: &reqwest::Client, url: &str, size: u64, ua: &str) -> ProbeVerdict {
+    let (a, b) = probe_range_bounds(size);
+    let target = format!("{url}&range={a}-{b}");
+    let Ok(Ok(mut resp)) = tokio::time::timeout(PROBE_TIMEOUT, http.get(target).header("User-Agent", ua).send()).await else {
+        return ProbeVerdict::Unreachable;
+    };
+    let ct = resp.headers().get(reqwest::header::CONTENT_TYPE).and_then(|v| v.to_str().ok()).map(str::to_owned);
+    if let Some(verdict) = classify_probe_response(resp.status(), ct.as_deref()) {
+        return verdict;
+    }
+    match tokio::time::timeout(PROBE_TIMEOUT, resp.chunk()).await {
+        Ok(Ok(Some(bytes))) if !bytes.is_empty() => ProbeVerdict::Ok,
+        _ => ProbeVerdict::Unreachable,
+    }
+}
+
+#[derive(Clone)]
 struct ResolvedStream {
     itag: Option<u64>,
     url: String,
@@ -2633,5 +2756,56 @@ mod explore_tests {
         q.quarantine("vid2", Source::VisionOs, t0);
         q.clear("vid2");
         assert!(!q.is_excluded("vid2", Source::VisionOs, t0));
+    }
+
+    #[test]
+    fn probe_bounds_and_response_classification_catch_refusals() {
+        // Large streams probe past the 1 MiB auth boundary; short streams probe from byte 0.
+        assert_eq!(probe_range_bounds(3_000_000), (AUTH_BOUNDARY_BYTES, AUTH_BOUNDARY_BYTES + PROBE_READ_BYTES - 1));
+        assert_eq!(probe_range_bounds(500_000), (0, PROBE_READ_BYTES - 1));
+        assert_eq!(classify_probe_response(reqwest::StatusCode::FORBIDDEN, Some("audio/webm")), Some(ProbeVerdict::Refused));
+        assert_eq!(classify_probe_response(reqwest::StatusCode::OK, Some("text/html; charset=utf-8")), Some(ProbeVerdict::Refused));
+        assert_eq!(classify_probe_response(reqwest::StatusCode::PARTIAL_CONTENT, Some("audio/mp4")), None);
+        assert_eq!(classify_probe_response(reqwest::StatusCode::BAD_GATEWAY, None), Some(ProbeVerdict::Unreachable));
+    }
+
+    #[test]
+    fn resolved_cache_rejects_expired_and_invalidated_urls() {
+        let mut cache = ResolvedUrlCache::default();
+        let t0 = std::time::Instant::now();
+        let stream = ResolvedStream {
+            itag: Some(140),
+            url: "https://rr1.googlevideo.com/videoplayback?expire=2000".to_owned(),
+            size: 1000,
+            duration_ms: 10_000,
+            user_agent: "ua".into(),
+            loudness_db: None,
+            format: stream::Format::Aac,
+            info: None,
+            ranging: stream::Ranging::Query,
+            data: None,
+        };
+        cache.insert("vid1", Quality::Normal, Source::VisionOs, stream, t0);
+        // Valid before expire window and before TTL.
+        assert!(cache.get("vid1", Quality::Normal, t0, 1_500).is_some());
+        // Evicted once URL is expired.
+        assert!(cache.get("vid1", Quality::Normal, t0, 1_960).is_none());
+
+        // Invalidated cleanly on failure.
+        let stream2 = ResolvedStream {
+            itag: Some(140),
+            url: "https://rr1.googlevideo.com/videoplayback?expire=9999".to_owned(),
+            size: 1000,
+            duration_ms: 10_000,
+            user_agent: "ua".into(),
+            loudness_db: None,
+            format: stream::Format::Aac,
+            info: None,
+            ranging: stream::Ranging::Query,
+            data: None,
+        };
+        cache.insert("vid2", Quality::Normal, Source::VisionOs, stream2, t0);
+        cache.invalidate("vid2");
+        assert!(cache.get("vid2", Quality::Normal, t0, 1_500).is_none());
     }
 }
