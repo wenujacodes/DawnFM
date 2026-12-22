@@ -260,6 +260,10 @@ impl Shared {
         self.changed.notify_waiters();
     }
 
+    pub fn is_cancelled(&self) -> bool {
+        self.inner.lock_unpoisoned().cancelled
+    }
+
     fn claim(&self) -> Claim {
         let mut inner = self.inner.lock_unpoisoned();
         if inner.cancelled || inner.error.is_some() {

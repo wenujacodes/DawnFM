@@ -584,6 +584,7 @@ impl AudioHandle {
 /// A seek that needs a new decoder built over the stream buffer (off the audio thread).
 struct SeekJob {
     shared: Arc<Shared>,
+    status: Arc<AudioStatus>,
     pos: Duration,
     /// For a live seek (a jam): the host position and when it was, to catch up after the build.
     live: Option<(Duration, std::time::Instant)>,
@@ -593,7 +594,11 @@ struct SeekJob {
 
 /// Build a decoder for `j` (it may wait for the download) and hand it to the audio thread.
 fn build_seek(j: SeekJob, tx: &Sender<AudioCmd>, events: &Sender<AudioEvent>) {
-    let SeekJob { shared, pos, live, generation, seek } = j;
+    let SeekJob { shared, status, pos, live, generation, seek } = j;
+    let stale = || shared.is_cancelled() || status.wanted_gen.load(Ordering::Relaxed) != generation;
+    if stale() {
+        return;
+    }
     let seekable = !pos.is_zero();
     let res = stream::decoder(shared.clone(), seekable).map_err(|e| e.to_string()).and_then(|mut d| {
         // Building it may have waited for the download: catch up.
@@ -603,6 +608,9 @@ fn build_seek(j: SeekJob, tx: &Sender<AudioCmd>, events: &Sender<AudioEvent>) {
         }
         Ok((d, pos))
     });
+    if stale() {
+        return;
+    }
     match res {
         Ok((decoder, pos)) => {
             let _ = tx.send(AudioCmd::Replace { generation, seek, decoder, at: pos, seekable });
@@ -1177,7 +1185,7 @@ fn run(
                 if let Some(s) = shared.clone() {
                     // One builder at a time, always for the latest seek: a burst of seeks
                     // (a jam catching up) mustn't pile up threads waiting on the download.
-                    *seek_job.lock_unpoisoned() = Some(SeekJob { shared: s, pos, live, generation: current, seek: seek_seq });
+                    *seek_job.lock_unpoisoned() = Some(SeekJob { shared: s, status: status.clone(), pos, live, generation: current, seek: seek_seq });
                     if !seek_busy.swap(true, Ordering::AcqRel) {
                         let (job, busy, tx, events) = (seek_job.clone(), seek_busy.clone(), tx.clone(), events.clone());
                         std::thread::spawn(move || {
@@ -1581,5 +1589,34 @@ mod tests {
         assert!((audio.volume() - 0.5).abs() < 1e-6);
         audio.set_log_volume(false);
         assert!((audio.volume() - 0.125).abs() < 1e-6);
+    }
+
+    #[test]
+    fn cancelled_or_superseded_seek_does_not_emit_error_toast() {
+        let (tx, rx_cmd) = crossbeam_channel::unbounded();
+        let (ev_tx, rx_ev) = crossbeam_channel::unbounded();
+        let status = Arc::new(AudioStatus::default());
+        status.wanted_gen.store(5, Ordering::Relaxed);
+
+        let shared = Shared::new(1024, 0, None, crate::stream::Format::Aac, None, false);
+        shared.cancel();
+        build_seek(
+            SeekJob { shared: shared.clone(), status: status.clone(), pos: Duration::from_secs(10), live: None, generation: 5, seek: 1 },
+            &tx,
+            &ev_tx,
+        );
+        assert!(rx_cmd.try_recv().is_err());
+        assert!(rx_ev.try_recv().is_err());
+
+        // Superseded generation must stay silent too.
+        let active = Shared::new(1024, 0, None, crate::stream::Format::Aac, None, false);
+        status.wanted_gen.store(6, Ordering::Relaxed);
+        build_seek(
+            SeekJob { shared: active, status, pos: Duration::from_secs(10), live: None, generation: 5, seek: 2 },
+            &tx,
+            &ev_tx,
+        );
+        assert!(rx_cmd.try_recv().is_err());
+        assert!(rx_ev.try_recv().is_err());
     }
 }
