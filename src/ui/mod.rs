@@ -758,6 +758,9 @@ impl App {
         backend.set_hires_source(&hires_sources.join("\n"));
         let prefer_atmos = get("prefer_atmos").is_some_and(|v| v == "1");
         backend.set_prefer_atmos(prefer_atmos);
+        if let Some(ipv4_nets) = get("yt_ipv4_networks").and_then(|v| serde_json::from_str::<Vec<String>>(&v).ok()) {
+            crate::proxy::load_ipv4_networks(ipv4_nets);
+        }
         let spotify_user = if logged_in { None } else { backend.saved_spotify_user() };
         let spotify_mode = !logged_in && (spotify_user.is_some() || get("spotify_mode").is_some_and(|v| v == "1"));
         // The source-specific defaults supersede the former shared preference.
@@ -2863,6 +2866,7 @@ impl eframe::App for App {
         storage.set_string("log_volume", b(self.log_volume));
         storage.set_string("streaming_quality", serde_json::to_string(&self.streaming_quality).unwrap_or_default());
         storage.set_string("download_quality", serde_json::to_string(&self.download_quality).unwrap_or_default());
+        storage.set_string("yt_ipv4_networks", serde_json::to_string(&crate::proxy::confirmed_ipv4_networks()).unwrap_or_default());
         storage.set_string("cache_retention_days", self.disk_cache.days().to_string());
         let folder = crate::downloads::folder();
         storage.set_string("download_dir", if folder == crate::downloads::default_folder() { String::new() } else { folder.display().to_string() });

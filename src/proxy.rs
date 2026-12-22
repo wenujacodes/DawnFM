@@ -132,6 +132,218 @@ pub fn apply(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
 static CIRCUIT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 static HTTP: std::sync::RwLock<Option<reqwest::Client>> = std::sync::RwLock::new(None);
 static HTTP_IPV4: std::sync::RwLock<Option<reqwest::Client>> = std::sync::RwLock::new(None);
+static NET_KEY_CACHE: std::sync::Mutex<Option<(Instant, String)>> = std::sync::Mutex::new(None);
+static IPV4_STATE: std::sync::LazyLock<std::sync::Mutex<Ipv4State>> = std::sync::LazyLock::new(|| std::sync::Mutex::new(Ipv4State::default()));
+
+const UNKNOWN_NETWORK: &str = "unknown";
+const MAX_IPV4_NETWORKS: usize = 16;
+const IPV4_TRIAL_COOLDOWN: Duration = Duration::from_secs(30 * 60);
+const NET_KEY_TTL: Duration = Duration::from_secs(5);
+const YOUTUBE_HOSTS: &[&str] = &[
+    "googlevideo.com",
+    "youtube.com",
+    "youtubei.googleapis.com",
+    "youtube-nocookie.com",
+];
+
+#[derive(Default)]
+struct Ipv4State {
+    confirmed: Vec<String>,
+    trials: std::collections::HashSet<String>,
+    no_help_until: std::collections::HashMap<String, Instant>,
+}
+
+impl Ipv4State {
+    fn load(&mut self, keys: Vec<String>) {
+        for key in keys {
+            let key = key.trim();
+            if key.is_empty() || key == UNKNOWN_NETWORK || self.confirmed.iter().any(|k| k == key) {
+                continue;
+            }
+            self.confirmed.push(key.to_owned());
+        }
+        if self.confirmed.len() > MAX_IPV4_NETWORKS {
+            let drop = self.confirmed.len() - MAX_IPV4_NETWORKS;
+            self.confirmed.drain(..drop);
+        }
+    }
+
+    fn is_active(&self, key: &str) -> bool {
+        self.confirmed.iter().any(|k| k == key) || self.trials.contains(key)
+    }
+
+    fn begin_trial(&mut self, key: &str, now: Instant) -> bool {
+        if self.is_active(key) {
+            return false;
+        }
+        if self.no_help_until.get(key).is_some_and(|&until| now < until) {
+            return false;
+        }
+        self.trials.insert(key.to_owned());
+        true
+    }
+
+    fn end_trial(&mut self, key: &str, played: bool, now: Instant) {
+        if !self.trials.remove(key) {
+            return;
+        }
+        if played {
+            if key != UNKNOWN_NETWORK {
+                self.confirmed.retain(|k| k != key);
+                self.confirmed.push(key.to_owned());
+                if self.confirmed.len() > MAX_IPV4_NETWORKS {
+                    let drop = self.confirmed.len() - MAX_IPV4_NETWORKS;
+                    self.confirmed.drain(..drop);
+                }
+            }
+            self.no_help_until.remove(key);
+        } else {
+            self.confirmed.retain(|k| k != key);
+            self.no_help_until.insert(key.to_owned(), now + IPV4_TRIAL_COOLDOWN);
+        }
+    }
+
+    fn on_connect_failed(&mut self, key: &str, now: Instant) -> bool {
+        let had_confirmed = self.confirmed.iter().any(|k| k == key);
+        let had_trial = self.trials.remove(key);
+        if !had_confirmed && !had_trial {
+            return false;
+        }
+        self.confirmed.retain(|k| k != key);
+        self.no_help_until.insert(key.to_owned(), now + IPV4_TRIAL_COOLDOWN);
+        true
+    }
+}
+
+fn has_proxy() -> bool {
+    active().resolve().is_some() || env_proxy().is_some()
+}
+
+pub fn is_youtube_host(host: &str) -> bool {
+    let h = host.trim().to_ascii_lowercase();
+    YOUTUBE_HOSTS.iter().any(|d| h == *d || h.ends_with(&format!(".{d}")))
+}
+
+fn probe_route_ips() -> String {
+    use std::net::UdpSocket;
+    let v4 = UdpSocket::bind("0.0.0.0:0")
+        .and_then(|s| {
+            s.connect("8.8.8.8:53")?;
+            s.local_addr()
+        })
+        .ok()
+        .map(|a| a.ip().to_string());
+    let v6 = UdpSocket::bind("[::]:0")
+        .and_then(|s| {
+            s.connect("[2001:4860:4860::8888]:53")?;
+            s.local_addr()
+        })
+        .ok()
+        .and_then(|a| match a.ip() {
+            std::net::IpAddr::V6(ip) => {
+                let s = ip.segments();
+                Some(format!("{:x}:{:x}:{:x}:{:x}::/64", s[0], s[1], s[2], s[3]))
+            }
+            _ => None,
+        });
+    if v4.is_none() && v6.is_none() {
+        return UNKNOWN_NETWORK.to_owned();
+    }
+    use sha2::Digest;
+    let desc = format!("v4:{}|v6:{}", v4.as_deref().unwrap_or(""), v6.as_deref().unwrap_or(""));
+    let digest = sha2::Sha256::digest(desc.as_bytes());
+    let mut out = String::with_capacity(16);
+    for b in &digest[..8] {
+        out.push_str(&format!("{b:02x}"));
+    }
+    out
+}
+
+fn current_network_key(force_refresh: bool) -> String {
+    use crate::sync::MutexExt;
+    let now = Instant::now();
+    let mut cache = NET_KEY_CACHE.lock_unpoisoned();
+    if !force_refresh && let Some((at, key)) = cache.as_ref() && now.duration_since(*at) < NET_KEY_TTL {
+        return key.clone();
+    }
+    let key = probe_route_ips();
+    *cache = Some((now, key.clone()));
+    key
+}
+
+/// Restore confirmed IPv4-only networks from persisted settings (`app.ron`).
+pub fn load_ipv4_networks(keys: Vec<String>) {
+    use crate::sync::MutexExt;
+    IPV4_STATE.lock_unpoisoned().load(keys);
+}
+
+/// Confirmed IPv4-only networks to persist in `app.ron`.
+pub fn confirmed_ipv4_networks() -> Vec<String> {
+    use crate::sync::MutexExt;
+    IPV4_STATE.lock_unpoisoned().confirmed.clone()
+}
+
+/// Whether YouTube traffic should currently use IPv4-only on the active network.
+pub fn youtube_ipv4_active() -> bool {
+    use crate::sync::MutexExt;
+    if has_proxy() {
+        return false;
+    }
+    let key = current_network_key(false);
+    IPV4_STATE.lock_unpoisoned().is_active(&key)
+}
+
+/// HTTP client for YouTube `/player` and googlevideo streams (uses IPv4-only when pinned).
+pub fn youtube_http() -> reqwest::Client {
+    if youtube_ipv4_active() { http_ipv4() } else { http() }
+}
+
+/// Start an IPv4-only trial for the current network after a YouTube stream refusal.
+/// Returns `Some(network_key)` when a new trial started and callers should re-resolve over [`youtube_http`].
+pub fn begin_ipv4_trial() -> Option<String> {
+    use crate::sync::MutexExt;
+    if has_proxy() {
+        return None;
+    }
+    let key = current_network_key(true);
+    let started = IPV4_STATE.lock_unpoisoned().begin_trial(&key, Instant::now());
+    if started {
+        rebuild_http();
+        log::warn!("YouTube stream refused; retrying with IPv4 only for this network ({key})");
+        Some(key)
+    } else {
+        None
+    }
+}
+
+/// Finish an active IPv4 trial: `played = true` persists the network; `false` enters a 30 min cooldown.
+pub fn end_ipv4_trial(key: &str, played: bool) {
+    use crate::sync::MutexExt;
+    let should_log = IPV4_STATE.lock_unpoisoned().trials.contains(key);
+    IPV4_STATE.lock_unpoisoned().end_trial(key, played, Instant::now());
+    if !should_log {
+        return;
+    }
+    if played {
+        log::warn!("IPv4 fixed the refusal; keeping YouTube on IPv4 for this network ({key})");
+    } else {
+        rebuild_http();
+        log::warn!("YouTube still failed over IPv4; restoring dual-stack for 30 min ({key})");
+    }
+}
+
+/// Unpin IPv4 if an IPv4-pinned YouTube connection fails to connect at the transport layer.
+pub fn on_ipv4_connect_failed(host: &str) {
+    use crate::sync::MutexExt;
+    if !is_youtube_host(host) || has_proxy() {
+        return;
+    }
+    let key = current_network_key(false);
+    if IPV4_STATE.lock_unpoisoned().on_connect_failed(&key, Instant::now()) {
+        rebuild_http();
+        log::warn!("IPv4 failed to connect to {host}; restored dual-stack for this network ({key})");
+    }
+}
 
 /// The client for YouTube Music and its streams. It's rebuilt when `new_circuit`
 /// picks another exit: pooled connections would otherwise stay on the old one.
@@ -157,9 +369,11 @@ pub fn http_ipv4() -> reqwest::Client {
 /// Rebuild the cached global `reqwest::Client`, clearing any stale pooled TCP
 /// connections or DNS cache (e.g. after connecting or disconnecting a VPN).
 pub fn rebuild_http() {
+    use crate::sync::MutexExt;
     let n = CIRCUIT.load(std::sync::atomic::Ordering::Relaxed);
     *HTTP.write_unpoisoned() = Some(build_for(n));
     *HTTP_IPV4.write_unpoisoned() = None;
+    *NET_KEY_CACHE.lock_unpoisoned() = None;
 }
 
 fn build_for(n: u32) -> reqwest::Client {
@@ -538,5 +752,55 @@ mod tests {
         assert!(parse("not a url at all").is_err());
         let u = parse("http://me:secret@host:3128").unwrap();
         assert_eq!(redact(&u), "http://me:•••@host:3128");
+    }
+
+    #[test]
+    fn youtube_host_matching_covers_subdomains_only() {
+        assert!(is_youtube_host("googlevideo.com"));
+        assert!(is_youtube_host("rr5---sn-abc.googlevideo.com"));
+        assert!(is_youtube_host("youtubei.googleapis.com"));
+        assert!(!is_youtube_host("notgooglevideo.com"));
+        assert!(!is_youtube_host("example.com"));
+    }
+
+    #[test]
+    fn ipv4_trial_lifecycle_remembers_confirmed_networks_and_respects_cap() {
+        let mut state = Ipv4State::default();
+        let t0 = Instant::now();
+        assert!(state.begin_trial("net-a", t0));
+        assert!(state.is_active("net-a"));
+        // Concurrent trial request while active returns false.
+        assert!(!state.begin_trial("net-a", t0));
+        state.end_trial("net-a", true, t0);
+        assert!(state.is_active("net-a"));
+        assert_eq!(state.confirmed, vec!["net-a"]);
+
+        // Cap at MAX_IPV4_NETWORKS keeps the most recently confirmed entries.
+        for i in 0..MAX_IPV4_NETWORKS {
+            let k = format!("net-{i}");
+            assert!(state.begin_trial(&k, t0));
+            state.end_trial(&k, true, t0);
+        }
+        assert_eq!(state.confirmed.len(), MAX_IPV4_NETWORKS);
+        assert!(!state.confirmed.iter().any(|k| k == "net-a"));
+    }
+
+    #[test]
+    fn ipv4_trial_cooldown_and_connect_failure_unpin() {
+        let mut state = Ipv4State::default();
+        let t0 = Instant::now();
+        assert!(state.begin_trial("net-b", t0));
+        state.end_trial("net-b", false, t0);
+        assert!(!state.is_active("net-b"));
+        // Still inside 30 min cooldown.
+        assert!(!state.begin_trial("net-b", t0 + Duration::from_secs(60)));
+        // Past cooldown can retry.
+        assert!(state.begin_trial("net-b", t0 + IPV4_TRIAL_COOLDOWN));
+        state.end_trial("net-b", true, t0 + IPV4_TRIAL_COOLDOWN);
+        assert!(state.is_active("net-b"));
+        // Connect failure unpins and puts on cooldown.
+        assert!(state.on_connect_failed("net-b", t0 + IPV4_TRIAL_COOLDOWN));
+        assert!(!state.is_active("net-b"));
+        assert!(!state.confirmed.iter().any(|k| k == "net-b"));
     }
 }

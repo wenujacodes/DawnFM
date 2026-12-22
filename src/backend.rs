@@ -772,6 +772,11 @@ impl Backend {
         crate::proxy::http()
     }
 
+    /// Client for YouTube player and googlevideo streams (pinned to IPv4 when required).
+    pub fn youtube_http(&self) -> reqwest::Client {
+        crate::proxy::youtube_http()
+    }
+
     /// Open a connection to www.youtube.com, which the next song's visionOS `/player`
     /// call then takes instead of a TLS handshake of its own (0.2-0.5 s).
     /// At most once a minute; the shared client keeps it open for two.
@@ -782,7 +787,7 @@ impl Backend {
             return;
         }
         LAST.store(now, Ordering::Relaxed);
-        let http = self.http();
+        let http = self.youtube_http();
         self.rt.spawn(async move {
             let r = http.get(innertube::WARM_URL).header("User-Agent", innertube::UA).timeout(std::time::Duration::from_secs(5)).send().await;
             if let Err(e) = r {
@@ -1766,8 +1771,9 @@ impl Backend {
         }
         let refresh = self.refresher(source, video_id, &s, track.cloned());
         let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, prefetch);
+        let stream_http = if s.ranging == stream::Ranging::Query { self.youtube_http() } else { self.http() };
         self.rt.spawn(stream::download(
-            self.http(),
+            stream_http,
             s.url,
             s.user_agent,
             shared.clone(),
@@ -1822,7 +1828,8 @@ impl Backend {
         log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
         let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, false);
         job.set_stream(shared.clone());
-        stream::download(self.http(), s.url, s.user_agent, shared.clone(), Some(refresh), s.ranging).await;
+        let stream_http = if s.ranging == stream::Ranging::Query { self.youtube_http() } else { self.http() };
+        stream::download(stream_http, s.url, s.user_agent, shared.clone(), Some(refresh), s.ranging).await;
         if let Some(e) = shared.error() {
             anyhow::bail!("{e}");
         }
@@ -1952,11 +1959,11 @@ impl Backend {
             Source::WebMusic => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("signed out"))?;
                 let vd = self.api.visitor_data(false).await.ok();
-                plain(session.audio_stream_with_visitor(&self.http(), &self.jsc, video_id, itags, vd.as_deref()).await?, webmusic::UA)
+                plain(session.audio_stream_with_visitor(&self.youtube_http(), &self.jsc, video_id, itags, vd.as_deref()).await?, webmusic::UA)
             }
             Source::YtDlp => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
-                let s = ytdlp::resolve(&self.http(), &self.data_dir, &session.cookie, video_id, itags).await?;
+                let s = ytdlp::resolve(&self.youtube_http(), &self.data_dir, &session.cookie, video_id, itags).await?;
                 // Cookies Google replaced while yt-dlp used the session.
                 self.api.keep(&session, s.replaced.iter().map(String::as_str));
                 // yt-dlp's JSON doesn't carry YouTube's loudness figure.
@@ -2054,20 +2061,23 @@ impl Backend {
 
     async fn visionos_stream(&self, video_id: &str, itags: &[u64]) -> anyhow::Result<innertube::Stream> {
         let vd = self.api.visitor_data(false).await?;
-        match innertube::audio_stream_with_itags(&self.http(), video_id, &vd, itags).await {
+        match innertube::audio_stream_with_itags(&self.youtube_http(), video_id, &vd, itags).await {
             Ok(s) => Ok(s),
             Err(e) if needs_account(&e) && self.api.account().is_some() => Err(e),
             Err(e) if is_transport_error(&e) => {
+                if is_connect_error(&e) {
+                    crate::proxy::on_ipv4_connect_failed("www.youtube.com");
+                }
                 // Rebuild the HTTP client on timeout/connect errors instead of repeating a stale pool round trip.
                 log::info!("visionOS player: {e:#}; rebuilding HTTP client and retrying");
                 crate::proxy::rebuild_http();
-                innertube::audio_stream_with_itags(&self.http(), video_id, &vd, itags).await
+                innertube::audio_stream_with_itags(&self.youtube_http(), video_id, &vd, itags).await
             }
             Err(e) => {
                 // A stale/flagged visitor ID is the usual cause; retry once with a fresh one.
                 log::info!("visionOS player: {e:#}; retrying with new visitor data");
                 let vd = self.api.visitor_data(true).await?;
-                innertube::audio_stream_with_itags(&self.http(), video_id, &vd, itags).await
+                innertube::audio_stream_with_itags(&self.youtube_http(), video_id, &vd, itags).await
             }
         }
     }
@@ -2305,6 +2315,10 @@ fn is_transport_error(e: &anyhow::Error) -> bool {
     e.chain().any(|cause| {
         cause.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_timeout() || r.is_connect() || (r.is_request() && r.status().is_none()))
     })
+}
+
+fn is_connect_error(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| cause.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_connect))
 }
 
 /// Keep the signed-in release feed's order, using US charts and the user's home artists.

@@ -401,9 +401,10 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
         return;
     }
     let slot = Arc::new(UrlSlot { url: tokio::sync::Mutex::new((url, 0)), refresh });
+    let active_trial: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
     let mut set = tokio::task::JoinSet::new();
     for _ in 0..WORKERS {
-        let (http, ua, shared, slot) = (http.clone(), ua.clone(), shared.clone(), slot.clone());
+        let (http, ua, shared, slot, active_trial) = (http.clone(), ua.clone(), shared.clone(), slot.clone(), active_trial.clone());
         set.spawn(async move {
             loop {
                 // Registered before claiming, so a change in between isn't missed.
@@ -426,9 +427,13 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
                     }
                     shared.restart(idx);
                     let (url, version) = slot.url.lock().await.clone();
-                    // A refreshed URL or retry uses the current shared client (a proxy or
-                    // VPN exit may have switched since the stream started).
-                    let client = if version > 0 || attempt > 0 { crate::proxy::http() } else { http.clone() };
+                    // A refreshed URL or retry uses the current shared client (a proxy,
+                    // VPN exit, or IPv4 trial may have switched since the stream started).
+                    let client = if version > 0 || attempt > 0 {
+                        if ranging == Ranging::Query { crate::proxy::youtube_http() } else { crate::proxy::http() }
+                    } else {
+                        http.clone()
+                    };
                     let sink = |chunk: &[u8]| shared.grow(idx, chunk);
                     let res = if idx >= FAIL_FROM.load(std::sync::atomic::Ordering::Relaxed) {
                         Err(anyhow::anyhow!("simulated network failure"))
@@ -440,23 +445,47 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
                     };
                     match res {
                         Ok(()) => {
+                            if let Some(trial_key) = active_trial.lock_unpoisoned().take() {
+                                crate::proxy::end_ipv4_trial(&trial_key, true);
+                            }
                             shared.complete(idx);
                             break;
                         }
                         Err(_e) if shared.inner.lock_unpoisoned().cancelled => return,
-                        Err(e) if is_forbidden(&e) && slot.renew(version).await => {
-                            attempt = 0;
+                        Err(e) if is_forbidden(&e) => {
+                            if let Some(trial_key) = active_trial.lock_unpoisoned().take() {
+                                crate::proxy::end_ipv4_trial(&trial_key, false);
+                            } else if ranging == Ranging::Query
+                                && let Some(trial_key) = crate::proxy::begin_ipv4_trial()
+                            {
+                                *active_trial.lock_unpoisoned() = Some(trial_key);
+                            }
+                            if slot.renew(version).await {
+                                attempt = 0;
+                            } else {
+                                if let Some(trial_key) = active_trial.lock_unpoisoned().take() {
+                                    crate::proxy::end_ipv4_trial(&trial_key, false);
+                                }
+                                shared.fail(format!("range {a}-{b}: {e:#}"));
+                                return;
+                            }
                         }
-                        Err(e) if attempt < RETRIES && !is_forbidden(&e) => {
+                        Err(e) if attempt < RETRIES => {
+                            if ranging == Ranging::Query && is_connect(&e) {
+                                crate::proxy::on_ipv4_connect_failed("googlevideo.com");
+                            }
                             attempt += 1;
                             log::warn!("range {a}-{b}: {e:#} (retry {attempt})");
                             tokio::time::sleep(Duration::from_millis(400 * (attempt * attempt) as u64)).await;
                         }
-                        Err(e) if !is_forbidden(&e) && slot.renew(version).await => {
+                        Err(e) if slot.renew(version).await => {
                             attempt = 0;
                             log::warn!("range {a}-{b}: {e:#}; refreshed stream URL");
                         }
                         Err(e) => {
+                            if let Some(trial_key) = active_trial.lock_unpoisoned().take() {
+                                crate::proxy::end_ipv4_trial(&trial_key, false);
+                            }
                             shared.fail(format!("range {a}-{b}: {e:#}"));
                             return;
                         }
@@ -470,9 +499,15 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
 }
 
 fn is_forbidden(e: &anyhow::Error) -> bool {
-    e.downcast_ref::<reqwest::Error>()
-        .and_then(reqwest::Error::status)
-        .is_some_and(|s| s == reqwest::StatusCode::FORBIDDEN)
+    e.chain().any(|cause| {
+        cause.downcast_ref::<reqwest::Error>()
+            .and_then(reqwest::Error::status)
+            .is_some_and(|s| matches!(s, reqwest::StatusCode::FORBIDDEN | reqwest::StatusCode::GONE))
+    })
+}
+
+fn is_connect(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| cause.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_connect))
 }
 
 /// Dev hook: YTM_STREAM_FAIL=<block> makes the first download fail from that block on,
