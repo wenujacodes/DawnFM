@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 pub const WARM_URL: &str = "https://www.youtube.com/generate_204";
 
 pub const UA: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const ANDROID_VR_VERSION: &str = "1.73.21";
+pub const ANDROID_VR_UA: &str = "com.google.android.apps.youtube.vr.pico/1.73.21 (Linux; U; Android 10; A8110 Build/QKQ1) gzip";
 
 pub struct Stream {
     pub itag: u64,
@@ -45,31 +47,37 @@ fn player_timeout() -> std::time::Duration {
     player_timeout_for(crate::proxy::active().resolve().is_some())
 }
 
-/// (github.com/MorpheApp/morphe-patches, `PlaylistRequest.java`); update together.
+fn android_vr_client(visitor_data: Option<&str>) -> Value {
+    let mut client = json!({
+        "clientName": "ANDROID_VR",
+        "clientVersion": ANDROID_VR_VERSION,
+        "deviceMake": "Pico",
+        "deviceModel": "A8110",
+        "osName": "Android",
+        "osVersion": "10",
+        "androidSdkVersion": 29,
+        // English, so the playlist's title says "Album - …".
+        "hl": "en",
+        "gl": "US",
+    });
+    if let Some(vd) = visitor_data {
+        client["visitorData"] = Value::String(vd.to_owned());
+    }
+    client
+}
+
 pub async fn album_queue(http: &reqwest::Client, playlist_id: &str) -> anyhow::Result<Value> {
-    const VERSION: &str = "1.73.21";
     let body = json!({
-        "context": {"client": {
-            "clientName": "ANDROID_VR",
-            "clientVersion": VERSION,
-            "deviceMake": "Pico",
-            "deviceModel": "A8110",
-            "osName": "Android",
-            "osVersion": "10",
-            "androidSdkVersion": 29,
-            // English, so the playlist's title says "Album - …".
-            "hl": "en",
-            "gl": "US",
-        }},
+        "context": {"client": android_vr_client(None)},
         "playlistId": playlist_id,
         "contentCheckOk": true,
         "racyCheckOk": true,
     });
     Ok(http
         .post("https://youtubei.googleapis.com/youtubei/v1/next?prettyPrint=false")
-        .header("User-Agent", format!("com.google.android.apps.youtube.vr.pico/{VERSION} (Linux; U; Android 10; A8110 Build/QKQ1) gzip"))
+        .header("User-Agent", ANDROID_VR_UA)
         .header("X-YouTube-Client-Name", "28")
-        .header("X-YouTube-Client-Version", VERSION)
+        .header("X-YouTube-Client-Version", ANDROID_VR_VERSION)
         .timeout(player_timeout())
         .json(&body)
         .send()
@@ -102,21 +110,78 @@ pub(crate) async fn audio_stream_with_itags(http: &reqwest::Client, video_id: &s
         "contentCheckOk": true,
         "racyCheckOk": true,
     });
+    fetch_player_stream(
+        http,
+        "visionOS",
+        "https://www.youtube.com/youtubei/v1/player?prettyPrint=false",
+        UA,
+        "101",
+        "1.02",
+        "https://www.youtube.com",
+        visitor_data,
+        video_id,
+        &body,
+        itags,
+    )
+    .await
+}
+
+pub(crate) async fn android_vr_stream_with_itags(http: &reqwest::Client, video_id: &str, visitor_data: &str, itags: &[u64]) -> anyhow::Result<Stream> {
+    let body = json!({
+        "context": {"client": android_vr_client(Some(visitor_data))},
+        "videoId": video_id,
+        "contentCheckOk": true,
+        "racyCheckOk": true,
+    });
+    fetch_player_stream(
+        http,
+        "ANDROID_VR",
+        "https://youtubei.googleapis.com/youtubei/v1/player?prettyPrint=false",
+        ANDROID_VR_UA,
+        "28",
+        ANDROID_VR_VERSION,
+        "https://www.youtube.com",
+        visitor_data,
+        video_id,
+        &body,
+        itags,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn fetch_player_stream(
+    http: &reqwest::Client,
+    label: &str,
+    endpoint: &str,
+    ua: &str,
+    client_name_id: &str,
+    client_version: &str,
+    origin: &str,
+    visitor_data: &str,
+    video_id: &str,
+    body: &Value,
+    itags: &[u64],
+) -> anyhow::Result<Stream> {
     let resp: Value = http
-        .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
-        .header("User-Agent", UA)
-        .header("X-YouTube-Client-Name", "101")
-        .header("X-YouTube-Client-Version", "1.02")
+        .post(endpoint)
+        .header("User-Agent", ua)
+        .header("X-YouTube-Client-Name", client_name_id)
+        .header("X-YouTube-Client-Version", client_version)
         .header("X-Goog-Visitor-Id", visitor_data)
-        .header("Origin", "https://www.youtube.com")
+        .header("Origin", origin)
         .timeout(player_timeout())
-        .json(&body)
+        .json(body)
         .send()
         .await?
         .error_for_status()?
         .json()
         .await?;
 
+    extract_player_stream(label, video_id, &resp, itags)
+}
+
+fn extract_player_stream(label: &str, video_id: &str, resp: &Value, itags: &[u64]) -> anyhow::Result<Stream> {
     let status = &resp["playabilityStatus"];
     if status["status"] != "OK" {
         anyhow::bail!(
@@ -135,13 +200,13 @@ pub(crate) async fn audio_stream_with_itags(http: &reqwest::Client, video_id: &s
                 url: f["url"].as_str()?.to_owned(),
                 size: f["contentLength"].as_str()?.parse().ok()?,
                 duration_ms: f["approxDurationMs"].as_str().and_then(|d| d.parse().ok()).unwrap_or(0),
-                loudness_db: loudness(&resp, f),
+                loudness_db: loudness(resp, f),
                 opus: matches!(*itag, 249..=251),
             };
-            log::info!("visionOS: {video_id} itag {itag} ({} kbps)", f["averageBitrate"].as_u64().or(f["bitrate"].as_u64()).unwrap_or(0) / 1000);
+            log::info!("{label}: {video_id} itag {itag} ({} kbps)", f["averageBitrate"].as_u64().or(f["bitrate"].as_u64()).unwrap_or(0) / 1000);
             Some(stream)
         })
-        .ok_or_else(|| anyhow::anyhow!("no audio stream in visionOS player response"))
+        .ok_or_else(|| anyhow::anyhow!("no audio stream in {label} player response"))
 }
 
 #[cfg(test)]
@@ -153,5 +218,23 @@ mod tests {
         assert_eq!(player_timeout_for(false), std::time::Duration::from_secs(20));
         assert_eq!(player_timeout_for(true), std::time::Duration::from_secs(30));
         assert!(player_timeout() >= std::time::Duration::from_secs(20));
+    }
+
+    #[test]
+    fn extract_player_stream_parses_selected_itag_and_rejects_unplayable() {
+        let ok = json!({
+            "playabilityStatus": {"status": "OK"},
+            "streamingData": {"adaptiveFormats": [
+                {"itag": 140, "url": "https://rr1.googlevideo.com/a", "contentLength": "1234", "approxDurationMs": "2000", "averageBitrate": 128000}
+            ]}
+        });
+        let s = extract_player_stream("ANDROID_VR", "vid", &ok, &[251, 140]).unwrap();
+        assert_eq!(s.itag, 140);
+        assert_eq!(s.size, 1234);
+        assert!(!s.opus);
+
+        let err = json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in"}});
+        let msg = extract_player_stream("ANDROID_VR", "vid", &err, &[140]).err().unwrap().to_string();
+        assert!(msg.contains("LOGIN_REQUIRED"));
     }
 }

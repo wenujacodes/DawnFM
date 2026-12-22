@@ -155,17 +155,18 @@ fn run_once(bin: &Path, data_dir: &Path, video_id: &str, cookie: &str, formats: 
     }
     let _guard = Remove(&jar);
     let mut txt = String::from("# Netscape HTTP Cookie File\n");
-    for kv in cookie.split(';') {
-        if let Some((k, v)) = kv.trim().split_once('=') {
-            txt.push_str(&format!(".youtube.com\tTRUE\t/\tTRUE\t2147483647\t{k}\t{v}\n"));
-        }
-    }
-    std::fs::write(&jar, txt)?;
-
     let mut cmd = Command::new(bin);
-    cmd.args(["--js-runtimes", "node", "--no-warnings", "--no-playlist", "--no-cache-dir", "-f", formats, "-j", "--cookies"])
-        .arg(&jar)
-        .args(crate::proxy::ytdlp_args());
+    cmd.args(["--js-runtimes", "node", "--no-warnings", "--no-playlist", "--no-cache-dir", "-f", formats, "-j"]);
+    if !cookie.trim().is_empty() {
+        for kv in cookie.split(';') {
+            if let Some((k, v)) = kv.trim().split_once('=') {
+                txt.push_str(&format!(".youtube.com\tTRUE\t/\tTRUE\t2147483647\t{k}\t{v}\n"));
+            }
+        }
+        std::fs::write(&jar, txt)?;
+        cmd.arg("--cookies").arg(&jar);
+    }
+    cmd.args(crate::proxy::ytdlp_args());
     if force_ipv4 {
         cmd.arg("--force-ipv4");
     }

@@ -1795,20 +1795,28 @@ impl Backend {
                 crate::proxy::rebuild_http();
                 let s = match this.resolve_from(source, &id, itag.as_slice(), track.as_ref()).await {
                     Ok(s) => s,
-                    Err(e) if source == Source::VisionOs && this.api.account().is_some() => {
-                        log::info!("{id}: visionOS refresh failed ({e:#}); falling back to signed-in player");
-                        if !this.jsc.ready()
-                            && let Err(warm_err) = this.jsc.warm(&this.http()).await
-                        {
-                            log::warn!("solver warm-up failed: {warm_err:#}");
-                        }
+                    Err(e) if matches!(source, Source::VisionOs | Source::AndroidVr) => {
                         let itags = itag.as_slice();
-                        match this.resolve_from(Source::WebMusic, &id, itags, track.as_ref()).await {
-                            Ok(s) => s,
-                            Err(web_err) => {
-                                log::warn!("web music refresh failed for {id} ({web_err:#}); using yt-dlp");
-                                this.resolve_from(Source::YtDlp, &id, itags, track.as_ref()).await?
+                        let alt = if source == Source::VisionOs { Source::AndroidVr } else { Source::VisionOs };
+                        if let Ok(s) = this.resolve_from(alt, &id, itags, track.as_ref()).await {
+                            s
+                        } else if let Some(_) = this.api.account() {
+                            log::info!("{id}: {source:?} refresh failed ({e:#}); falling back to signed-in player");
+                            if !this.jsc.ready()
+                                && let Err(warm_err) = this.jsc.warm(&this.http()).await
+                            {
+                                log::warn!("solver warm-up failed: {warm_err:#}");
                             }
+                            match this.resolve_from(Source::WebMusic, &id, itags, track.as_ref()).await {
+                                Ok(s) => s,
+                                Err(web_err) => {
+                                    log::warn!("web music refresh failed for {id} ({web_err:#}); using yt-dlp");
+                                    this.resolve_from(Source::YtDlp, &id, itags, track.as_ref()).await?
+                                }
+                            }
+                        } else {
+                            log::info!("{id}: {source:?} refresh failed ({e:#}); trying yt-dlp");
+                            this.resolve_from(Source::YtDlp, &id, itags, track.as_ref()).await?
                         }
                     }
                     Err(e) => return Err(e),
@@ -1902,31 +1910,38 @@ impl Backend {
         }
         match self.resolve_from(Source::VisionOs, video_id, quality.public_itags(download), None).await {
             Ok(s) => Ok((Source::VisionOs, s)),
-            // Age-restricted, Premium-only, or VPN-blocked: fall back to the signed-in player.
+            // Age-restricted, Premium-only, or refused: try ANDROID_VR, then WebMusic (if signed in), then yt-dlp.
             Err(e) => {
                 if is_transport_error(&e) {
                     crate::proxy::rebuild_http();
                 }
-                let Some(session) = self.api.account() else {
-                    if needs_account(&e) {
-                        anyhow::bail!("sign in to play this song");
+                if !needs_account(&e) {
+                    log::info!("{video_id}: visionOS player failed ({e:#}); trying ANDROID_VR");
+                    match self.resolve_from(Source::AndroidVr, video_id, quality.public_itags(download), None).await {
+                        Ok(s) => return Ok((Source::AndroidVr, s)),
+                        Err(vr_err) => log::info!("{video_id}: ANDROID_VR failed ({vr_err:#})"),
                     }
-                    return Err(e);
-                };
-                log::info!("{video_id}: visionOS player failed ({e:#}); trying signed-in player");
-                if !self.jsc.ready()
-                    && let Err(warm_err) = self.jsc.warm(&self.http()).await
-                {
-                    log::warn!("solver warm-up failed: {warm_err:#}");
                 }
-                let itags = if self.is_premium(&session).await {
-                    quality.aac_itags()
+                if let Some(session) = self.api.account() {
+                    log::info!("{video_id}: trying signed-in player");
+                    if !self.jsc.ready()
+                        && let Err(warm_err) = self.jsc.warm(&self.http()).await
+                    {
+                        log::warn!("solver warm-up failed: {warm_err:#}");
+                    }
+                    let itags = if self.is_premium(&session).await {
+                        quality.aac_itags()
+                    } else {
+                        quality.public_itags(download)
+                    };
+                    match self.resolve_from(Source::WebMusic, video_id, itags, None).await {
+                        Ok(s) => return Ok((Source::WebMusic, s)),
+                        Err(web_err) => log::warn!("web music player failed ({web_err:#}); using yt-dlp"),
+                    }
+                } else if needs_account(&e) {
+                    anyhow::bail!("sign in to play this song");
                 } else {
-                    quality.public_itags(download)
-                };
-                match self.resolve_from(Source::WebMusic, video_id, itags, None).await {
-                    Ok(s) => return Ok((Source::WebMusic, s)),
-                    Err(web_err) => log::warn!("web music player failed ({web_err:#}); using yt-dlp"),
+                    log::info!("{video_id}: trying signed-out yt-dlp fallback");
                 }
                 Ok((Source::YtDlp, self.resolve_from(Source::YtDlp, video_id, quality.aac_itags(), None).await?))
             }
@@ -1955,17 +1970,21 @@ impl Backend {
             data: None,
         };
         Ok(match source {
-            Source::VisionOs => plain(self.visionos_stream(video_id, itags).await?, innertube::UA),
+            Source::VisionOs => plain(self.innertube_stream(false, video_id, itags).await?, innertube::UA),
+            Source::AndroidVr => plain(self.innertube_stream(true, video_id, itags).await?, innertube::ANDROID_VR_UA),
             Source::WebMusic => {
                 let session = self.api.account().ok_or_else(|| anyhow::anyhow!("signed out"))?;
                 let vd = self.api.visitor_data(false).await.ok();
                 plain(session.audio_stream_with_visitor(&self.youtube_http(), &self.jsc, video_id, itags, vd.as_deref()).await?, webmusic::UA)
             }
             Source::YtDlp => {
-                let session = self.api.account().ok_or_else(|| anyhow::anyhow!("sign in to play this song"))?;
-                let s = ytdlp::resolve(&self.youtube_http(), &self.data_dir, &session.cookie, video_id, itags).await?;
+                let session = self.api.account();
+                let cookie = session.as_ref().map_or("", |s| s.cookie.as_str());
+                let s = ytdlp::resolve(&self.youtube_http(), &self.data_dir, cookie, video_id, itags).await?;
                 // Cookies Google replaced while yt-dlp used the session.
-                self.api.keep(&session, s.replaced.iter().map(String::as_str));
+                if let Some(session) = session {
+                    self.api.keep(&session, s.replaced.iter().map(String::as_str));
+                }
                 // yt-dlp's JSON doesn't carry YouTube's loudness figure.
                 ResolvedStream { itag: s.itag, url: s.url, size: s.size, duration_ms: s.duration_ms, user_agent: s.user_agent, loudness_db: None, format: stream::Format::Aac, info: None, ranging: stream::Ranging::Query, data: None }
             }
@@ -2059,25 +2078,33 @@ impl Backend {
         }
     }
 
-    async fn visionos_stream(&self, video_id: &str, itags: &[u64]) -> anyhow::Result<innertube::Stream> {
+    async fn innertube_stream(&self, android_vr: bool, video_id: &str, itags: &[u64]) -> anyhow::Result<innertube::Stream> {
+        let call = |http: reqwest::Client, vd: String| async move {
+            if android_vr {
+                innertube::android_vr_stream_with_itags(&http, video_id, &vd, itags).await
+            } else {
+                innertube::audio_stream_with_itags(&http, video_id, &vd, itags).await
+            }
+        };
+        let label = if android_vr { "ANDROID_VR" } else { "visionOS" };
         let vd = self.api.visitor_data(false).await?;
-        match innertube::audio_stream_with_itags(&self.youtube_http(), video_id, &vd, itags).await {
+        match call(self.youtube_http(), vd.clone()).await {
             Ok(s) => Ok(s),
             Err(e) if needs_account(&e) && self.api.account().is_some() => Err(e),
             Err(e) if is_transport_error(&e) => {
                 if is_connect_error(&e) {
-                    crate::proxy::on_ipv4_connect_failed("www.youtube.com");
+                    crate::proxy::on_ipv4_connect_failed(if android_vr { "youtubei.googleapis.com" } else { "www.youtube.com" });
                 }
                 // Rebuild the HTTP client on timeout/connect errors instead of repeating a stale pool round trip.
-                log::info!("visionOS player: {e:#}; rebuilding HTTP client and retrying");
+                log::info!("{label} player: {e:#}; rebuilding HTTP client and retrying");
                 crate::proxy::rebuild_http();
-                innertube::audio_stream_with_itags(&self.youtube_http(), video_id, &vd, itags).await
+                call(self.youtube_http(), vd).await
             }
             Err(e) => {
                 // A stale/flagged visitor ID is the usual cause; retry once with a fresh one.
-                log::info!("visionOS player: {e:#}; retrying with new visitor data");
+                log::info!("{label} player: {e:#}; retrying with new visitor data");
                 let vd = self.api.visitor_data(true).await?;
-                innertube::audio_stream_with_itags(&self.youtube_http(), video_id, &vd, itags).await
+                call(self.youtube_http(), vd).await
             }
         }
     }
@@ -2281,6 +2308,7 @@ fn unreported(id: &str, e: Option<anyhow::Error>) {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Source {
     VisionOs,
+    AndroidVr,
     WebMusic,
     YtDlp,
     /// The listener's own addon server (see `hires`).
