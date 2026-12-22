@@ -612,6 +612,8 @@ const PREFETCH_SONG_WAIT: std::time::Duration = std::time::Duration::from_secs(2
 /// How long playback waits for the hi-res sources before falling back to YouTube. A cold
 /// addon mints a lossless URL in a few seconds, and every source is asked at once.
 const HIRES_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
+/// Wait before starting a fallback resolve in parallel when the primary source stalls.
+const HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
 
 #[derive(Clone)]
 pub struct Backend {
@@ -1902,20 +1904,43 @@ impl Backend {
             && let Some(session) = self.api.account()
             && self.is_premium(&session).await
         {
-            match self.resolve_from(Source::WebMusic, video_id, quality.aac_itags(), None).await {
-                Ok(s) => return Ok((Source::WebMusic, s)),
-                // Not fatal: the usual 128 kbps stream still plays.
-                Err(e) => log::warn!("high quality stream failed for {video_id} ({e:#}); using standard quality"),
+            if download {
+                match self.resolve_from(Source::WebMusic, video_id, quality.aac_itags(), None).await {
+                    Ok(s) => return Ok((Source::WebMusic, s)),
+                    // Not fatal: the usual 128 kbps stream still plays.
+                    Err(e) => log::warn!("high quality stream failed for {video_id} ({e:#}); using standard quality"),
+                }
+            } else {
+                let primary = self.resolve_from(Source::WebMusic, video_id, quality.aac_itags(), None);
+                match hedge_resolve(HEDGE_DELAY, primary, || {
+                    log::info!("{video_id}: WebMusic slow (>{}ms); racing visionOS alongside", HEDGE_DELAY.as_millis());
+                    self.resolve_from(Source::VisionOs, video_id, quality.public_itags(false), None)
+                })
+                .await
+                {
+                    Ok((true, s)) => return Ok((Source::WebMusic, s)),
+                    Ok((false, s)) => return Ok((Source::VisionOs, s)),
+                    Err(e) => log::warn!("high quality stream failed for {video_id} ({e:#}); using standard quality"),
+                }
             }
         }
-        match self.resolve_from(Source::VisionOs, video_id, quality.public_itags(download), None).await {
-            Ok(s) => Ok((Source::VisionOs, s)),
-            // Age-restricted, Premium-only, or refused: try ANDROID_VR, then WebMusic (if signed in), then yt-dlp.
+        let vr_raced = std::sync::atomic::AtomicBool::new(false);
+        let primary = self.resolve_from(Source::VisionOs, video_id, quality.public_itags(download), None);
+        match hedge_resolve(HEDGE_DELAY, primary, || {
+            vr_raced.store(true, Ordering::Relaxed);
+            log::info!("{video_id}: visionOS slow (>{}ms); racing ANDROID_VR alongside", HEDGE_DELAY.as_millis());
+            self.resolve_from(Source::AndroidVr, video_id, quality.public_itags(download), None)
+        })
+        .await
+        {
+            Ok((true, s)) => Ok((Source::VisionOs, s)),
+            Ok((false, s)) => Ok((Source::AndroidVr, s)),
+            // Age-restricted, Premium-only, or refused: try ANDROID_VR (if not already raced), WebMusic, then yt-dlp.
             Err(e) => {
                 if is_transport_error(&e) {
                     crate::proxy::rebuild_http();
                 }
-                if !needs_account(&e) {
+                if !needs_account(&e) && !vr_raced.load(Ordering::Relaxed) {
                     log::info!("{video_id}: visionOS player failed ({e:#}); trying ANDROID_VR");
                     match self.resolve_from(Source::AndroidVr, video_id, quality.public_itags(download), None).await {
                         Ok(s) => return Ok((Source::AndroidVr, s)),
@@ -2349,6 +2374,35 @@ fn is_connect_error(e: &anyhow::Error) -> bool {
     e.chain().any(|cause| cause.downcast_ref::<reqwest::Error>().is_some_and(reqwest::Error::is_connect))
 }
 
+/// Awaits `primary` up to `delay`; if it is still pending, starts `make_hedge()` alongside it
+/// and returns whichever succeeds first: `Ok((true, v))` for primary or `Ok((false, v))` for hedge.
+async fn hedge_resolve<F1, F2, M, T, E>(delay: std::time::Duration, primary: F1, make_hedge: M) -> Result<(bool, T), E>
+where
+    F1: std::future::Future<Output = Result<T, E>>,
+    F2: std::future::Future<Output = Result<T, E>>,
+    M: FnOnce() -> F2,
+{
+    tokio::pin!(primary);
+    if let Ok(res) = tokio::time::timeout(delay, &mut primary).await {
+        return res.map(|v| (true, v));
+    }
+    let hedge = make_hedge();
+    tokio::pin!(hedge);
+    tokio::select! {
+        res = &mut primary => match res {
+            Ok(v) => Ok((true, v)),
+            Err(e) => match hedge.await {
+                Ok(v) => Ok((false, v)),
+                Err(_) => Err(e),
+            },
+        },
+        res = &mut hedge => match res {
+            Ok(v) => Ok((false, v)),
+            Err(_) => primary.await.map(|v| (true, v)),
+        },
+    }
+}
+
 /// Keep the signed-in release feed's order, using US charts and the user's home artists.
 fn popular_new_albums(albums: &[Card], ranked_artists: &[String], preferred_artists: &[String]) -> Vec<Card> {
     let chart_ids: std::collections::HashSet<&str> = ranked_artists.iter().chain(preferred_artists).map(String::as_str).collect();
@@ -2434,5 +2488,41 @@ mod explore_tests {
         assert!(is_transport_error(&direct));
         let wrapped = direct.context("resolving visionOS stream");
         assert!(is_transport_error(&wrapped));
+    }
+
+    #[tokio::test]
+    async fn hedge_resolve_skips_hedge_when_primary_fast_and_races_when_slow() {
+        let called = std::sync::atomic::AtomicBool::new(false);
+        let fast = hedge_resolve(std::time::Duration::from_millis(50), async { Ok::<_, &str>("primary") }, || {
+            called.store(true, Ordering::Relaxed);
+            async { Ok::<_, &str>("hedge") }
+        })
+        .await;
+        assert_eq!(fast, Ok((true, "primary")));
+        assert!(!called.load(Ordering::Relaxed));
+
+        // Slow primary, fast hedge wins first.
+        let slow_primary = async {
+            std::future::pending::<()>().await;
+            Ok::<_, &str>("primary")
+        };
+        let raced = hedge_resolve(std::time::Duration::from_millis(10), slow_primary, || async { Ok::<_, &str>("hedge") }).await;
+        assert_eq!(raced, Ok((false, "hedge")));
+
+        // Slow primary still wins if the hedge fails.
+        let recovering_primary = async {
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+            Ok::<_, &str>("primary")
+        };
+        let fallback = hedge_resolve(std::time::Duration::from_millis(10), recovering_primary, || async { Err::<&str, _>("hedge-err") }).await;
+        assert_eq!(fallback, Ok((true, "primary")));
+
+        // If both fail, primary's error is returned.
+        let failing_primary = async {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            Err::<&str, _>("primary-err")
+        };
+        let both_fail = hedge_resolve(std::time::Duration::from_millis(5), failing_primary, || async { Err::<&str, _>("hedge-err") }).await;
+        assert_eq!(both_fail, Err("primary-err"));
     }
 }
