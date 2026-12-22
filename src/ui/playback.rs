@@ -285,10 +285,18 @@ impl App {
         const MAX_RECOVERIES: u32 = 3;
         if self.recoveries < MAX_RECOVERIES {
             self.recoveries += 1;
-            log::warn!("playback interrupted at {at:?} ({reason}); reopening (try {})", self.recoveries);
-            self.play_current_at(at, false);
+            let delay = Duration::from_millis(500 * u64::from(self.recoveries));
+            log::warn!(
+                "playback interrupted at {at:?} ({reason}); reopening in {delay:?} (try {})",
+                self.recoveries
+            );
+            crate::proxy::rebuild_http();
+            self.audio.status.position_ms.store(at.as_millis() as u64, Ordering::Relaxed);
+            self.buffering = true;
+            self.pending_recover = Some((at, std::time::Instant::now() + delay));
             return;
         }
+        self.pending_recover = None;
         log::warn!("playback interrupted at {at:?} ({reason}); giving up");
         // The player has already run dry; Stop would also reset the position to 0:00.
         self.audio.status.position_ms.store(at.as_millis() as u64, Ordering::Relaxed);
@@ -300,12 +308,14 @@ impl App {
 
     pub(super) fn play_current(&mut self) {
         self.recoveries = 0;
+        self.pending_recover = None;
         self.play_current_at(Duration::ZERO, true);
     }
 
     /// Start the current track, opened directly at `at` so nothing plays from 0:00 first.
     /// `report`: a new play for the account's history (not picking up last session's song).
     pub(super) fn play_current_at(&mut self, at: Duration, report: bool) {
+        self.pending_recover = None;
         let Some(track) = self.current().cloned() else { return };
         // A natural Automix handoff keeps the outgoing song on screen until the next one
         // is louder (see `MixFrom`); any other play switches at once.
@@ -439,7 +449,10 @@ impl App {
     }
 
     pub(super) fn seek_to(&mut self, at: Duration) {
-        if self.resume_at.is_some() {
+        if let Some((_, due)) = &mut self.pending_recover {
+            self.pending_recover = Some((at, *due));
+            self.audio.status.position_ms.store(at.as_millis() as u64, Ordering::Relaxed);
+        } else if self.resume_at.is_some() {
             // Restored but not loaded yet (nothing for the player to seek): move the start point instead.
             self.resume_at = Some(at);
             self.audio.status.position_ms.store(at.as_millis() as u64, Ordering::Relaxed);
@@ -455,10 +468,18 @@ impl App {
         if self.jam.guest() {
             return jam::request(self, crate::jam::Cmd::Toggle);
         }
+        if let Some((at, _)) = self.pending_recover.take() {
+            self.recoveries = 0;
+            crate::proxy::rebuild_http();
+            self.play_current_at(at, false);
+            return;
+        }
         if let Some(at) = self.resume_at {
             // Last session's song, already counted when it started then (unless it was
-            // another device's).
+            // another device's), or a manual retry after losing connection.
             let report = std::mem::take(&mut self.resume_counts);
+            self.recoveries = 0;
+            crate::proxy::rebuild_http();
             self.play_current_at(at, report);
             return;
         }
@@ -516,6 +537,7 @@ impl App {
         self.buffering = false;
         self.skip_streak = 0;
         self.recoveries = 0;
+        self.pending_recover = None;
         self.radio_pending = false;
         self.smart_shuffle_round = self.smart_shuffle_round.wrapping_add(1);
         self.queue_source = None;
@@ -560,4 +582,67 @@ impl App {
 
 fn unix_now() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use crate::model::Track;
+    use crate::ui::App;
+
+    fn dummy_track(id: &str) -> Track {
+        Track {
+            id: id.into(),
+            title: "Go Easy".into(),
+            artists: vec![],
+            album: None,
+            duration: Some(180),
+            thumbs: vec![],
+            track_nr: None,
+            plays: None,
+            music_video: false,
+            explicit: false,
+        }
+    }
+
+    #[test]
+    fn toggle_after_lost_connection_resets_recoveries_and_clears_resume_at() {
+        let mut app = App::mock_headless();
+        app.play_list(vec![dummy_track("vid1")], 0);
+        let at = Duration::from_secs(75);
+
+        // Three automatic recoveries schedule staggered retries before giving up.
+        for expected in 1..=3 {
+            app.recover(at, "timeout");
+            assert_eq!(app.recoveries, expected);
+            assert!(app.pending_recover.is_some());
+            assert!(app.resume_at.is_none());
+        }
+
+        // Fourth interruption exhausts MAX_RECOVERIES and parks on resume_at.
+        app.recover(at, "timeout");
+        assert_eq!(app.recoveries, 3);
+        assert!(app.pending_recover.is_none());
+        assert_eq!(app.resume_at, Some(at));
+        assert!(!app.buffering);
+
+        // Pressing play must reset the recovery budget instead of leaving recoveries == 3.
+        app.toggle();
+        assert_eq!(app.recoveries, 0);
+        assert!(app.resume_at.is_none());
+        assert!(app.buffering);
+
+        // Another interruption gets a fresh recovery attempt rather than giving up immediately.
+        app.recover(at, "timeout");
+        assert_eq!(app.recoveries, 1);
+        assert!(app.pending_recover.is_some());
+        assert!(app.resume_at.is_none());
+
+        // Pressing play while a staggered retry is pending retries immediately with reset budget.
+        app.toggle();
+        assert_eq!(app.recoveries, 0);
+        assert!(app.pending_recover.is_none());
+        assert!(app.buffering);
+    }
 }

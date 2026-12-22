@@ -445,6 +445,8 @@ pub struct App {
     skip_streak: u32,
     /// Times the current song was reopened after its download failed.
     recoveries: u32,
+    /// Staggered automatic retry after an interruption: `(resume_pos, due)`.
+    pending_recover: Option<(Duration, std::time::Instant)>,
     autoplay: bool,
     /// Turn loud tracks down to YouTube's loudness target.
     normalize: bool,
@@ -908,6 +910,7 @@ impl App {
             buffering: false,
             skip_streak: 0,
             recoveries: 0,
+            pending_recover: None,
             autoplay: get("autoplay").is_none_or(|v| v == "1"),
             normalize: get("normalize").is_none_or(|v| v == "1"),
             log_volume: get("log_volume").is_none_or(|v| v == "1"),
@@ -2300,6 +2303,17 @@ impl eframe::App for App {
             ctx.request_repaint_of(pages::settings_workspace::viewport_id());
         }
         self.pump(now);
+        if let Some((_, due)) = self.pending_recover {
+            let now_instant = std::time::Instant::now();
+            if now_instant >= due {
+                if let Some((at, _)) = self.pending_recover.take() {
+                    crate::proxy::rebuild_http();
+                    self.play_current_at(at, false);
+                }
+            } else {
+                ctx.request_repaint_after(due.saturating_duration_since(now_instant) + Duration::from_millis(20));
+            }
+        }
         if self.page_retry_at.is_some_and(|at| now >= at) {
             self.page_retry_at = None;
             self.refresh();
