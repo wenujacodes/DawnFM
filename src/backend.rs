@@ -642,6 +642,8 @@ pub struct Backend {
     atmos: Arc<std::sync::atomic::AtomicBool>,
     /// Songs the listener sent back to YouTube audio: no addon copy until they leave.
     reverted: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Sources that failed mid-stream for a track, quarantined briefly so retries pick another source.
+    failed_sources: Arc<std::sync::Mutex<FailedSources>>,
     /// Song versions of music videos looked up this session (`None`: there's none), by
     /// video and whether the account has Premium (which gets YouTube's own pairs). One
     /// cell each, so a prefetch and the play of the same video share a lookup.
@@ -677,7 +679,7 @@ impl Backend {
         {
             log::warn!("proxy relay: {e:#}");
         }
-        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), streaming_quality: Default::default(), download_quality: Default::default(), hires: Default::default(), atmos: Default::default(), reverted: Default::default(), songs: Default::default(), spotify, spotify_matches: Default::default() };
+        let backend = Self { rt: Arc::new(rt), api, tx, audio, wake, prefetched: Default::default(), current: Default::default(), data_dir, lyrics, translate, jsc, premium: Arc::new(tokio::sync::Mutex::new(Err(None))), streaming_quality: Default::default(), download_quality: Default::default(), hires: Default::default(), atmos: Default::default(), reverted: Default::default(), failed_sources: Default::default(), songs: Default::default(), spotify, spotify_matches: Default::default() };
         backend.keep_signed_in();
         Ok(backend)
     }
@@ -753,6 +755,7 @@ impl Backend {
         let epoch = self.api.switch_channel(page_id, epoch)?;
         *premium = Err(None);
         drop(premium);
+        self.failed_sources.lock_unpoisoned().clear_all();
         self.warm_signed_in();
         log::info!("switched channel");
         Ok(epoch)
@@ -760,6 +763,7 @@ impl Backend {
 
     async fn forget_session(&self) {
         self.api.sign_out();
+        self.failed_sources.lock_unpoisoned().clear_all();
         *self.premium.lock().await = Err(None);
         let profile = self.login_profile();
         let _ = tokio::task::spawn_blocking(move || crate::login::forget(&profile)).await;
@@ -1388,7 +1392,7 @@ impl Backend {
             return Ok(());
         }
         log::debug!("prefetch {video_id}");
-        let shared = self.open_stream(&video_id, true, meta.as_ref(), quality).await?;
+        let (shared, _) = self.open_stream_with_source(&video_id, true, meta.as_ref(), quality).await?;
         if let Some((_, _, old)) = self.prefetched.lock_unpoisoned().replace((video_id, quality, shared)) {
             old.cancel();
         }
@@ -1526,17 +1530,17 @@ impl Backend {
                 None
             }
         };
-        let shared = match ready {
+        let (shared, active_source) = match ready {
             Some(s) => {
                 log::debug!("play {video_id} (gen {generation}): using buffered stream");
-                s
+                (s, None)
             }
             None => {
                 if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation {
                     return Ok(());
                 }
-                match self.open_stream(&video_id, false, meta.as_ref(), quality).await {
-                    Ok(s) => s,
+                match self.open_stream_with_source(&video_id, false, meta.as_ref(), quality).await {
+                    Ok((s, src)) => (s, src),
                     Err(e) => return Err(e),
                 }
             }
@@ -1565,6 +1569,8 @@ impl Backend {
         // header); from the top, buffer the head before opening a non-seekable decoder.
         let seek = !at.is_zero();
         let shared2 = shared.clone();
+        let backend_fail = self.clone();
+        let fail_id = video_id.to_owned();
         let report = (report && !crate::spotify::is_spotify_id(video_id) && self.is_logged_in() && reports_plays()).then(|| (self.clone(), video_id.to_owned()));
         tokio::task::spawn_blocking(move || {
             let still_wanted = || audio.status.wanted_gen.load(Ordering::Relaxed) == generation;
@@ -1615,6 +1621,9 @@ impl Backend {
                     }
                 }
                 Err(e) => {
+                    if let Some(src) = active_source {
+                        backend_fail.quarantine_source(&fail_id, src);
+                    }
                     let _ = tx.send(Resp::PlayError { generation, msg: format!("decode: {e}") });
                     wake();
                 }
@@ -1761,28 +1770,36 @@ impl Backend {
         ytm::searched_song(&self.api, video).await
     }
 
-    async fn open_stream(&self, video_id: &str, prefetch: bool, track: Option<&Track>, quality: Quality) -> anyhow::Result<Arc<Shared>> {
+    async fn open_stream_with_source(&self, video_id: &str, prefetch: bool, track: Option<&Track>, quality: Quality) -> anyhow::Result<(Arc<Shared>, Option<Source>)> {
         let id = video_id.to_owned();
         if let Some(shared) = tokio::task::spawn_blocking(move || crate::downloads::open(&id)).await? {
-            return Ok(shared);
+            return Ok((shared, None));
         }
         let (source, s) = self.resolve(video_id, false, track, quality).await?;
         // Atmos arrives already decoded: a complete buffer, no download to run.
         if let Some(data) = s.data {
-            return Ok(Shared::from_bytes_with_format(data, s.duration_ms, s.loudness_db, s.format, s.info));
+            return Ok((Shared::from_bytes_with_format(data, s.duration_ms, s.loudness_db, s.format, s.info), Some(source)));
         }
         let refresh = self.refresher(source, video_id, &s, track.cloned());
         let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, prefetch);
         let stream_http = if s.ranging == stream::Ranging::Query { self.youtube_http() } else { self.http() };
-        self.rt.spawn(stream::download(
-            stream_http,
-            s.url,
-            s.user_agent,
-            shared.clone(),
-            Some(refresh),
-            s.ranging,
-        ));
-        Ok(shared)
+        let (this, id2, shared2) = (self.clone(), video_id.to_owned(), shared.clone());
+        self.rt.spawn(async move {
+            stream::download(
+                stream_http,
+                s.url,
+                s.user_agent,
+                shared2.clone(),
+                Some(refresh),
+                s.ranging,
+            )
+            .await;
+            if let Some(err) = shared2.error() {
+                log::warn!("{id2}: {source:?} stopped serving ({err}); quarantining source for this track");
+                this.quarantine_source(&id2, source);
+            }
+        });
+        Ok((shared, Some(source)))
     }
 
     /// Resolves a fresh URL from the same source and format, for a download that got a 403
@@ -1798,6 +1815,7 @@ impl Backend {
                 let s = match this.resolve_from(source, &id, itag.as_slice(), track.as_ref()).await {
                     Ok(s) => s,
                     Err(e) if matches!(source, Source::VisionOs | Source::AndroidVr) => {
+                        this.quarantine_source(&id, source);
                         let itags = itag.as_slice();
                         let alt = if source == Source::VisionOs { Source::AndroidVr } else { Source::VisionOs };
                         if let Ok(s) = this.resolve_from(alt, &id, itags, track.as_ref()).await {
@@ -1821,10 +1839,16 @@ impl Backend {
                             this.resolve_from(Source::YtDlp, &id, itags, track.as_ref()).await?
                         }
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        this.quarantine_source(&id, source);
+                        return Err(e);
+                    }
                 };
                 // The buffer is laid out for the format it started with.
-                anyhow::ensure!(s.format == format && s.size == size, "the stream changed format or length");
+                if s.format != format || s.size != size {
+                    this.quarantine_source(&id, source);
+                    anyhow::bail!("the stream changed format or length");
+                }
                 Ok(s.url)
             })
         })
@@ -1858,8 +1882,9 @@ impl Backend {
     /// Downloads stay AAC for tagging. Auto and High can use the higher quality
     /// sources, while Low and Normal select from the standard streaming formats.
     async fn resolve(&self, video_id: &str, download: bool, track: Option<&Track>, quality: Quality) -> anyhow::Result<(Source, ResolvedStream)> {
-        // The listener's addons answer for the songs they have; when they miss, YouTube plays.
-        let reverted = self.reverted.lock_unpoisoned().contains(video_id);
+        let raw_id = video_id;
+        // The listener's addons answer for the songs they have; when they miss or failed, YouTube plays.
+        let reverted = self.reverted.lock_unpoisoned().contains(raw_id) || self.is_source_quarantined(raw_id, Source::HiRes);
         let high = quality.prefers_high();
         let hires = if !download && high && !reverted { self.hires.read_unpoisoned().clone() } else { Vec::new() };
         if let Some(track) = track
@@ -1869,20 +1894,33 @@ impl Backend {
             match tokio::time::timeout(HIRES_WAIT, self.from_hires(&hires, track)).await {
                 Ok(Some(s)) => {
                     if let Some(info) = s.info.as_ref() {
-                        log::info!("{video_id}: {} audio from {}", info.badge(), info.source);
+                        log::info!("{raw_id}: {} audio from {}", info.badge(), info.source);
                     }
                     return Ok((Source::HiRes, s));
                 }
-                Ok(None) => log::info!("{video_id}: no hi-res source has a copy ({:.1}s)", started.elapsed().as_secs_f32()),
-                Err(_) => log::info!("{video_id}: the hi-res sources gave no answer in {HIRES_WAIT:?}"),
+                Ok(None) => log::info!("{raw_id}: no hi-res source has a copy ({:.1}s)", started.elapsed().as_secs_f32()),
+                Err(_) => log::info!("{raw_id}: the hi-res sources gave no answer in {HIRES_WAIT:?}"),
             }
         }
-        let mapped = if crate::spotify::is_spotify_id(video_id) {
-            Some(self.resolve_spotify_ytm(video_id, track).await?)
+        let mapped = if crate::spotify::is_spotify_id(raw_id) {
+            Some(self.resolve_spotify_ytm(raw_id, track).await?)
         } else {
             None
         };
-        let video_id = mapped.as_ref().map_or(video_id, |t| t.id.as_str());
+        let video_id = mapped.as_ref().map_or(raw_id, |t| t.id.as_str());
+        let is_q = |src| self.is_source_quarantined(raw_id, src) || (video_id != raw_id && self.is_source_quarantined(video_id, src));
+        // If every YouTube source was quarantined (e.g. after a transient full outage), lift the quarantine.
+        if is_q(Source::VisionOs)
+            && is_q(Source::AndroidVr)
+            && (self.api.account().is_none() || is_q(Source::WebMusic))
+            && is_q(Source::YtDlp)
+        {
+            let mut q = self.failed_sources.lock_unpoisoned();
+            q.clear(raw_id);
+            if video_id != raw_id {
+                q.clear(video_id);
+            }
+        }
         if high && (download || quality == Quality::High)
             && !self.jsc.ready()
             && let Some(session) = self.api.account()
@@ -1901,10 +1939,11 @@ impl Backend {
         }
         if high
             && solver_ready
+            && !is_q(Source::WebMusic)
             && let Some(session) = self.api.account()
             && self.is_premium(&session).await
         {
-            if download {
+            if download || is_q(Source::VisionOs) {
                 match self.resolve_from(Source::WebMusic, video_id, quality.aac_itags(), None).await {
                     Ok(s) => return Ok((Source::WebMusic, s)),
                     // Not fatal: the usual 128 kbps stream still plays.
@@ -1924,30 +1963,34 @@ impl Backend {
                 }
             }
         }
-        let vr_raced = std::sync::atomic::AtomicBool::new(false);
-        let primary = self.resolve_from(Source::VisionOs, video_id, quality.public_itags(download), None);
-        match hedge_resolve(HEDGE_DELAY, primary, || {
-            vr_raced.store(true, Ordering::Relaxed);
-            log::info!("{video_id}: visionOS slow (>{}ms); racing ANDROID_VR alongside", HEDGE_DELAY.as_millis());
-            self.resolve_from(Source::AndroidVr, video_id, quality.public_itags(download), None)
-        })
-        .await
-        {
+        let vision_res = if is_q(Source::VisionOs) {
+            Err(anyhow::anyhow!("visionOS quarantined for {video_id}"))
+        } else if is_q(Source::AndroidVr) {
+            self.resolve_from(Source::VisionOs, video_id, quality.public_itags(download), None).await.map(|s| (true, s))
+        } else {
+            let primary = self.resolve_from(Source::VisionOs, video_id, quality.public_itags(download), None);
+            hedge_resolve(HEDGE_DELAY, primary, || {
+                log::info!("{video_id}: visionOS slow (>{}ms); racing ANDROID_VR alongside", HEDGE_DELAY.as_millis());
+                self.resolve_from(Source::AndroidVr, video_id, quality.public_itags(download), None)
+            })
+            .await
+        };
+        match vision_res {
             Ok((true, s)) => Ok((Source::VisionOs, s)),
             Ok((false, s)) => Ok((Source::AndroidVr, s)),
-            // Age-restricted, Premium-only, or refused: try ANDROID_VR (if not already raced), WebMusic, then yt-dlp.
+            // Age-restricted, Premium-only, or refused: try ANDROID_VR (if not quarantined/raced), WebMusic, then yt-dlp.
             Err(e) => {
                 if is_transport_error(&e) {
                     crate::proxy::rebuild_http();
                 }
-                if !needs_account(&e) && !vr_raced.load(Ordering::Relaxed) {
-                    log::info!("{video_id}: visionOS player failed ({e:#}); trying ANDROID_VR");
+                if !needs_account(&e) && !is_q(Source::AndroidVr) {
+                    log::info!("{video_id}: trying ANDROID_VR ({e:#})");
                     match self.resolve_from(Source::AndroidVr, video_id, quality.public_itags(download), None).await {
                         Ok(s) => return Ok((Source::AndroidVr, s)),
                         Err(vr_err) => log::info!("{video_id}: ANDROID_VR failed ({vr_err:#})"),
                     }
                 }
-                if let Some(session) = self.api.account() {
+                if let Some(session) = self.api.account() && !is_q(Source::WebMusic) {
                     log::info!("{video_id}: trying signed-in player");
                     if !self.jsc.ready()
                         && let Err(warm_err) = self.jsc.warm(&self.http()).await
@@ -1963,10 +2006,10 @@ impl Backend {
                         Ok(s) => return Ok((Source::WebMusic, s)),
                         Err(web_err) => log::warn!("web music player failed ({web_err:#}); using yt-dlp"),
                     }
-                } else if needs_account(&e) {
+                } else if needs_account(&e) && self.api.account().is_none() {
                     anyhow::bail!("sign in to play this song");
                 } else {
-                    log::info!("{video_id}: trying signed-out yt-dlp fallback");
+                    log::info!("{video_id}: trying yt-dlp fallback");
                 }
                 Ok((Source::YtDlp, self.resolve_from(Source::YtDlp, video_id, quality.aac_itags(), None).await?))
             }
@@ -2175,6 +2218,15 @@ impl Backend {
     /// Allow hi-res sources again for a song that was sent back to YouTube audio.
     pub fn upgrade_quality(&self, video_id: &str) {
         self.reverted.lock_unpoisoned().remove(video_id);
+        self.failed_sources.lock_unpoisoned().clear(video_id);
+    }
+
+    fn quarantine_source(&self, video_id: &str, source: Source) {
+        self.failed_sources.lock_unpoisoned().quarantine(video_id, source, std::time::Instant::now());
+    }
+
+    fn is_source_quarantined(&self, video_id: &str, source: Source) -> bool {
+        self.failed_sources.lock_unpoisoned().is_excluded(video_id, source, std::time::Instant::now())
     }
 
     /// Point the hi-res sources at the links in `links`, one per line (empty: none). The
@@ -2330,7 +2382,7 @@ fn unreported(id: &str, e: Option<anyhow::Error>) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Source {
     VisionOs,
     AndroidVr,
@@ -2338,6 +2390,48 @@ enum Source {
     YtDlp,
     /// The listener's own addon server (see `hires`).
     HiRes,
+}
+
+const FAILED_SOURCE_TTL: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
+#[derive(Default)]
+struct FailedSources {
+    entries: std::collections::HashMap<String, (std::time::Instant, std::collections::HashSet<Source>)>,
+}
+
+impl FailedSources {
+    fn prune(&mut self, now: std::time::Instant) {
+        self.entries.retain(|_, (until, _)| now < *until);
+    }
+
+    fn quarantine(&mut self, video_id: &str, source: Source, now: std::time::Instant) {
+        self.prune(now);
+        if self.entries.len() >= 64 && !self.entries.contains_key(video_id) {
+            self.entries.clear();
+        }
+        let entry = self.entries.entry(video_id.to_owned()).or_insert_with(|| (now + FAILED_SOURCE_TTL, Default::default()));
+        entry.0 = now + FAILED_SOURCE_TTL;
+        entry.1.insert(source);
+    }
+
+    fn is_excluded(&mut self, video_id: &str, source: Source, now: std::time::Instant) -> bool {
+        let Some((until, set)) = self.entries.get(video_id) else {
+            return false;
+        };
+        if now >= *until {
+            self.entries.remove(video_id);
+            return false;
+        }
+        set.contains(&source)
+    }
+
+    fn clear(&mut self, video_id: &str) {
+        self.entries.remove(video_id);
+    }
+
+    fn clear_all(&mut self) {
+        self.entries.clear();
+    }
 }
 
 struct ResolvedStream {
@@ -2524,5 +2618,20 @@ mod explore_tests {
         };
         let both_fail = hedge_resolve(std::time::Duration::from_millis(5), failing_primary, || async { Err::<&str, _>("hedge-err") }).await;
         assert_eq!(both_fail, Err("primary-err"));
+    }
+
+    #[test]
+    fn failed_sources_quarantine_expires_after_ttl_and_clears() {
+        let mut q = FailedSources::default();
+        let t0 = std::time::Instant::now();
+        q.quarantine("vid1", Source::HiRes, t0);
+        assert!(q.is_excluded("vid1", Source::HiRes, t0));
+        assert!(!q.is_excluded("vid1", Source::VisionOs, t0));
+        // Expires after 10 minutes.
+        assert!(!q.is_excluded("vid1", Source::HiRes, t0 + FAILED_SOURCE_TTL));
+        // Re-quarantine and explicit clear.
+        q.quarantine("vid2", Source::VisionOs, t0);
+        q.clear("vid2");
+        assert!(!q.is_excluded("vid2", Source::VisionOs, t0));
     }
 }

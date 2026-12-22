@@ -397,7 +397,7 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
     // Addon servers may ignore ranges and answer 200 with the whole file: then one
     // sequential download fills the buffer, rather than every worker pulling the file.
     if ranging == Ranging::Header && !ranges_supported(&http, &url, &ua).await {
-        download_whole(&http, &url, &ua, &shared).await;
+        download_whole(&http, url, ua, shared).await;
         return;
     }
     let slot = Arc::new(UrlSlot { url: tokio::sync::Mutex::new((url, 0)), refresh });
@@ -587,55 +587,67 @@ async fn ranges_supported(http: &reqwest::Client, url: &str, ua: &str) -> bool {
 
 /// One sequential download for a server that won't serve ranges, filling `shared` block
 /// by block as bytes arrive so playback can start before the file is complete.
-async fn download_whole(http: &reqwest::Client, url: &str, ua: &str, shared: &Arc<Shared>) {
+async fn download_whole(http: &reqwest::Client, url: String, ua: String, shared: Arc<Shared>) {
+    const MAX_WHOLE_RETRIES: u32 = 2;
     let stalled = || anyhow::anyhow!("no data for {} s", STALL.as_secs());
-    let result = async {
-        if shared.inner.lock_unpoisoned().cancelled {
-            return anyhow::Ok(());
-        }
-        let mut resp = tokio::time::timeout(
-            STALL,
-            http.get(url).header("User-Agent", ua).header("Accept-Encoding", "identity").send(),
-        )
-        .await
-        .map_err(|_| stalled())?
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(reqwest::Error::without_url)?;
-        let block = BLOCK as usize;
-        let blocks = shared.inner.lock_unpoisoned().blocks.len();
-        let mut buf = bytes::BytesMut::with_capacity(block);
-        let (mut idx, mut received) = (0usize, 0u64);
-        while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.map_err(|_| stalled())?.map_err(reqwest::Error::without_url)? {
+    let mut attempt = 0u32;
+    loop {
+        let mut idx = 0usize;
+        let result = async {
             if shared.inner.lock_unpoisoned().cancelled {
                 return anyhow::Ok(());
             }
-            received += chunk.len() as u64;
-            buf.extend_from_slice(&chunk);
-            while buf.len() >= block && idx < blocks {
-                shared.put(idx, buf.split_to(block).freeze());
-                idx += 1;
+            let client = if attempt > 0 { crate::proxy::http() } else { http.clone() };
+            let mut resp = tokio::time::timeout(
+                STALL,
+                client.get(&url).header("User-Agent", &ua).header("Accept-Encoding", "identity").send(),
+            )
+            .await
+            .map_err(|_| stalled())?
+            .and_then(reqwest::Response::error_for_status)
+            .map_err(reqwest::Error::without_url)?;
+            let block = BLOCK as usize;
+            let blocks = shared.inner.lock_unpoisoned().blocks.len();
+            let mut buf = bytes::BytesMut::with_capacity(block);
+            let mut received = 0u64;
+            while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.map_err(|_| stalled())?.map_err(reqwest::Error::without_url)? {
+                if shared.inner.lock_unpoisoned().cancelled {
+                    return anyhow::Ok(());
+                }
+                received += chunk.len() as u64;
+                buf.extend_from_slice(&chunk);
+                while buf.len() >= block && idx < blocks {
+                    shared.put(idx, buf.split_to(block).freeze());
+                    idx += 1;
+                }
+                if shared.inner.lock_unpoisoned().cancelled {
+                    return anyhow::Ok(());
+                }
             }
             if shared.inner.lock_unpoisoned().cancelled {
                 return anyhow::Ok(());
             }
+            anyhow::ensure!(received == shared.total, "short read: {received} of {} bytes", shared.total);
+            if idx < blocks {
+                shared.put(idx, buf.split().freeze());
+            }
+            anyhow::Ok(())
         }
-        if shared.inner.lock_unpoisoned().cancelled {
-            return anyhow::Ok(());
-        }
-        anyhow::ensure!(received == shared.total, "short read: {received} of {} bytes", shared.total);
-        if idx < blocks {
-            shared.put(idx, buf.split().freeze());
-        }
-        anyhow::Ok(())
-    }
-    .await;
-    match result {
-        Ok(()) => {
-            shared.done.send_replace(true);
-        }
-        Err(e) => {
-            if !shared.inner.lock_unpoisoned().cancelled {
+        .await;
+        match result {
+            Ok(()) => {
+                shared.done.send_replace(true);
+                return;
+            }
+            Err(_e) if shared.inner.lock_unpoisoned().cancelled => return,
+            Err(e) if attempt < MAX_WHOLE_RETRIES && idx == 0 && !is_forbidden(&e) => {
+                attempt += 1;
+                log::warn!("stream: {e:#} (retry {attempt})");
+                tokio::time::sleep(Duration::from_millis(400 * (attempt * attempt) as u64)).await;
+            }
+            Err(e) => {
                 shared.fail(format!("stream: {e:#}"));
+                return;
             }
         }
     }
