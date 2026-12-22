@@ -21,12 +21,6 @@ pub const LYRICS: &[u8] = include_bytes!("../../assets/icon/glyphs/lyrics.png");
 pub const LYRICS_OFF: &[u8] = include_bytes!("../../assets/icon/glyphs/lyrics_off.png");
 pub const QUEUE: &[u8] = include_bytes!("../../assets/icon/glyphs/queue.png");
 pub const MAXIMIZE_2: &[u8] = include_bytes!("../../assets/icon/glyphs/maximize2.png");
-pub const VOLUME: [&[u8]; 4] = [
-    include_bytes!("../../assets/icon/glyphs/volume_0.png"),
-    include_bytes!("../../assets/icon/glyphs/volume_1.png"),
-    include_bytes!("../../assets/icon/glyphs/volume_2.png"),
-    include_bytes!("../../assets/icon/glyphs/volume_3.png"),
-];
 
 /// The sidebar's navigation marks: Apple's own silhouettes for the three library
 /// sections, and the same Lucide pen the desktop app uses for everything else.

@@ -1333,7 +1333,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
             let mut slider_ui = ui.new_child(egui::UiBuilder::new().max_rect(vol_pill_rect));
             slider_ui.set_clip_rect(vol_pill_rect.intersect(ui.clip_rect()));
             slider_ui.set_opacity(v_reveal);
-            volume_slider(app, &mut slider_ui, slider_rect, "bar-vol-inline");
+            volume_slider(app, &mut slider_ui, slider_rect, "bar-vol-inline", light_bar);
         }
     }
 
@@ -1347,8 +1347,7 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         (if vol_resp.hovered() { 1.0 } else { 0.0 }, 1.0)
     };
     let vol_h = vol_hover.max(if vol_open { 1.0 } else { 0.0 });
-    let step = glyphs::volume_step(vol);
-    glyphs::draw(ui, r_vol.center(), 17.5 * vol_scale, glyphs::VOLUME[step], ink(vol_h));
+    widgets::volume_icon(ui, r_vol.center(), 17.5 * vol_scale, vol, ink(vol_h));
     if vol_resp.hovered() {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 {
@@ -1394,24 +1393,13 @@ pub fn unmute_id() -> egui::Id {
 }
 
 /// The volume track: click or drag to set, scroll over it to nudge.
-fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str) {
+fn volume_slider(app: &mut App, ui: &mut Ui, slider: Rect, salt: &str, light_bar: bool) {
     let vol = app.audio.volume();
-    let vresp = ui.interact(slider, ui.scope_id().with(salt), Sense::click_and_drag()).on_hover_cursor(egui::CursorIcon::PointingHand);
-    vresp.widget_info(|| egui::WidgetInfo::slider(true, vol as f64, "Volume"));
-    let vh = theme::anim_bool(ui.ctx(), ui.scope_id().with((salt, "h")), vresp.hovered() || vresp.dragged(), 0.15);
-    let thick = 5.5 + 1.5 * vh;
-    let track_r = Rect::from_center_size(slider.center(), vec2(slider.width(), thick));
-    let r = thick * 0.5;
-    ui.painter().rect_filled(track_r, r, theme::glass(0.22));
-    let fill = Rect::from_min_size(track_r.min, vec2(track_r.width() * vol, thick));
     let fill_col = theme::mix_ink(Color32::WHITE, Color32::BLACK);
-    ui.painter().rect_filled(fill, r, fill_col);
-    if let Some(p) = vresp.interact_pointer_pos()
-        && (vresp.dragged() || vresp.clicked())
-    {
-        app.audio.set_volume(((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0));
+    if let Some(new_vol) = widgets::volume_slider(ui, ui.scope_id().with(salt), slider, vol, fill_col, fill_col, true, light_bar) {
+        app.audio.set_volume(new_vol);
     }
-    if vresp.hovered() {
+    if ui.rect_contains_pointer(slider) {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 {
             app.audio.set_volume((vol + scroll / 600.0).clamp(0.0, 1.0));

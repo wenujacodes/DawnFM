@@ -661,18 +661,17 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
             }
         }
     } else {
-        let track_r = Rect::from_center_size(slider.center(), vec2(slider.width(), 4.0));
-        ui.painter().rect_filled(track_r, 2.0, theme::glass(0.16));
-        let fill = Rect::from_min_size(track_r.min, vec2(track_r.width() * vol, 4.0));
-        ui.painter().rect_filled(fill, 2.0, theme::text());
-        ui.painter().circle_filled(pos2(fill.right(), track_r.center().y), 6.0, theme::text());
-        let sresp = ui.interact(slider.expand2(vec2(0.0, 8.0)), ui.scope_id().with("mini-vol-slider"), Sense::click_and_drag());
-        let sresp = sresp.on_hover_cursor(egui::CursorIcon::PointingHand);
-        sresp.widget_info(|| egui::WidgetInfo::slider(true, vol as f64, "Volume"));
-        if let Some(p) = sresp.interact_pointer_pos()
-            && (sresp.clicked() || sresp.dragged())
-        {
-            app.audio.set_volume(((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0));
+        if let Some(new_vol) = super::widgets::volume_slider(
+            ui,
+            ui.scope_id().with("mini-vol-slider"),
+            slider.expand2(vec2(0.0, 8.0)),
+            vol,
+            theme::text(),
+            theme::text(),
+            true,
+            theme::light(),
+        ) {
+            app.audio.set_volume(new_vol);
         }
     }
 
@@ -691,8 +690,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
             ui.painter().circle_filled(vpos, 16.0, theme::glass(0.1 * vh));
         }
     }
-    let vglyph = glyphs::VOLUME[glyphs::volume_step(vol)];
-    glyphs::draw(ui, vpos, 18.0, vglyph, theme::lerp_color(theme::text_dim(), theme::text(), vh));
+    super::widgets::volume_icon(ui, vpos, 18.0, vol, theme::lerp_color(theme::text_dim(), theme::text(), vh));
     if vresp.hovered() {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
         if scroll != 0.0 {

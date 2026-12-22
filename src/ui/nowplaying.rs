@@ -438,14 +438,14 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
         );
 
         let tl_shift = tl_draw.center() - tl_rect.center();
-        icon_at(ui, close_rect.center() + tl_shift, icon::X, 14.5 * p_close.scale, theme::with_alpha(fg_base, 0.88 + 0.12 * p_close.hover));
+        icon_at(ui, close_rect.center() + tl_shift, icon::X, 15.0 * p_close.scale, theme::with_alpha(fg_base, 0.88 + 0.12 * p_close.hover));
         if interactive && close_resp.clicked() {
             close = true;
         }
         if let Some((fs_rect, fs_resp)) = fs_opt {
             let pf = p_fs.unwrap();
             let fs_col = if is_fullscreen { accent } else { theme::with_alpha(fg_base, 0.88 + 0.12 * pf.hover) };
-            icon_at(ui, fs_rect.center() + tl_shift, icon::MAXIMIZE_2, 14.0 * pf.scale, fs_col);
+            icon_at(ui, fs_rect.center() + tl_shift, icon::MAXIMIZE_2, 15.0 * pf.scale, fs_col);
             if interactive && fs_resp.clicked() {
                 app.set_fullscreen(ui.ctx(), !is_fullscreen);
             }
@@ -459,28 +459,23 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
 
             let slider_rect = Rect::from_min_max(pos2(volume_rect.left() + 14.0, volume_rect.top()), pos2(volume_rect.right() - 34.0, volume_rect.bottom()));
             let vol = app.audio.volume();
-            let vsense = if interactive { Sense::click_and_drag() } else { Sense::hover() };
-            let vresp = named(ui.interact(slider_rect, ui.scope_id().with("np-vol-slider"), vsense), "Volume");
-            let vresp = if interactive { vresp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { vresp };
-            vresp.widget_info(|| egui::WidgetInfo::slider(interactive, vol as f64, "Volume"));
-            let vh = theme::anim_bool(ui.ctx(), ui.scope_id().with("np-vol-h"), interactive && (vresp.hovered() || vresp.dragged()), 0.15);
-            let track_r = Rect::from_center_size(slider_rect.center(), vec2(slider_rect.width(), 4.0));
-            ui.painter().rect_filled(track_r, 2.0, theme::glass(0.22));
-            let fill_r = Rect::from_min_size(track_r.min, vec2(track_r.width() * vol, 4.0));
-            ui.painter().rect_filled(fill_r, 2.0, fg_base);
-            ui.painter().circle_filled(pos2(fill_r.right(), track_r.center().y), 5.0 + 1.5 * vh, fg_base);
-            if interactive
-                && let Some(p) = vresp.interact_pointer_pos()
-                && (vresp.dragged() || vresp.clicked())
-            {
-                app.audio.set_volume(((p.x - track_r.left()) / track_r.width()).clamp(0.0, 1.0));
+            if let Some(new_vol) = widgets::volume_slider(
+                ui,
+                ui.scope_id().with("np-vol-slider"),
+                slider_rect,
+                vol,
+                fg_base,
+                fg_base,
+                interactive,
+                bg_light,
+            ) {
+                app.audio.set_volume(new_vol);
             }
 
             let icon_rect = Rect::from_min_max(pos2(volume_rect.right() - 32.0, volume_rect.top()), pos2(volume_rect.right() - 4.0, volume_rect.bottom()));
             let vol_btn = named(ui.interact(icon_rect, ui.scope_id().with("np-vol-mute"), if interactive { Sense::click() } else { Sense::hover() }), "Volume");
             let vol_btn = if interactive { vol_btn.on_hover_cursor(egui::CursorIcon::PointingHand) } else { vol_btn };
-            let step = super::glyphs::volume_step(vol);
-            super::glyphs::draw(ui, icon_rect.center(), 15.0, super::glyphs::VOLUME[step], theme::with_alpha(fg_base, if vol_btn.hovered() { 1.0 } else { 0.88 }));
+            widgets::volume_icon(ui, icon_rect.center(), 15.0, vol, theme::with_alpha(fg_base, if vol_btn.hovered() { 1.0 } else { 0.88 }));
             if interactive && vol_btn.clicked() {
                 let stash = super::shell::unmute_id();
                 if vol > 0.0 {

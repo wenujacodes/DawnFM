@@ -1235,6 +1235,133 @@ pub fn play_triangle(ui: &Ui, center: Pos2, r: f32, color: Color32) {
     super::glyphs::draw(ui, center, r * 2.8, super::glyphs::PLAY, color);
 }
 
+/// Modern vector speaker icon matching the Lucide/macOS stroke weight (`step` from 0..=3).
+pub fn volume_icon(ui: &Ui, center: Pos2, size: f32, volume: f32, color: Color32) {
+    if color.a() == 0 {
+        return;
+    }
+    let step = super::glyphs::volume_step(volume);
+    let p = ui.painter();
+    let pt = |x: f32, y: f32| pos2(center.x + x * size, center.y + y * size);
+    let stroke_w = (size * 0.10).clamp(1.25, 2.0);
+    let stroke = egui::Stroke::new(stroke_w, color);
+
+    // Subtle interior tint + crisp rounded speaker cone outline.
+    let fill = color.gamma_multiply(0.16);
+    p.add(egui::Shape::convex_polygon(
+        vec![pt(-0.37, -0.12), pt(-0.17, -0.12), pt(-0.17, 0.12), pt(-0.37, 0.12)],
+        fill,
+        egui::Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        vec![pt(-0.17, -0.12), pt(0.05, -0.31), pt(0.05, 0.31), pt(-0.17, 0.12)],
+        fill,
+        egui::Stroke::NONE,
+    ));
+    p.add(egui::epaint::PathShape::closed_line(
+        vec![
+            pt(-0.37, -0.12),
+            pt(-0.17, -0.12),
+            pt(0.05, -0.31),
+            pt(0.05, 0.31),
+            pt(-0.17, 0.12),
+            pt(-0.37, 0.12),
+        ],
+        stroke,
+    ));
+
+    let arc_origin = pt(0.09, 0.0);
+    if step == 0 {
+        let xc = pt(0.30, 0.0);
+        let d = size * 0.11;
+        p.line_segment([xc + vec2(-d, -d), xc + vec2(d, d)], stroke);
+        p.line_segment([xc + vec2(d, -d), xc + vec2(-d, d)], stroke);
+    } else {
+        let wave_stroke = egui::Stroke::new((stroke_w * 0.92).max(1.2), color);
+        for (i, radius) in [0.16_f32, 0.27, 0.38].into_iter().take(step).enumerate() {
+            let r = size * radius;
+            let span = 0.66 - (i as f32) * 0.04;
+            let pts: Vec<Pos2> = (0..=8)
+                .map(|k| {
+                    let a = -span + (2.0 * span) * (k as f32 / 8.0);
+                    pos2(arc_origin.x + r * a.cos(), arc_origin.y + r * a.sin())
+                })
+                .collect();
+            p.add(egui::epaint::PathShape::line(pts, wave_stroke));
+        }
+    }
+}
+
+/// Horizontal volume slider using an elongated Liquid Glass capsule knob.
+/// Returns `Some(new_volume)` when adjusted by click or drag.
+pub fn volume_slider(
+    ui: &mut Ui,
+    id: egui::Id,
+    slider: Rect,
+    vol: f32,
+    fill_col: Color32,
+    knob_col: Color32,
+    interactive: bool,
+    light: bool,
+) -> Option<f32> {
+    let sense = if interactive { Sense::click_and_drag() } else { Sense::hover() };
+    let mut vresp = named(ui.interact(slider, id, sense), "Volume");
+    if interactive {
+        vresp = vresp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    }
+    vresp.widget_info(|| egui::WidgetInfo::slider(interactive, vol as f64, "Volume"));
+
+    let rest = vec2(18.0_f32.min((slider.width() * 0.32).max(12.0)), 10.5);
+    let lifted = vec2(rest.x * 1.22, rest.y * 1.24);
+    let thick = 4.5;
+    let track_r = Rect::from_center_size(slider.center(), vec2(slider.width(), thick));
+    let x0 = track_r.left() + rest.x * 0.5;
+    let x1 = (track_r.right() - rest.x * 0.5).max(x0);
+
+    let mut updated = None;
+    let mut display_vol = vol.clamp(0.0, 1.0);
+    if interactive
+        && let Some(p) = vresp.interact_pointer_pos()
+        && (vresp.dragged() || vresp.clicked())
+    {
+        display_vol = ((p.x - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
+        updated = Some(display_vol);
+    }
+
+    let held = interactive && (vresp.is_pointer_button_down_on() || vresp.dragged());
+    let hovered = interactive && vresp.hovered();
+    let mut thumb_state = crate::glass::load_thumb(ui.ctx(), id);
+    let initialized = ui.ctx().data(|d| d.get_temp::<bool>(id.with("vol-init")).unwrap_or(false));
+    let target_x = egui::lerp(x0..=x1, display_vol);
+    if !initialized {
+        thumb_state.pos.value = target_x;
+        thumb_state.pos.velocity = 0.0;
+        ui.ctx().data_mut(|d| d.insert_temp(id.with("vol-init"), true));
+    }
+    let follow = if held { crate::glass::Tuning::new(0.12, 0.9) } else { crate::glass::Tuning::new(0.26, 0.84) };
+    let frame = thumb_state.step(ui.ctx(), target_x, follow, held || hovered, rest, lifted);
+    let thumb_x = thumb_state.pos.value.clamp(x0, x1);
+    crate::glass::store_thumb(ui.ctx(), id, thumb_state);
+
+    ui.painter().rect_filled(track_r, thick * 0.5, theme::glass(0.22));
+    let fill_w = (thumb_x - track_r.left()).clamp(0.0, track_r.width());
+    if fill_w > 0.5 {
+        ui.painter().rect_filled(Rect::from_min_size(track_r.min, vec2(fill_w, thick)), thick * 0.5, fill_col);
+    }
+
+    let thumb = Rect::from_center_size(pos2(thumb_x, track_r.center().y), frame.size);
+    if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+        let mut style = crate::glass::thumb_glass(thumb, &frame, knob_col, light, 0.72);
+        style.material.blur = 0.0;
+        style.material.shadow *= 0.55;
+        crate::glass::paint(ui, id.with("vol-knob-glass"), thumb, style);
+    } else {
+        ui.painter().rect_filled(thumb.translate(vec2(0.0, 1.0)), thumb.height() * 0.5, Color32::from_black_alpha(38));
+        ui.painter().rect_filled(thumb, thumb.height() * 0.5, knob_col);
+    }
+    updated
+}
+
 // ------------------------------------------------------------------ playing bars
 
 /// The playing row's bars: three rounded bars rising and falling at their own slow
@@ -2545,5 +2672,36 @@ mod tests {
             pos: row_pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE,
         }).collect(), &mut clicked);
         assert!(clicked);
+    }
+
+    #[test]
+    fn volume_slider_clicks_to_set_and_volume_icon_draws_all_steps() {
+        let ctx = egui::Context::default();
+        let slider = Rect::from_min_size(pos2(10.0, 10.0), vec2(100.0, 24.0));
+        let mut changed = None;
+        let mut out1 = ctx.run_ui(egui::RawInput::default(), |ui| {
+            volume_icon(ui, pos2(120.0, 22.0), 15.0, 0.0, Color32::WHITE);
+            volume_icon(ui, pos2(140.0, 22.0), 15.0, 0.2, Color32::WHITE);
+            volume_icon(ui, pos2(160.0, 22.0), 15.0, 0.5, Color32::WHITE);
+            volume_icon(ui, pos2(180.0, 22.0), 15.0, 0.9, Color32::WHITE);
+            changed = volume_slider(ui, egui::Id::unique("test-vol"), slider, 0.25, Color32::WHITE, Color32::WHITE, true, false);
+        });
+        out1.textures_delta.clear();
+        assert!(changed.is_none());
+
+        let events = [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::PointerButton {
+                pos: slider.center(),
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .collect();
+        let mut out2 = ctx.run_ui(egui::RawInput { events, ..Default::default() }, |ui| {
+            changed = volume_slider(ui, egui::Id::unique("test-vol"), slider, 0.25, Color32::WHITE, Color32::WHITE, true, false);
+        });
+        out2.textures_delta.clear();
+        assert!(changed.is_some_and(|v| (v - 0.5).abs() < 0.05));
     }
 }
