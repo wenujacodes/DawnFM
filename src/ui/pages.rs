@@ -568,6 +568,27 @@ pub fn header_meta(c: &crate::backend::Collection) -> String {
     parts.join(" · ")
 }
 
+fn circle_play(ui: &mut Ui, playing: bool) -> egui::Response {
+    let label = if playing { t!("pause") } else { t!("play") };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
+    let resp = named(resp, &label).on_hover_text(&label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let press = crate::glass::press(ui, &resp, rect, 1.0);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let draw_r = press.rect;
+    let r = draw_r.height() * 0.5;
+    let bg = theme::mix_color(
+        theme::lerp_color(Color32::from_white_alpha(240), Color32::WHITE, h),
+        theme::lerp_color(Color32::from_rgb(0x28, 0x24, 0x2c), Color32::from_rgb(0x18, 0x14, 0x1c), h),
+    );
+    let fg = theme::mix_ink(Color32::from_rgb(0x18, 0x14, 0x1c), Color32::WHITE);
+    let shadow_alpha = theme::mix_f32(42.0 + 14.0 * press.hover, 25.0 + 10.0 * press.hover) as u8;
+    ui.painter().circle_filled(draw_r.center() + vec2(0.0, 1.5), r, Color32::from_black_alpha(shadow_alpha));
+    ui.painter().circle_filled(draw_r.center(), r, bg);
+    let glyph = if playing { super::glyphs::PAUSE } else { super::glyphs::PLAY };
+    super::glyphs::draw(ui, draw_r.center(), 18.5 * press.scale, glyph, fg);
+    resp
+}
+
 pub fn circle_action(ui: &mut Ui, glyph: CircleGlyph, name: &str, active: bool) -> egui::Response {
     // Same 38 px height as the Play pill beside it, so the row shares one centre line.
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
@@ -2069,6 +2090,14 @@ fn collection_toolbar_rect(left: f32, width: f32, play: Rect, controls: Rect, he
     }
 }
 
+fn collection_round_buttons(right_col_w: f32, full_buttons_w: f32) -> bool {
+    right_col_w < full_buttons_w + 12.0
+}
+
+fn collection_search_icon_only(avail_w: f32, controls_w: f32) -> bool {
+    avail_w < (controls_w + 260.0).max(660.0)
+}
+
 pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     if app.opened(id).is_none() {
         placeholder_collection(app, ui, now);
@@ -2148,6 +2177,21 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         ui.add_space(30.0);
         None
     };
+    let show_mix = !app.spotify_mode && is_album && !crate::spotify::is_spotify_id(id) && save_id.is_some();
+    let play_active = widgets::active_state(ui, &target);
+    let play_label = if play_active == Some(true) { t!("pause") } else { t!("play") };
+    let play_pill_w = ui.painter().layout_no_wrap(play_label.to_string(), theme::semibold(14.0), Color32::PLACEHOLDER).size().x + 60.0;
+    let mix_pill_w = if show_mix {
+        ui.painter().layout_no_wrap("Mix".to_owned(), theme::semibold(14.0), Color32::PLACEHOLDER).size().x + 60.0
+    } else {
+        0.0
+    };
+    let full_buttons_w = 38.0
+        + 10.0
+        + play_pill_w
+        + if show_mix { 10.0 + mix_pill_w } else { 0.0 }
+        + if save_id.is_some() { 48.0 } else { 0.0 }
+        + if !tracks.is_empty() { 48.0 } else { 0.0 };
     let (play_rect, playback_controls) = ui.horizontal_top(|ui| {
         if !is_liked {
             let (img, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
@@ -2215,19 +2259,36 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             ui.add_space(8.0);
             ui.label(RichText::new(header_meta(c)).font(theme::semibold(13.0)).color(theme::text_dim()));
             ui.add_space(16.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
+            let round_actions = collection_round_buttons(ui.available_width(), full_buttons_w);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing = vec2(if round_actions { 8.0 } else { 10.0 }, 0.0);
                 let shuffling = app.queue_source.as_ref() == Some(&target) && app.queue.shuffle_enabled();
                 let shuf_resp = circle_action(ui, CircleGlyph::Char(icon::SHUFFLE), &t!("shuffle"), shuffling);
                 if shuf_resp.clicked() && !tracks.is_empty() {
                     acts.push(Action::PlayCollection(target.clone(), true));
                 }
-                let play = play_pill(ui, acts, &target, play_tracks);
+                let play = if round_actions {
+                    let r = circle_play(ui, play_active == Some(true));
+                    if r.clicked() {
+                        if play_active.is_some() {
+                            acts.push(Action::TogglePlay);
+                        } else if !play_tracks.is_empty() {
+                            acts.push(Action::Play(play_tracks.to_vec(), 0));
+                        }
+                    }
+                    r
+                } else {
+                    play_pill(ui, acts, &target, play_tracks)
+                };
                 let mut controls = shuf_resp.rect.union(play.rect);
-                if !app.spotify_mode && is_album && !crate::spotify::is_spotify_id(id)
+                if show_mix
                     && let Some(playlist_id) = save_id.as_deref()
                 {
-                    let mix = pill(ui, "Mix", Some(icon::RADIO), false);
+                    let mix = if round_actions {
+                        circle_action(ui, CircleGlyph::Char(icon::RADIO), "Mix", false)
+                    } else {
+                        pill(ui, "Mix", Some(icon::RADIO), false)
+                    };
                     controls = controls.union(mix.rect);
                     if mix.clicked() {
                         acts.push(Action::PlayMix(crate::ytm::MixSeed::album(playlist_id)));
@@ -2275,6 +2336,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         }).inner
     }).inner;
 
+    let search_has_query = app.coll_search.as_ref().is_some_and(|(fid, q)| fid == id && !q.is_empty());
     let coll_search = &mut app.coll_search;
     let coll_sort = &mut app.coll_sort;
     let accent = rows.accent;
@@ -2503,76 +2565,110 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 }
             }
 
-            // 3. Search pill on the right after sort controls
+            // 3. Search pill on the right after sort controls (collapses to circular icon when narrow)
             let search_rect = Rect::from_min_size(pos2(sort_rect.right() + dir_w + 8.0, area_rect.top()), vec2(search_w, 32.0));
-            let search_hit = ui.interact(search_rect, ui.scope_id().with(("coll-search-hit", id)), Sense::click())
-                .on_hover_cursor(egui::CursorIcon::Text);
-            let search_bg_slot = ui.painter().add(egui::Shape::Noop);
-
-            widgets::icon_at(ui, pos2(search_rect.left() + 16.0, search_rect.center().y), icon::SEARCH, 13.5, theme::text_dim());
-
             let mut current_query = match coll_search {
                 Some((fid, q)) if fid == id => q.clone(),
                 _ => String::new(),
             };
             let clearable = !current_query.is_empty();
-            let text_right = if clearable { search_rect.right() - 28.0 } else { search_rect.right() - 12.0 };
-            let text_rect = Rect::from_min_max(pos2(search_rect.left() + 33.0, search_rect.top() + 3.0), pos2(text_right, search_rect.bottom() - 3.0));
             let placeholder = if is_album { "Find in Album" } else { "Find in Playlist" };
-            let edit_resp = ui.put(
-                text_rect,
-                egui::TextEdit::singleline(&mut current_query)
-                    .id(ui.scope_id().with(("coll-search-edit", id)))
-                    .hint_text(egui::RichText::new(placeholder).color(theme::text_dim()))
-                    .font(theme::regular(13.0))
-                    .text_color(theme::text())
-                    .frame(egui::Frame::NONE)
-                    .align(egui::Align2::LEFT_CENTER)
-                    .desired_width(text_rect.width()),
-            );
-            if search_hit.clicked() {
-                edit_resp.request_focus();
-            }
-            let search_focus = theme::anim_bool(ui.ctx(), ui.scope_id().with("col-search-focus"), edit_resp.has_focus(), 0.2);
-            if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-                crate::glass::paint_at(ui, search_bg_slot, ui.scope_id().with(("col-search-glass", id)), search_rect, crate::glass::control(crate::glass::Corner::Capsule, light, search_focus * 0.5, 1.0));
-            } else {
-                let search_shadow = if light { 18 } else { 35 };
-                let search_fill = if light { Color32::from_black_alpha(15) } else { theme::glass(0.12) };
-                ui.painter().set(search_bg_slot, egui::Shape::Vec(vec![
-                    egui::Shape::rect_filled(search_rect.translate(vec2(0.0, 1.0)), 16.0, Color32::from_black_alpha(search_shadow)),
-                    egui::Shape::rect_filled(search_rect, 16.0, search_fill),
-                ]));
-            }
-            if search_focus > 0.01 {
-                ui.painter().rect_stroke(search_rect, 16.0, egui::Stroke::new(1.5, theme::with_alpha(accent, search_focus)), egui::StrokeKind::Inside);
-            }
-            if edit_resp.changed() {
-                if current_query.is_empty() {
-                    *coll_search = None;
+            let search_open_id = egui::Id::unique(("coll-search-open", id));
+            let edit_id = egui::Id::unique(("coll-search-edit", id));
+            if search_w <= 36.0 && !clearable {
+                let icon_resp = named(ui.interact(search_rect, ui.scope_id().with(("coll-search-icon", id)), Sense::click()), placeholder)
+                    .on_hover_text(placeholder)
+                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                let press = crate::glass::press(ui, &icon_resp, search_rect, 0.75);
+                if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+                    let mut style = crate::glass::control(crate::glass::Corner::Capsule, light, press.hover * 0.6, 1.0);
+                    press.apply(&mut style);
+                    crate::glass::paint(ui, ui.scope_id().with(("col-search-glass", id)), press.rect, style);
                 } else {
-                    *coll_search = Some((id.to_owned(), current_query.clone()));
+                    let shadow_a = theme::mix_f32(35.0, 18.0) as u8;
+                    let fill = theme::mix_color(theme::glass(0.12 + 0.06 * press.hover), Color32::from_black_alpha(15 + (12.0 * press.hover) as u8));
+                    ui.painter().circle_filled(press.rect.center() + vec2(0.0, 1.0), 16.0, Color32::from_black_alpha(shadow_a));
+                    ui.painter().circle_filled(press.rect.center(), 16.0, fill);
                 }
-            }
-            if clearable {
-                let clear_rect = Rect::from_center_size(pos2(search_rect.right() - 14.0, search_rect.center().y), Vec2::splat(18.0));
-                let clear_resp = named(ui.interact(clear_rect, ui.scope_id().with("search_clear"), Sense::click()), "Clear search").on_hover_cursor(egui::CursorIcon::PointingHand);
-                widgets::icon_at(ui, clear_rect.center(), icon::X, 11.0, if clear_resp.hovered() { theme::text() } else { theme::text_dim() });
-                if clear_resp.clicked() {
-                    *coll_search = None;
+                let fg = theme::lerp_color(theme::text_dim(), theme::text(), press.hover);
+                widgets::icon_at(ui, press.rect.center(), icon::SEARCH, 14.0 * press.scale, fg);
+                if icon_resp.clicked() {
+                    ui.ctx().data_mut(|d| d.insert_temp(search_open_id, true));
+                    ui.ctx().memory_mut(|m| m.request_focus(edit_id));
+                }
+            } else {
+                let search_hit = ui.interact(search_rect, ui.scope_id().with(("coll-search-hit", id)), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::Text);
+                let search_bg_slot = ui.painter().add(egui::Shape::Noop);
+
+                widgets::icon_at(ui, pos2(search_rect.left() + 16.0, search_rect.center().y), icon::SEARCH, 13.5, theme::text_dim());
+
+                let text_right = if clearable { search_rect.right() - 28.0 } else { search_rect.right() - 12.0 };
+                let text_rect = Rect::from_min_max(pos2(search_rect.left() + 33.0, search_rect.top() + 3.0), pos2(text_right, search_rect.bottom() - 3.0));
+                let edit_resp = ui.put(
+                    text_rect,
+                    egui::TextEdit::singleline(&mut current_query)
+                        .id(edit_id)
+                        .hint_text(egui::RichText::new(placeholder).color(theme::text_dim()))
+                        .font(theme::regular(13.0))
+                        .text_color(theme::text())
+                        .frame(egui::Frame::NONE)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .desired_width(text_rect.width()),
+                );
+                if search_hit.clicked() {
+                    edit_resp.request_focus();
+                }
+                let search_focus = theme::anim_bool(ui.ctx(), ui.scope_id().with("col-search-focus"), edit_resp.has_focus(), 0.2);
+                if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
+                    crate::glass::paint_at(ui, search_bg_slot, ui.scope_id().with(("col-search-glass", id)), search_rect, crate::glass::control(crate::glass::Corner::Capsule, light, search_focus * 0.5, 1.0));
+                } else {
+                    let search_shadow = if light { 18 } else { 35 };
+                    let search_fill = if light { Color32::from_black_alpha(15) } else { theme::glass(0.12) };
+                    ui.painter().set(search_bg_slot, egui::Shape::Vec(vec![
+                        egui::Shape::rect_filled(search_rect.translate(vec2(0.0, 1.0)), 16.0, Color32::from_black_alpha(search_shadow)),
+                        egui::Shape::rect_filled(search_rect, 16.0, search_fill),
+                    ]));
+                }
+                if search_focus > 0.01 {
+                    ui.painter().rect_stroke(search_rect, 16.0, egui::Stroke::new(1.5, theme::with_alpha(accent, search_focus)), egui::StrokeKind::Inside);
+                }
+                if edit_resp.changed() {
+                    if current_query.is_empty() {
+                        *coll_search = None;
+                    } else {
+                        *coll_search = Some((id.to_owned(), current_query.clone()));
+                    }
+                }
+                if clearable {
+                    let clear_rect = Rect::from_center_size(pos2(search_rect.right() - 14.0, search_rect.center().y), Vec2::splat(18.0));
+                    let clear_resp = named(ui.interact(clear_rect, ui.scope_id().with("search_clear"), Sense::click()), "Clear search").on_hover_cursor(egui::CursorIcon::PointingHand);
+                    widgets::icon_at(ui, clear_rect.center(), icon::X, 11.0, if clear_resp.hovered() { theme::text() } else { theme::text_dim() });
+                    if clear_resp.clicked() {
+                        *coll_search = None;
+                        ui.ctx().data_mut(|d| d.insert_temp(search_open_id, false));
+                    }
+                } else if edit_resp.lost_focus() || (edit_resp.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Escape))) {
+                    ui.ctx().data_mut(|d| d.insert_temp(search_open_id, false));
+                    if edit_resp.has_focus() {
+                        edit_resp.surrender_focus();
+                    }
                 }
             }
         });
     };
+    let search_expanded = ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(("coll-search-open", id))).unwrap_or(false));
     let (bar_left, search_w) = if let Some(row) = header_row {
-        let search_w = (row.width() - controls_w).clamp(110.0, 190.0);
+        let icon_only = collection_search_icon_only(row.width(), controls_w) && !search_has_query && !search_expanded;
+        let search_w = if icon_only { 32.0 } else { (row.width() - controls_w).clamp(110.0, 190.0) };
         (row.right() - (controls_w + search_w), search_w)
     } else {
         let screen = ui.ctx().content_rect();
         let drawer_left = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("drawer-left"))).unwrap_or(screen.right());
         let page_right = ui.clip_rect().right().min(screen.right()).min(drawer_left);
         let avail_w = (page_right - (screen.left() + super::shell::SIDEBAR_W)).max(240.0);
-        let search_w = 190.0f32.min((avail_w - controls_w - 34.0).max(110.0));
+        let icon_only = collection_search_icon_only(avail_w, controls_w) && !search_has_query && !search_expanded;
+        let search_w = if icon_only { 32.0 } else { 190.0f32.min((avail_w - controls_w - 34.0).max(110.0)) };
         let bar_w = controls_w + search_w;
         let right_pad = super::titlebar::right_gap(
             ui.ctx(),
@@ -5248,5 +5344,14 @@ mod tests {
         assert_eq!(super::playlist_drop_target(5, 2, true), Some(3));
         assert_eq!(super::playlist_drop_target(3, 4, false), None);
         assert_eq!(super::playlist_drop_target(3, 2, true), None);
+    }
+
+    #[test]
+    fn narrow_collection_header_uses_round_actions_and_icon_only_search() {
+        assert!(super::collection_round_buttons(300.0, 316.0));
+        assert!(super::collection_round_buttons(320.0, 316.0));
+        assert!(!super::collection_round_buttons(450.0, 316.0));
+        assert!(super::collection_search_icon_only(520.0, 150.0));
+        assert!(!super::collection_search_icon_only(900.0, 150.0));
     }
 }
