@@ -247,7 +247,7 @@ fn placeholder_collection(app: &mut App, ui: &mut Ui, now: f64) {
 
 fn artist_share_rect(hero: Rect) -> Rect {
     let size = 34.0;
-    let inset = 20.0;
+    let inset = 36.0; // Increased from 20.0 to give right-side spacing, not starting from the edge
     let left = if cfg!(windows) { hero.left() + inset } else { hero.right() - inset - size };
     Rect::from_min_size(pos2(left, hero.top() + 18.0), Vec2::splat(size))
 }
