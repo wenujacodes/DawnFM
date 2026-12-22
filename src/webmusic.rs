@@ -273,7 +273,7 @@ impl Session {
         let resp = self
             .sign(req, origin)?
             // The Premium check's browse page is about 1 MB, slow through Tor.
-            .timeout(std::time::Duration::from_secs(if crate::proxy::active().resolve().is_some() { 30 } else { 10 }))
+            .timeout(std::time::Duration::from_secs(if crate::proxy::active().resolve().is_some() { 30 } else { 20 }))
             .json(&body)
             .send()
             .await?;

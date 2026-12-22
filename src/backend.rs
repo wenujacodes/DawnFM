@@ -1897,6 +1897,9 @@ impl Backend {
             Ok(s) => Ok((Source::VisionOs, s)),
             // Age-restricted, Premium-only, or VPN-blocked: fall back to the signed-in player.
             Err(e) => {
+                if is_transport_error(&e) {
+                    crate::proxy::rebuild_http();
+                }
                 let Some(session) = self.api.account() else {
                     if needs_account(&e) {
                         anyhow::bail!("sign in to play this song");
@@ -2054,6 +2057,12 @@ impl Backend {
         match innertube::audio_stream_with_itags(&self.http(), video_id, &vd, itags).await {
             Ok(s) => Ok(s),
             Err(e) if needs_account(&e) && self.api.account().is_some() => Err(e),
+            Err(e) if is_transport_error(&e) => {
+                // Rebuild the HTTP client on timeout/connect errors instead of repeating a stale pool round trip.
+                log::info!("visionOS player: {e:#}; rebuilding HTTP client and retrying");
+                crate::proxy::rebuild_http();
+                innertube::audio_stream_with_itags(&self.http(), video_id, &vd, itags).await
+            }
             Err(e) => {
                 // A stale/flagged visitor ID is the usual cause; retry once with a fresh one.
                 log::info!("visionOS player: {e:#}; retrying with new visitor data");
@@ -2291,6 +2300,13 @@ fn needs_account(e: &anyhow::Error) -> bool {
     msg.contains("LOGIN_REQUIRED") || msg.contains("Premium")
 }
 
+/// True when `e` (or a wrapped cause) is an HTTP transport/timeout failure where a fresh client helps.
+fn is_transport_error(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        cause.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_timeout() || r.is_connect() || (r.is_request() && r.status().is_none()))
+    })
+}
+
 /// Keep the signed-in release feed's order, using US charts and the user's home artists.
 fn popular_new_albums(albums: &[Card], ranked_artists: &[String], preferred_artists: &[String]) -> Vec<Card> {
     let chart_ids: std::collections::HashSet<&str> = ranked_artists.iter().chain(preferred_artists).map(String::as_str).collect();
@@ -2366,5 +2382,15 @@ mod explore_tests {
         assert_eq!(Quality::default(), Quality::Normal);
         assert!(!Quality::DOWNLOAD_OPTIONS.iter().any(|(q, _)| *q == Quality::Auto));
         assert!(Quality::DOWNLOAD_OPTIONS.iter().any(|(q, _)| *q == Quality::Normal));
+    }
+
+    #[tokio::test]
+    async fn transport_error_detects_direct_and_wrapped_reqwest_failures() {
+        assert!(!is_transport_error(&anyhow::anyhow!("UNPLAYABLE: blocked")));
+        let err = reqwest::Client::new().get("http://127.0.0.1:0").send().await.unwrap_err();
+        let direct = anyhow::Error::new(err);
+        assert!(is_transport_error(&direct));
+        let wrapped = direct.context("resolving visionOS stream");
+        assert!(is_transport_error(&wrapped));
     }
 }

@@ -37,6 +37,14 @@ pub fn loudness(resp: &Value, format: &Value) -> Option<f32> {
 /// The Android VR client's queue for an album's playlist (`OLAK5uy_…`). Unlike the web
 /// clients, which list a track's music video when it has one, it lists the album's songs.
 /// Needs no sign-in or PO token. Mirrors Morphe's "Play albums songs" patch
+fn player_timeout_for(proxied: bool) -> std::time::Duration {
+    std::time::Duration::from_secs(if proxied { 30 } else { 20 })
+}
+
+fn player_timeout() -> std::time::Duration {
+    player_timeout_for(crate::proxy::active().resolve().is_some())
+}
+
 /// (github.com/MorpheApp/morphe-patches, `PlaylistRequest.java`); update together.
 pub async fn album_queue(http: &reqwest::Client, playlist_id: &str) -> anyhow::Result<Value> {
     const VERSION: &str = "1.73.21";
@@ -62,7 +70,7 @@ pub async fn album_queue(http: &reqwest::Client, playlist_id: &str) -> anyhow::R
         .header("User-Agent", format!("com.google.android.apps.youtube.vr.pico/{VERSION} (Linux; U; Android 10; A8110 Build/QKQ1) gzip"))
         .header("X-YouTube-Client-Name", "28")
         .header("X-YouTube-Client-Version", VERSION)
-        .timeout(std::time::Duration::from_secs(8))
+        .timeout(player_timeout())
         .json(&body)
         .send()
         .await?
@@ -101,7 +109,7 @@ pub(crate) async fn audio_stream_with_itags(http: &reqwest::Client, video_id: &s
         .header("X-YouTube-Client-Version", "1.02")
         .header("X-Goog-Visitor-Id", visitor_data)
         .header("Origin", "https://www.youtube.com")
-        .timeout(std::time::Duration::from_secs(8))
+        .timeout(player_timeout())
         .json(&body)
         .send()
         .await?
@@ -134,4 +142,16 @@ pub(crate) async fn audio_stream_with_itags(http: &reqwest::Client, video_id: &s
             Some(stream)
         })
         .ok_or_else(|| anyhow::anyhow!("no audio stream in visionOS player response"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn player_timeout_scales_with_proxy_state() {
+        assert_eq!(player_timeout_for(false), std::time::Duration::from_secs(20));
+        assert_eq!(player_timeout_for(true), std::time::Duration::from_secs(30));
+        assert!(player_timeout() >= std::time::Duration::from_secs(20));
+    }
 }
