@@ -1461,9 +1461,8 @@ pub fn install_style(ctx: &egui::Context) {
         s.spacing.button_padding = egui::vec2(14.0, 7.0);
         s.spacing.menu_margin = egui::Margin::symmetric(4, 5);
         s.spacing.scroll = egui::style::ScrollStyle::floating();
-        // A very small give at the ends of every scroller (vendor/egui sets how small:
-        // 5% of the view, a light pull), then a quick spring back. Coasting stays.
-        s.spacing.scroll.kinetic.rubber_band = true;
+        // Stop cleanly at the top/bottom bounds of scroll areas without rubber-band pulling.
+        s.spacing.scroll.kinetic.rubber_band = false;
         s.text_styles.insert(egui::TextStyle::Body, regular(14.0));
         s.text_styles.insert(egui::TextStyle::Button, semibold(14.0));
         s.text_styles.insert(egui::TextStyle::Heading, bold(22.0));
@@ -1559,6 +1558,13 @@ mod tests {
         assert!(accent.is_some(), "macOS NSColor.controlAccentColor should resolve");
         #[cfg(not(target_os = "macos"))]
         let _ = accent;
+    }
+
+    #[test]
+    fn install_style_disables_scroll_rubber_banding() {
+        let ctx = egui::Context::default();
+        install_style(&ctx);
+        assert!(!ctx.global_style().spacing.scroll.kinetic.rubber_band);
     }
 }
 
