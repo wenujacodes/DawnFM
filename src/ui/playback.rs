@@ -397,6 +397,8 @@ impl App {
         if self.autoplay && !self.radio_pending && !self.queue.smart_shuffle_pending()
             && !self.jam.guest() && self.queue.fill.is_none() && self.queue.at_end()
             && let Some(t) = self.current().cloned()
+            // Spotify downloads still play after sign-out, but their radio requires a session.
+            && (!crate::spotify::is_spotify_id(&t.id) || self.spotify_user.is_some())
         {
             self.radio_pending = true;
             self.backend.request(Req::Radio { song_of: self.song_of(&t).map(Box::new), seed: t.id });
@@ -612,6 +614,24 @@ mod tests {
             music_video: false,
             explicit: false,
         }
+    }
+
+    #[test]
+    fn spotify_radio_requires_a_spotify_session_even_for_a_local_queue() {
+        let mut app = App::mock_headless();
+        app.autoplay = true;
+        app.logged_in = true;
+        app.spotify_user = None;
+        let id = "spotify:track:6b5P51m8xx2XA6U7sdNZ5E";
+        app.queue.replace(vec![dummy_track(id)], 0, None);
+        app.top_up();
+        assert!(!app.radio_pending);
+        assert_eq!(app.current_id(), Some(id));
+
+        app.logged_in = false;
+        app.spotify_user = Some("listener".into());
+        app.top_up();
+        assert!(app.radio_pending);
     }
 
     #[test]
