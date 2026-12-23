@@ -770,10 +770,10 @@ impl App {
         } else {
             true
         };
-        let home_gradient_spotify = if get("home_gradient_spotify_chosen").is_some_and(|v| v == "1") {
+        let home_gradient_spotify = if get("home_gradient_spotify_chosen_v2").is_some_and(|v| v == "1") {
             get("home_gradient_spotify").is_some_and(|v| v == "1")
         } else {
-            false
+            true
         };
         if spotify_mode {
             if spotify_user.is_some() {
@@ -2927,7 +2927,7 @@ impl eframe::App for App {
         storage.set_string("home_gradient_ytm", b(self.home_gradient_ytm));
         storage.set_string("home_gradient_spotify", b(self.home_gradient_spotify));
         storage.set_string("home_gradient_ytm_chosen", "1".to_owned());
-        storage.set_string("home_gradient_spotify_chosen", "1".to_owned());
+        storage.set_string("home_gradient_spotify_chosen_v2", "1".to_owned());
         storage.set_string("signature_api", self.signature_api.clone());
         storage.set_string("hires_source", self.hires_sources.join("\n"));
         storage.set_string("prefer_atmos", b(self.prefer_atmos));
