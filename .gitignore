@@ -3,6 +3,7 @@
 /references/
 
 .claude/
+.kilo/
 
 server/target/
 server/smoke/target/
