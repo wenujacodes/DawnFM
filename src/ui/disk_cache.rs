@@ -11,6 +11,7 @@ use tokio::sync::{oneshot, watch};
 
 use crate::backend::Backend;
 
+pub(super) const DEFAULT_RETENTION: u64 = 30;
 pub(super) const RETENTION: [(u64, &str); 4] = [
     (0, "Never"),
     (1, "After 1 day"),

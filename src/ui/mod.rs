@@ -751,7 +751,7 @@ impl App {
         };
         backend.set_streaming_quality(streaming_quality);
         backend.set_download_quality(download_quality);
-        let disk_cache = disk_cache::DiskCache::new(&backend, get("cache_retention_days").and_then(|v| v.parse().ok()).unwrap_or(0));
+        let disk_cache = disk_cache::DiskCache::new(&backend, get("cache_retention_days").and_then(|v| v.parse().ok()).unwrap_or(disk_cache::DEFAULT_RETENTION));
         // Before any request: a song started at launch must see the hi-res source too.
         let hires_source = get("hires_source").unwrap_or_default();
         let hires_sources: Vec<String> = hires_source.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_owned).collect();
