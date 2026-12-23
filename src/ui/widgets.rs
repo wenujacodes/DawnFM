@@ -1257,7 +1257,37 @@ pub fn play_triangle(ui: &Ui, center: Pos2, r: f32, color: Color32) {
     super::glyphs::draw(ui, center, r * 2.8, super::glyphs::PLAY, color);
 }
 
-/// Modern vector speaker icon matching the Lucide/macOS stroke weight (`step` from 0..=3).
+/// Rounds each corner of a convex polygon with a quadratic fillet so the filled
+/// silhouette reads soft rather than pointy.
+fn rounded_polygon(points: &[Pos2], radius: f32) -> Vec<Pos2> {
+    const SEGMENTS: usize = 6;
+    let n = points.len();
+    let mut out = Vec::with_capacity(n * (SEGMENTS + 1));
+    for i in 0..n {
+        let prev = points[(i + n - 1) % n];
+        let cur = points[i];
+        let next = points[(i + 1) % n];
+        let v1 = prev - cur;
+        let v2 = next - cur;
+        let l1 = v1.length();
+        let l2 = v2.length();
+        let d = radius.min(l1 * 0.5).min(l2 * 0.5);
+        if d <= 0.5 {
+            out.push(cur);
+            continue;
+        }
+        let p1 = cur + v1 / l1 * d;
+        let p2 = cur + v2 / l2 * d;
+        for k in 0..=SEGMENTS {
+            let t = k as f32 / SEGMENTS as f32;
+            out.push(p1.lerp(cur, t).lerp(cur.lerp(p2, t), t));
+        }
+    }
+    out
+}
+
+/// Soft rounded speaker icon in the filled style of modern system volume glyphs
+/// (`step` from 0..=3, with an X at zero).
 pub fn volume_icon(ui: &Ui, center: Pos2, size: f32, volume: f32, color: Color32) {
     if color.a() == 0 {
         return;
@@ -1268,44 +1298,36 @@ pub fn volume_icon(ui: &Ui, center: Pos2, size: f32, volume: f32, color: Color32
     let stroke_w = (size * 0.10).clamp(1.25, 2.0);
     let stroke = egui::Stroke::new(stroke_w, color);
 
-    // Subtle interior tint + crisp rounded speaker cone outline.
-    let fill = color.gamma_multiply(0.16);
-    p.add(egui::Shape::convex_polygon(
-        vec![pt(-0.37, -0.12), pt(-0.17, -0.12), pt(-0.17, 0.12), pt(-0.37, 0.12)],
-        fill,
-        egui::Stroke::NONE,
-    ));
-    p.add(egui::Shape::convex_polygon(
-        vec![pt(-0.17, -0.12), pt(0.05, -0.31), pt(0.05, 0.31), pt(-0.17, 0.12)],
-        fill,
-        egui::Stroke::NONE,
-    ));
-    p.add(egui::epaint::PathShape::closed_line(
-        vec![
-            pt(-0.37, -0.12),
-            pt(-0.17, -0.12),
-            pt(0.05, -0.31),
-            pt(0.05, 0.31),
-            pt(-0.17, 0.12),
-            pt(-0.37, 0.12),
-        ],
-        stroke,
-    ));
+    // Filled speaker silhouette: rounded box + rounded flaring cone.
+    let body = Rect::from_min_max(pt(-0.42, -0.15), pt(-0.09, 0.15));
+    p.rect_filled(body, size * 0.11, color);
+    let cone = rounded_polygon(
+        &[pt(-0.18, -0.135), pt(0.17, -0.39), pt(0.17, 0.39), pt(-0.18, 0.135)],
+        size * 0.075,
+    );
+    p.add(egui::Shape::convex_polygon(cone, color, egui::Stroke::NONE));
 
-    let arc_origin = pt(0.09, 0.0);
+    let arc_origin = pt(0.20, 0.0);
     if step == 0 {
         let xc = pt(0.30, 0.0);
-        let d = size * 0.11;
-        p.line_segment([xc + vec2(-d, -d), xc + vec2(d, d)], stroke);
-        p.line_segment([xc + vec2(d, -d), xc + vec2(-d, d)], stroke);
+        let d = size * 0.095;
+        let cap = stroke_w * 0.5;
+        for (a, b) in [
+            (xc + vec2(-d, -d), xc + vec2(d, d)),
+            (xc + vec2(d, -d), xc + vec2(-d, d)),
+        ] {
+            p.line_segment([a, b], stroke);
+            p.circle_filled(a, cap, color);
+            p.circle_filled(b, cap, color);
+        }
     } else {
-        let wave_stroke = egui::Stroke::new((stroke_w * 0.92).max(1.2), color);
-        for (i, radius) in [0.16_f32, 0.27, 0.38].into_iter().take(step).enumerate() {
+        let wave_stroke = egui::Stroke::new((stroke_w * 0.95).max(1.2), color);
+        for (i, radius) in [0.13_f32, 0.23, 0.33].into_iter().take(step).enumerate() {
             let r = size * radius;
             let span = 0.66 - (i as f32) * 0.04;
-            let pts: Vec<Pos2> = (0..=8)
+            let pts: Vec<Pos2> = (0..=12)
                 .map(|k| {
-                    let a = -span + (2.0 * span) * (k as f32 / 8.0);
+                    let a = -span + (2.0 * span) * (k as f32 / 12.0);
                     pos2(arc_origin.x + r * a.cos(), arc_origin.y + r * a.sin())
                 })
                 .collect();
