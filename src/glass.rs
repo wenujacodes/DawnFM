@@ -290,13 +290,14 @@ fn mix_for(light: bool) -> f32 {
 pub fn control(corner: impl Into<Corner>, light: bool, hover: f32, alpha: f32) -> Style {
     let h = hover.clamp(0.0, 1.0);
     let m = mix_for(light);
-    let a = (44.0 + 28.0 * h) as u8;
     let tint = crate::theme::lerp_color(
-        Color32::from_rgba_unmultiplied(34, 34, 40, a),
-        Color32::from_white_alpha(a),
+        Color32::from_rgba_unmultiplied(34, 34, 40, (30.0 + 22.0 * h) as u8),
+        Color32::from_white_alpha((44.0 + 28.0 * h) as u8),
         m,
     );
-    Style::regular(corner, Some(tint), lerp(0.90, 0.08, m), alpha)
+    // Keep the face closer to the backdrop's own brightness: clear glass with a rim,
+    // not a dark smoked fill.
+    Style::regular(corner, Some(tint), lerp(0.62, 0.08, m), alpha)
 }
 
 /// Glass preset for text inputs: a restrained edge and shadow keep hint text easy
