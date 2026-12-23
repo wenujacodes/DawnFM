@@ -28,8 +28,10 @@ Please leave out personal details, logs, passwords and tokens.</p>
 
 async function handle(req, db) {
   const url = new URL(req.url);
-  if (req.method === "GET" && url.pathname === "/feedback") {
-    return new Response(form, { headers: {
+  const read = req.method === "GET" || req.method === "HEAD";
+  if (read && url.pathname === "/") return Response.redirect(`${url.origin}/feedback`, 302);
+  if (read && url.pathname === "/feedback") {
+    return new Response(req.method === "HEAD" ? null : form, { headers: {
       "content-type": "text/html; charset=utf-8", "referrer-policy": "same-origin",
       "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     } });

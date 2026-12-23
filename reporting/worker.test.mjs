@@ -14,6 +14,16 @@ const env = { DB: {
   batch: stmts => stmts.map(s => s.run())
 } };
 const origin = "https://example.org";
+test("root redirects browsers to the feedback form", async () => {
+  for (const method of ["GET", "HEAD"]) {
+    const redirect = await worker.fetch(new Request(origin, { method }), env);
+    assert.equal(redirect.status, 302);
+    assert.equal(redirect.headers.get("location"), origin + "/feedback");
+    const form = await worker.fetch(new Request(redirect.headers.get("location"), { method }), env);
+    assert.equal(form.status, 200);
+    assert.equal((await form.text()).includes("Send private feedback"), method === "GET");
+  }
+});
 function post(path, body, type = "application/json") {
   return worker.fetch(new Request(origin + path, { method: "POST", body, headers: {
     origin, "content-type": type, "content-length": String(Buffer.byteLength(body))
