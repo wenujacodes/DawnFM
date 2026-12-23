@@ -520,7 +520,7 @@ impl App {
     }
 
     /// Stop active playback and clear the current queue, track metadata, and Now Playing state.
-    pub(in crate::ui) fn clear_playback(&mut self) {
+    pub(in crate::ui) fn clear_playback(&mut self, ctx: &egui::Context) {
         self.audio.send(AudioCmd::Stop);
         self.generation += 1;
         self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
@@ -551,6 +551,14 @@ impl App {
         self.art_key = None;
         self.accent = crate::theme::BLUE;
         self.dominant = egui::Color32::from_rgb(0x18, 0x14, 0x1c);
+        // Drop the old track's cover dissolves and backdrop art so the next track
+        // doesn't briefly show the previous song while its own art loads.
+        for slot in ["player-bar-art", "np-art", "np-art-fade"] {
+            super::widgets::reset_cover_dissolve(ctx, egui::Id::unique(slot));
+        }
+        if let Some(bg) = &self.bg {
+            bg.set_art(crate::art::idle());
+        }
         self.scrobble = None;
         if let Some(d) = &self.discord {
             d.set(None);

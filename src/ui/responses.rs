@@ -15,7 +15,7 @@ use super::sleep::Sleep;
 use super::{Action, App, Dialog, HomeState, LibTab, MixFrom, Page, PlayingAs, Repeat, dev_var};
 
 impl App {
-    pub(super) fn pump(&mut self, now: f64) {
+    pub(super) fn pump(&mut self, ctx: &egui::Context, now: f64) {
         let cover = self.media_cover.lock_unpoisoned().take();
         // The listed track's art, with what plays's title, artists and length.
         if let Some((id, file)) = cover
@@ -27,7 +27,7 @@ impl App {
             m.set_track(&track.title, &track.artist_line(), track.album.as_ref().map(|a| a.name.as_str()), Some(&file), track.duration);
         }
         while let Ok(r) = self.ch.resp_rx.try_recv() {
-            self.on_resp(r, now);
+            self.on_resp(r, ctx, now);
         }
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {
@@ -225,7 +225,7 @@ impl App {
         self.loading = false;
     }
 
-    fn on_resp(&mut self, r: Resp, now: f64) {
+    fn on_resp(&mut self, r: Resp, ctx: &egui::Context, now: f64) {
         if matches!(
             &r,
             Resp::Home(_) | Resp::Explore(_) | Resp::Search(_) | Resp::SpotifySearch(_)
@@ -661,16 +661,16 @@ impl App {
                     None => {
                         // Everything reloads as after signing in, but it's the same sign-in
                         // with the same channels: only which one is used changed.
-                        self.clear_playback();
+                        self.clear_playback(ctx);
                         let channels = self.channels.take().map(|c| crate::backend::Channels { current: page_id, epoch, ..c });
                         let asked = self.channels_asked;
-                        self.on_resp(Resp::LoggedIn(true), now);
+                        self.on_resp(Resp::LoggedIn(true), ctx, now);
                         (self.channels, self.channels_asked) = (channels, asked);
                         self.toast(format!("Switched to {name}"));
                     }
                 }
             }
-            Resp::LoggedIn(v) => self.on_logged_in(v, now),
+            Resp::LoggedIn(v) => self.on_logged_in(v, ctx, now),
             Resp::SpotifyAuth { username, challenge, message } => {
                 self.spotify_auth_busy = false;
                 let was_signed_in = self.spotify_user.is_some();
@@ -680,7 +680,7 @@ impl App {
                 self.spotify_challenge = challenge;
                 let now_signed_in = self.spotify_user.is_some();
                 if was_signed_in != now_signed_in || (now_signed_in && (was_logged_in || !was_spotify_mode)) {
-                    self.clear_playback();
+                    self.clear_playback(ctx);
                 }
                 if let Some(_u) = username {
                     self.spotify_code.clear();
@@ -921,7 +921,7 @@ impl App {
 
     /// Signed in or out: what belonged to the last account goes, and the new one's home,
     /// library and likes load.
-    fn on_logged_in(&mut self, v: bool, now: f64) {
+    fn on_logged_in(&mut self, v: bool, ctx: &egui::Context, now: f64) {
         let was_logged_in = self.logged_in;
         let was_spotify_mode = self.spotify_mode;
         self.logged_in = v;
@@ -938,7 +938,7 @@ impl App {
             self.queue.clear_smart_shuffle();
         }
         if was_logged_in != v || (v && was_spotify_mode) {
-            self.clear_playback();
+            self.clear_playback(ctx);
         }
         self.channels = None;
         self.channels_asked = None;

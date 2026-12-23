@@ -2305,7 +2305,7 @@ impl eframe::App for App {
         if self.settings_window_open && !self.ch.resp_rx.is_empty() {
             ctx.request_repaint_of(pages::settings_workspace::viewport_id());
         }
-        self.pump(now);
+        self.pump(ctx, now);
         if let Some((_, due)) = self.pending_recover {
             let now_instant = std::time::Instant::now();
             if now_instant >= due {
