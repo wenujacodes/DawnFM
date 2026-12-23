@@ -30,7 +30,7 @@ async function handle(req, db) {
   const url = new URL(req.url);
   if (req.method === "GET" && url.pathname === "/feedback") {
     return new Response(form, { headers: {
-      "content-type": "text/html; charset=utf-8", "referrer-policy": "no-referrer",
+      "content-type": "text/html; charset=utf-8", "referrer-policy": "same-origin",
       "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
     } });
   }
