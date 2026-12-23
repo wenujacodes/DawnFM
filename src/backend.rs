@@ -605,8 +605,8 @@ impl Quality {
 type StreamSlot = Arc<std::sync::Mutex<Option<(String, Quality, Arc<Shared>)>>>;
 type SongCell = Arc<tokio::sync::OnceCell<Option<Track>>>;
 
-/// How long playback waits for a music video's matching song version.
-const PLAY_SONG_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+/// Allow time for the account check, Premium pairing and a fallback search.
+const PLAY_SONG_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
 /// A prefetch has until the song before it ends.
 const PREFETCH_SONG_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 /// How long playback waits for the hi-res sources before falling back to YouTube. A cold
@@ -1005,7 +1005,7 @@ impl Backend {
                 Req::Radio { seed, song_of } => {
                     // A music video's radio is music videos; its song's is songs, as from the
                     // song itself. The lookup is shared with its play's (one per video).
-                    let song = self.song_version(&seed, song_of.as_deref(), PREFETCH_SONG_WAIT).await;
+                    let song = self.song_version(&seed, song_of.as_deref(), PREFETCH_SONG_WAIT).await.unwrap_or_default();
                     if song_of.is_some() && song.is_none() {
                         return Ok(Some(Resp::Radio { seed, tracks: Vec::new() }));
                     }
@@ -1377,7 +1377,7 @@ impl Backend {
         // For the play it was asked during: a skip in the meantime makes it moot.
         let generation = self.audio.status.wanted_gen.load(Ordering::Relaxed);
         // Looked up now, so the play doesn't wait for it.
-        let song = self.song_version(&video_id, song_of.as_ref(), PREFETCH_SONG_WAIT).await;
+        let song = self.song_version(&video_id, song_of.as_ref(), PREFETCH_SONG_WAIT).await?;
         if song_of.is_some() && song.is_none() {
             log::debug!("prefetch skipped: no song version found for music video {video_id}");
             return Ok(());
@@ -1499,13 +1499,11 @@ impl Backend {
 
     async fn start_playback(&self, listed: &str, song_of: Option<&Track>, carried: Option<Track>, track: Option<&Track>, generation: u64, at: std::time::Duration, report: bool) -> anyhow::Result<()> {
         let t0 = std::time::Instant::now();
-        // A music video plays as its song when one is found in time (or goes on as the
-        // one it was). From here on, everything (prefetch, replay, history) goes by what
-        // actually plays.
+        // Prefetch, replay and history follow the matched song.
         let was_carried = carried.is_some();
         let song = match carried {
             Some(song) => Some(song),
-            None => self.song_version(listed, song_of, PLAY_SONG_WAIT).await,
+            None => self.song_version(listed, song_of, PLAY_SONG_WAIT).await?,
         };
         anyhow::ensure!(song_of.is_none() || song.is_some(), "no matching song version is available; music videos aren't supported");
         // What a hi-res source is asked for: the song that will play, or the video itself.
@@ -1687,20 +1685,20 @@ impl Backend {
     /// A downloaded song opens from its file.
     /// The matching song version of the music video `listed`, when `song_of` asks for one:
     /// from this session's lookups, YouTube's own pair (Premium), or a sure search match.
-    /// `None` when there's no match, it isn't found within `wait`, or the video is downloaded.
-    /// A failed lookup isn't remembered,
-    /// so the next play tries again.
-    async fn song_version(&self, listed: &str, song_of: Option<&Track>, wait: std::time::Duration) -> Option<Track> {
+    /// Keep timeouts and lookup failures distinct from a completed search with no match.
+    async fn song_version(&self, listed: &str, song_of: Option<&Track>, wait: std::time::Duration) -> anyhow::Result<Option<Track>> {
         if crate::spotify::is_spotify_id(listed) {
-            return None;
+            return Ok(None);
         }
-        let video = song_of.filter(|t| t.id == listed && t.music_video)?;
+        let Some(video) = song_of.filter(|t| t.id == listed && t.music_video) else {
+            return Ok(None);
+        };
         if crate::downloads::path(listed).is_some() {
-            return None;
+            return Ok(None);
         }
         // Its song version downloaded from Now playing: from the file, no lookup (offline too).
         if let Some(song) = crate::downloads::song_for(listed) {
-            return Some(song);
+            return Ok(Some(song));
         }
         let start = std::time::Instant::now();
         // Premium gets YouTube's own pair; a search needs the video's length to be sure.
@@ -1710,12 +1708,13 @@ impl Backend {
             Some(session) => {
                 let this = self.clone();
                 let check = tokio::spawn(async move { this.is_premium(&session).await });
-                tokio::time::timeout(wait, check).await.is_ok_and(|p| p.unwrap_or(false))
+                let check_wait = wait.min(std::time::Duration::from_secs(2));
+                tokio::time::timeout(check_wait, check).await.is_ok_and(|p| p.unwrap_or(false))
             }
             None => false,
         };
         if !premium && (video.duration.is_none() || video.artists.is_empty()) {
-            return None;
+            return Ok(None);
         }
         let cell = {
             let mut songs = self.songs.lock_unpoisoned();
@@ -1746,19 +1745,27 @@ impl Backend {
             .await
             .cloned()
         });
-        match tokio::time::timeout(wait.saturating_sub(start.elapsed()), lookup).await {
-            Ok(Ok(Ok(found))) => found,
+        Self::await_song(listed, wait.saturating_sub(start.elapsed()), lookup).await
+    }
+
+    async fn await_song(
+        listed: &str,
+        wait: std::time::Duration,
+        lookup: tokio::task::JoinHandle<anyhow::Result<Option<Track>>>,
+    ) -> anyhow::Result<Option<Track>> {
+        match tokio::time::timeout(wait, lookup).await {
+            Ok(Ok(Ok(found))) => Ok(found),
             Ok(Ok(Err(e))) => {
                 log::debug!("song version of {listed}: {e:#}");
-                None
+                anyhow::bail!("couldn't look up the song version. Please try again")
             }
             Ok(Err(e)) => {
                 log::debug!("song version of {listed}: lookup stopped: {e}");
-                None
+                anyhow::bail!("song lookup stopped. Please try again")
             }
             Err(_) => {
                 log::debug!("song version of {listed}: not found in {wait:?}");
-                None
+                anyhow::bail!("song lookup timed out. Please try again")
             }
         }
     }
@@ -2661,6 +2668,17 @@ pub fn art_url(t: &Track) -> Option<String> {
 #[cfg(test)]
 mod explore_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn song_lookup_distinguishes_no_match_from_timeout_and_failure() {
+        let missing = tokio::spawn(async { Ok(None) });
+        assert!(Backend::await_song("video", PLAY_SONG_WAIT, missing).await.unwrap().is_none());
+        let failed = tokio::spawn(async { anyhow::bail!("network error") });
+        assert!(Backend::await_song("video", PLAY_SONG_WAIT, failed).await.is_err());
+        let pending = tokio::spawn(std::future::pending());
+        let err = Backend::await_song("video", std::time::Duration::ZERO, pending).await.unwrap_err();
+        assert!(err.to_string().contains("timed out"));
+    }
 
     fn card(title: &str, target: Target, artist_id: Option<&str>, subtitle: &str) -> Card {
         Card {
