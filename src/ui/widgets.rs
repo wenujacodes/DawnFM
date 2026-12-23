@@ -514,13 +514,29 @@ fn paint_chip(ui: &Ui, resp: &Response, rect: Rect, text: &std::sync::Arc<egui::
 
 /// Show a menu popup anchored to `anchor` with Liquid Glass on OpenGL.
 pub fn popup_menu(anchor: &Response, close: Option<egui::PopupCloseBehavior>, add_contents: impl FnOnce(&mut Ui)) {
+    popup_menu_at(anchor, anchor.rect, close, add_contents);
+}
+
+/// Show a menu popup toggled by `anchor` but positioned relative to `anchor_rect`.
+/// Useful for segmented pills whose menu should align with the pill's left edge.
+pub fn popup_menu_at(
+    anchor: &Response,
+    anchor_rect: Rect,
+    close: Option<egui::PopupCloseBehavior>,
+    add_contents: impl FnOnce(&mut Ui),
+) {
     const ALIGNMENTS: &[egui::RectAlign] = &[
         egui::RectAlign::BOTTOM_START,
         egui::RectAlign::TOP_START,
         egui::RectAlign::BOTTOM_END,
         egui::RectAlign::TOP_END,
     ];
+    let rect = anchor
+        .ctx
+        .layer_transform_to_global(anchor.layer_id)
+        .map_or(anchor_rect, |to_global| to_global * anchor_rect);
     let mut p = egui::Popup::menu(anchor)
+        .anchor(rect)
         .align(egui::RectAlign::BOTTOM_START)
         .align_alternatives(ALIGNMENTS);
     if let Some(c) = close {

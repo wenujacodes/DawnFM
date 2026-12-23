@@ -785,15 +785,13 @@ pub fn share_more_pill(
         acts.push(Action::ShareAt(target.clone(), share_rect));
     }
 
-    // Position popup menu items to start from left side, matching the 1st row's Share button
-    // for visual balance rather than defaulting to the More button's right-side position.
-    widgets::popup_menu(&more_resp, None, |ui| {
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
-            ui.set_width(178.0);
-            ui.add_space(2.0);
-            menu(ui, acts, target);
-            ui.add_space(3.0);
-        });
+    // Anchor the popup to the pill's left edge (matching the Share button) while keeping
+    // the default top-down menu layout so rows stack vertically.
+    widgets::popup_menu_at(&more_resp, pill_rect, None, |ui| {
+        ui.set_width(178.0);
+        ui.add_space(2.0);
+        menu(ui, acts, target);
+        ui.add_space(3.0);
     });
 }
 
