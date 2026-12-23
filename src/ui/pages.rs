@@ -4905,24 +4905,9 @@ fn dropdown_button(ui: &mut Ui, value: &str, width: f32, name: &str) -> egui::Re
     resp
 }
 
-/// A dropdown option: macOS menu item style with theme accent hover and leading check.
+/// A dropdown option: shares the standard popup menu row style with leading check mark.
 fn option_row(ui: &mut Ui, label: &str, selected: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 21.0), Sense::click());
-    let resp = widgets::named(resp, label);
-    let over = resp.hovered();
-    if over {
-        ui.painter().rect_filled(rect, 4.0, app_accent(ui));
-    }
-    let fg = if over {
-        Color32::WHITE
-    } else {
-        theme::mix_ink(Color32::from_rgb(235, 235, 235), Color32::from_rgb(32, 32, 32))
-    };
-    if selected {
-        widgets::icon_at(ui, pos2(rect.left() + 12.0, rect.center().y), theme::icon::CHECK, 12.5, fg);
-    }
-    widgets::text_at(ui, pos2(rect.left() + 25.0, rect.center().y - 8.5), label, theme::regular(13.0), fg, rect.width() - 32.0);
-    resp
+    widgets::menu_option(ui, label, selected)
 }
 
 /// Small heading above a settings card, with an optional value on the right.

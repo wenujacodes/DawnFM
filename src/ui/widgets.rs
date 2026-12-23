@@ -1073,32 +1073,42 @@ pub fn menu_separator(ui: &mut Ui) {
     ui.add_space(3.0);
     let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     let sep_color = theme::mix_color(Color32::from_white_alpha(28), Color32::from_black_alpha(24));
-    ui.painter().rect_filled(r.shrink2(vec2(6.0, 0.0)), 0.0, sep_color);
+    ui.painter().rect_filled(r.shrink2(vec2(8.0, 0.0)), 0.0, sep_color);
     ui.add_space(3.0);
 }
 
-/// A menu's row, with macOS menu measures: 26 points tall, 13-point text,
-/// and theme accent selection filling the row under the pointer with white text.
-fn menu_row(ui: &mut Ui, label: &str, draw: Option<impl FnOnce(&Ui, Pos2, Color32)>) -> bool {
+/// Standardized popup/context menu row: 26pt height, concentric 7pt capsule-like highlight,
+/// subtle frosted glass hover bar, and consistent leading icon/text padding.
+fn menu_row_inner(ui: &mut Ui, label: &str, reserve_icon: bool, draw: Option<impl FnOnce(&Ui, Pos2, Color32)>) -> Response {
     let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
-    let response = named(response, label);
+    let response = named(response, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let over = response.hovered();
-    if over {
-        let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::BLUE);
-        ui.painter().rect_filled(rect.shrink2(vec2(5.0, 2.0)), 5.0, accent);
+    let h = theme::anim_bool(ui.ctx(), response.id.with("menu-h"), over, 0.10);
+    if h > 0.005 {
+        let hover_fill = theme::mix_color(
+            Color32::from_white_alpha((26.0 * h) as u8),
+            Color32::from_black_alpha((18.0 * h) as u8),
+        );
+        ui.painter().rect_filled(rect.shrink2(vec2(0.0, 1.0)), 7.0, hover_fill);
     }
-    let color = if over {
-        Color32::WHITE
-    } else {
-        theme::mix_ink(Color32::from_rgb(235, 235, 235), Color32::from_rgb(32, 32, 32))
-    };
+    let base_fg = theme::mix_ink(Color32::from_rgb(235, 235, 235), Color32::from_rgb(32, 32, 32));
+    let color = theme::lerp_color(base_fg, theme::text(), h);
     if let Some(draw_fn) = draw {
-        draw_fn(ui, pos2(rect.left() + 12.0, rect.center().y), if over { color } else { theme::text_dim() });
-        ui.painter().text(pos2(rect.left() + 25.0, rect.center().y), Align2::LEFT_CENTER, label, theme::regular(13.0), color);
-    } else {
-        ui.painter().text(pos2(rect.left() + 10.0, rect.center().y), Align2::LEFT_CENTER, label, theme::regular(13.0), color);
+        draw_fn(ui, pos2(rect.left() + 14.0, rect.center().y), if over { color } else { theme::text_dim() });
     }
-    if response.clicked() { ui.close(); }
+    let text_x = if reserve_icon { rect.left() + 28.0 } else { rect.left() + 10.0 };
+    let text_w = (rect.right() - 10.0 - text_x).max(10.0);
+    let g = galley(ui, label, theme::regular(13.0), color, text_w);
+    ui.painter().galley(pos2(text_x, rect.center().y - g.size().y * 0.5), g, color);
+    response
+}
+
+fn menu_row(ui: &mut Ui, label: &str, draw: Option<impl FnOnce(&Ui, Pos2, Color32)>) -> bool {
+    let has_icon = draw.is_some();
+    let response = menu_row_inner(ui, label, has_icon, draw);
+    if response.clicked() {
+        ui.close();
+    }
     response.clicked()
 }
 
@@ -1110,6 +1120,18 @@ pub fn menu_action(ui: &mut Ui, glyph: Option<char>, label: &str) -> bool {
     } else {
         menu_row(ui, label, None::<fn(&Ui, Pos2, Color32)>)
     }
+}
+
+/// A selectable dropdown option row sharing the standard popup menu geometry and hover bar.
+pub fn menu_option(ui: &mut Ui, label: &str, selected: bool) -> Response {
+    menu_row_inner(
+        ui,
+        label,
+        true,
+        selected.then_some(|ui: &Ui, at: Pos2, color: Color32| {
+            icon_at(ui, at, icon::CHECK, 12.5, color);
+        }),
+    )
 }
 
 /// `remove`: the song's row in the open playlist, when it's yours and the song can come out.
