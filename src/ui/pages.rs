@@ -4021,7 +4021,7 @@ fn live_sources(app: &App) -> String {
 fn settings_downloads(app: &mut App, ui: &mut Ui) {
     section_label(ui, "Downloads", None);
     ui.label(
-        RichText::new("Download songs from their menu to listen offline.")
+        RichText::new("Choose where to save new songs and lyrics. Existing downloads stay in their current folders.")
             .font(theme::regular(11.0))
             .color(theme::text_dim()),
     );
@@ -4036,7 +4036,7 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
         divider(ui);
         let folder = crate::downloads::folder().display().to_string();
         setting_row(ui, "Download folder", Some(&folder), |ui| {
-            if pill(ui, "Change", None, false).clicked() {
+            if pill(ui, "Choose…", None, false).clicked() {
                 crate::downloads::pick_folder(ui.ctx());
             }
             ui.add_space(6.0);
@@ -4044,6 +4044,15 @@ fn settings_downloads(app: &mut App, ui: &mut Ui) {
                 crate::downloads::open_folder();
             }
         });
+        if crate::downloads::folder() != crate::downloads::default_folder() {
+            divider(ui);
+            let default = crate::downloads::default_folder();
+            setting_row(ui, "Default folder", Some(&default.display().to_string()), |ui| {
+                if pill(ui, "Restore default", None, false).clicked() {
+                    crate::downloads::set_folder(default.clone());
+                }
+            });
+        }
     });
 }
 

@@ -321,10 +321,12 @@ pub fn set_folder(folder: PathBuf) {
 /// Ask for a new folder (the system picker, on its own thread).
 pub fn pick_folder(ctx: &egui::Context) {
     let ctx = ctx.clone();
+    let viewport = ctx.viewport_id();
     std::thread::spawn(move || {
         if let Some(dir) = rfd::FileDialog::new().set_title("Download folder").set_directory(folder()).pick_folder() {
             set_folder(dir);
-            ctx.request_repaint();
+            ctx.request_repaint_of(viewport);
+            ctx.request_repaint_of(egui::ViewportId::ROOT);
         }
     });
 }
