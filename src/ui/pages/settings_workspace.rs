@@ -64,6 +64,7 @@ impl Tab {
                     crate::ui::transfer::settings_section(app, ui);
                 }
                 super::settings_network(app, ui);
+                super::settings_privacy(app, ui);
             }
             Self::Shortcuts => super::settings_shortcuts(app, ui),
             Self::About => {
@@ -99,7 +100,7 @@ impl Tab {
                     );
                 });
                 super::settings_updates(app, ui);
-                super::settings_feedback(app, ui);
+                super::settings_feedback(ui);
                 if crate::update::installed() || crate::update::portable_dir().is_some() {
                     uninstall(app, ui);
                 }

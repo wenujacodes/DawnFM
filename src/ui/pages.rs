@@ -3569,14 +3569,15 @@ fn settings_body(app: &mut App, ui: &mut Ui) {
         super::transfer::settings_section(app, ui);
     }
     settings_network(app, ui);
+    settings_privacy(app, ui);
     settings_shortcuts(app, ui);
     settings_updates(app, ui);
-    settings_feedback(app, ui);
+    settings_feedback(ui);
 }
 
-fn settings_feedback(app: &App, ui: &mut Ui) {
+fn settings_feedback(ui: &mut Ui) {
     use crate::reporting;
-    section_label(ui, "Feedback & privacy", None);
+    section_label(ui, "Feedback", None);
     preference_card_no_divider(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.hyperlink_to("Report a bug (public)", concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new?template=bug_report.yml"));
@@ -3586,7 +3587,13 @@ fn settings_feedback(app: &App, ui: &mut Ui) {
                 ui.hyperlink_to("Suggest a feature (public)", concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new?template=feature_request.yml"));
             }
         });
-        divider(ui);
+    });
+}
+
+fn settings_privacy(app: &App, ui: &mut Ui) {
+    use crate::reporting;
+    section_label(ui, "Privacy", None);
+    preference_card_no_divider(ui, |ui| {
         if let Some(origin) = reporting::origin() {
             let before = reporting::enabled();
             let mut enabled = before;

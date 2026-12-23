@@ -1,6 +1,6 @@
 # Feedback and monthly statistics
 
-Monthly statistics are **off by default**, including after an upgrade. You can listen, download music, and report bugs without enabling statistics. On macOS, open Settings → About → Feedback & privacy. On Windows, open Settings → Feedback & privacy. Builds without a reporting service collect no statistics.
+Monthly statistics are **off by default**, including after an upgrade. You can listen, download music, and report bugs without enabling statistics. On macOS, open Settings → Connections → Privacy for statistics and Settings → About for feedback. On Windows, both Privacy and Feedback are in Settings. Builds without a reporting service collect no statistics.
 
 ## What happens if I turn it on?
 
