@@ -150,6 +150,11 @@ impl App {
         t.music_video.then(|| t.clone())
     }
 
+    /// The song is waiting for audio: still opening, or its buffer ran dry.
+    pub(super) fn loading_audio(&self) -> bool {
+        self.buffering || self.audio.status.starved()
+    }
+
     pub fn playing(&self) -> bool {
         self.audio.status.playing.load(Ordering::Relaxed)
     }
@@ -310,6 +315,34 @@ impl App {
         self.toast(format!("Lost the connection while playing \"{title}\". Press play to pick up where it stopped."));
     }
 
+    /// The song can't start without a connection. A downloaded song further on plays
+    /// meanwhile; otherwise this one starts by itself when the connection is back.
+    pub(super) fn wait_for_connection(&mut self) {
+        let (at, _) = self.last_play;
+        let title = self.current().map(|t| t.title.clone()).unwrap_or_default();
+        let saved = |t: &Track| crate::downloads::path(&t.id).is_some() || crate::downloads::song_for(&t.id).is_some();
+        // Partway through a song, or in a jam, stay with it.
+        if at.is_zero() && !self.jam.active() && self.queue.advance_to(saved) {
+            self.toast("You're offline. Playing the next downloaded song.");
+            return self.play_current();
+        }
+        self.audio.status.position_ms.store(at.as_millis() as u64, Ordering::Relaxed);
+        self.buffering = true;
+        self.waiting_online = Some(at);
+        self.backend.request(Req::WaitOnline { generation: self.generation });
+        self.toast(format!("You're offline. \"{title}\" will play when the connection is back."));
+    }
+
+    pub(super) fn on_online(&mut self, generation: u64) {
+        if generation == self.generation
+            && let Some(at) = self.waiting_online.take()
+        {
+            log::info!("connection back; playing from {at:?}");
+            self.recoveries = 0;
+            self.play_current_at(at, self.last_play.1);
+        }
+    }
+
     pub(super) fn play_current(&mut self) {
         self.recoveries = 0;
         self.pending_recover = None;
@@ -320,7 +353,9 @@ impl App {
     /// `report`: a new play for the account's history (not picking up last session's song).
     pub(super) fn play_current_at(&mut self, at: Duration, report: bool) {
         self.pending_recover = None;
+        self.waiting_online = None;
         let Some(track) = self.current().cloned() else { return };
+        self.last_play = (at, report);
         // A natural Automix handoff keeps the outgoing song on screen until the next one
         // is louder (see `MixFrom`); any other play switches at once.
         let mixing = self.pending_mix.is_some();
@@ -458,6 +493,9 @@ impl App {
         if let Some((_, due)) = &mut self.pending_recover {
             self.pending_recover = Some((at, *due));
             self.audio.status.position_ms.store(at.as_millis() as u64, Ordering::Relaxed);
+        } else if let Some(start) = &mut self.waiting_online {
+            *start = at;
+            self.audio.status.position_ms.store(at.as_millis() as u64, Ordering::Relaxed);
         } else if self.resume_at.is_some() {
             // Restored but not loaded yet (nothing for the player to seek): move the start point instead.
             self.resume_at = Some(at);
@@ -473,6 +511,13 @@ impl App {
         }
         if self.jam.guest() {
             return jam::request(self, crate::jam::Cmd::Toggle);
+        }
+        // Paused while offline: stay so when the connection returns.
+        if let Some(at) = self.waiting_online.take() {
+            self.buffering = false;
+            self.resume_at = Some(at);
+            self.resume_counts = self.last_play.1;
+            return;
         }
         if let Some((at, _)) = self.pending_recover.take() {
             self.recoveries = 0;
@@ -544,6 +589,7 @@ impl App {
         self.skip_streak = 0;
         self.recoveries = 0;
         self.pending_recover = None;
+        self.waiting_online = None;
         self.radio_pending = false;
         self.smart_shuffle_round = self.smart_shuffle_round.wrapping_add(1);
         self.queue_source = None;
@@ -636,6 +682,43 @@ mod tests {
         app.spotify_user = Some("listener".into());
         app.top_up();
         assert!(app.radio_pending);
+    }
+
+    #[test]
+    fn going_offline_waits_on_the_song_instead_of_skipping_the_queue() {
+        let mut app = App::mock_headless();
+        app.play_list(vec![dummy_track("vid1"), dummy_track("vid2")], 0);
+        let at = Duration::from_secs(75);
+        app.play_current_at(at, false);
+
+        app.on_play_error(app.generation, "error sending request".into(), true);
+        assert_eq!(app.current_id(), Some("vid1"));
+        assert_eq!(app.waiting_online, Some(at));
+        assert!(app.buffering);
+        assert_eq!(app.skip_streak, 0);
+
+        // An answer for an older play changes nothing; this one's resumes the song.
+        app.on_online(app.generation - 1);
+        assert_eq!(app.waiting_online, Some(at));
+        let waiting = app.generation;
+        app.on_online(waiting);
+        assert_eq!(app.generation, waiting + 1);
+        assert_eq!(app.last_play, (at, false));
+        assert!(app.waiting_online.is_none() && app.buffering);
+
+        // Pausing during the wait holds: no music out of nowhere once it's back.
+        app.on_play_error(app.generation, "error sending request".into(), true);
+        app.toggle();
+        assert_eq!(app.resume_at, Some(at));
+        assert!(!app.buffering);
+        let paused = app.generation;
+        app.on_online(paused);
+        assert_eq!(app.generation, paused);
+
+        // Online, a song that can't play is still skipped.
+        app.toggle();
+        app.on_play_error(app.generation, "unavailable".into(), false);
+        assert_eq!(app.current_id(), Some("vid2"));
     }
 
     #[test]

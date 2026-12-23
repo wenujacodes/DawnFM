@@ -71,7 +71,7 @@ impl App {
     /// Pause (not quit) and turn the timer off.
     pub(super) fn sleep_fire(&mut self) {
         self.sleep = Sleep::Off;
-        if self.playing() {
+        if self.playing() || self.waiting_online.is_some() {
             self.toggle();
         }
         self.toast("Sleep timer: playback paused");

@@ -109,6 +109,11 @@ impl AudioStatus {
         Duration::from_millis(pos + age)
     }
 
+    /// Playing, but out of audio: the song waits for its download.
+    pub fn starved(&self) -> bool {
+        self.playing.load(Ordering::Relaxed) && self.output_starved.load(Ordering::Relaxed)
+    }
+
     pub fn outgoing_position(&self) -> Duration {
         let pos = self.outgoing_position_ms.load(Ordering::Relaxed);
         let age = if self.outgoing_playing() { now_ms().saturating_sub(self.outgoing_sampled_at.load(Ordering::Relaxed)).min(250) } else { 0 };
@@ -1280,6 +1285,8 @@ fn run(
             // longer than the fade.
             let crossfade = Duration::from_millis(mix_ms(&status, length) as u64);
             if !ending_sent
+                // Its end hasn't arrived: the next song can't come in under it yet.
+                && !status.starved()
                 && !crossfade.is_zero()
                 && let Some(d) = length
                 && d > crossfade * 2

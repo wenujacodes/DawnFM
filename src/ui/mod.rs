@@ -449,6 +449,10 @@ pub struct App {
     recoveries: u32,
     /// Staggered automatic retry after an interruption: `(resume_pos, due)`.
     pending_recover: Option<(Duration, std::time::Instant)>,
+    /// Where the current song was last asked to start, and whether that's a new play.
+    last_play: (Duration, bool),
+    /// The current song starts here once the connection is back.
+    waiting_online: Option<Duration>,
     autoplay: bool,
     /// Turn loud tracks down to YouTube's loudness target.
     normalize: bool,
@@ -914,6 +918,8 @@ impl App {
             skip_streak: 0,
             recoveries: 0,
             pending_recover: None,
+            last_play: (Duration::ZERO, false),
+            waiting_online: None,
             autoplay: get("autoplay").is_none_or(|v| v == "1"),
             normalize: get("normalize").is_none_or(|v| v == "1"),
             log_volume: get("log_volume").is_none_or(|v| v == "1"),

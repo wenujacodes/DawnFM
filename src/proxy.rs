@@ -376,6 +376,38 @@ pub fn rebuild_http() {
     *NET_KEY_CACHE.lock_unpoisoned() = None;
 }
 
+/// Whether YouTube Music can be reached right now. Any answer counts; callers asking at
+/// about the same time share one probe.
+pub async fn online() -> bool {
+    static LAST: tokio::sync::Mutex<Option<(Instant, bool)>> = tokio::sync::Mutex::const_new(None);
+    let mut last = LAST.lock().await;
+    if let Some((at, up)) = *last
+        && at.elapsed() < Duration::from_secs(1)
+    {
+        return up;
+    }
+    let up = http().get("https://music.youtube.com/generate_204").timeout(Duration::from_secs(5)).send().await.is_ok();
+    if !up {
+        // Pooled connections don't survive a network change; the next try starts clean.
+        rebuild_http();
+    }
+    *last = Some((Instant::now(), up));
+    up
+}
+
+/// Wait for the connection to come back; false once `wanted` says nobody's waiting.
+pub async fn wait_online(wanted: impl Fn() -> bool) -> bool {
+    let started = Instant::now();
+    while wanted() {
+        if online().await {
+            return true;
+        }
+        // Quick at first, for a short drop; gentler through a long outage.
+        tokio::time::sleep(Duration::from_secs(if started.elapsed() < Duration::from_secs(60) { 2 } else { 5 })).await;
+    }
+    false
+}
+
 fn build_for(n: u32) -> reqwest::Client {
     build_client(n, false)
 }

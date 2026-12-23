@@ -99,6 +99,8 @@ impl App {
             match ev {
                 MediaControlEvent::Play | MediaControlEvent::Pause if self.jam.guest() => self.toggle(),
                 MediaControlEvent::Play if self.resume_at.is_some() => self.toggle(),
+                MediaControlEvent::Play if self.waiting_online.is_some() => {}
+                MediaControlEvent::Pause | MediaControlEvent::Stop if self.waiting_online.is_some() => self.toggle(),
                 MediaControlEvent::Play => self.audio.send(AudioCmd::Resume),
                 MediaControlEvent::Pause | MediaControlEvent::Stop => self.audio.send(AudioCmd::Pause),
                 MediaControlEvent::Toggle => self.toggle(),
@@ -647,7 +649,8 @@ impl App {
                     }
                 }
             }
-            Resp::PlayError { generation, msg } => self.on_play_error(generation, msg),
+            Resp::PlayError { generation, msg, offline } => self.on_play_error(generation, msg, offline),
+            Resp::Online { generation } => self.on_online(generation),
             Resp::AudioInfo { generation, info } => {
                 // The stream that answered may already have been skipped past.
                 if generation == self.generation {
@@ -893,7 +896,7 @@ impl App {
     }
 
     /// A song couldn't play: skip it, or stop when skipping can't help.
-    fn on_play_error(&mut self, generation: u64, msg: String) {
+    pub(super) fn on_play_error(&mut self, generation: u64, msg: String, offline: bool) {
         if generation == self.generation {
             crate::reporting::playback(self.spotify_mode, true);
             self.buffering = false;
@@ -901,6 +904,11 @@ impl App {
                 self.pending_mix = None;
                 self.audio.send(AudioCmd::Stop);
                 self.release_mix();
+            }
+            // The next song would fail the same way: wait instead of skipping.
+            if offline {
+                log::warn!("can't play without a connection: {msg}");
+                return self.wait_for_connection();
             }
             let title = self.current().map(|t| t.title.clone()).unwrap_or_default();
             let reason = if msg.contains("age-restricted") || msg.contains("confirm your age") {
