@@ -90,6 +90,8 @@ pub enum Req {
     /// `at`: start position (non-zero when resuming last session's song). `report`: tell
     /// YouTube about the play (not when picking up a song already counted).
     Play { video_id: String, generation: u64, at: std::time::Duration, report: bool, extra: Box<PlayExtra> },
+    /// Answer with `Resp::Online` once the connection is back, for the play that needs it.
+    WaitOnline { generation: u64 },
     /// Resolve and download a track ahead of time so skipping to it is instant.
     Prefetch { video_id: String, extra: Box<PrefetchExtra> },
     Like { video_id: String, like: bool },
@@ -165,6 +167,7 @@ impl Req {
             Req::PlayCollection { .. } => "Playback",
             Req::PlayMix(_) => "Loading mix",
             Req::Play { .. } => "Playback",
+            Req::WaitOnline { .. } => "Waiting for the connection",
             Req::Prefetch { .. } => "Prefetch",
             Req::Like { .. } | Req::LikeMany { .. } => "Update favourites",
             Req::CreatePlaylist { .. } => "Create playlist",
@@ -194,7 +197,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::Prefetch { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::LyricsExtras { .. } | Req::SmartShuffle { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::Prefetch { .. } | Req::WaitOnline { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::LyricsExtras { .. } | Req::SmartShuffle { .. })
     }
 }
 
@@ -397,7 +400,10 @@ pub enum Resp {
     Subscribed { channel: String, subscribed: bool },
     Collaboration(ytm::Collaboration),
     /// Playback for `generation` failed before reaching the audio engine.
-    PlayError { generation: u64, msg: String },
+    /// `offline`: there's no connection, so it's not the song's fault.
+    PlayError { generation: u64, msg: String, offline: bool },
+    /// The connection a play was waiting for is back.
+    Online { generation: u64 },
     /// What `generation` is playing from a hi-res source (codec, rate, depth, size).
     AudioInfo { generation: u64, info: crate::hires::Info },
     /// Play `generation` is the song version of the music video that was asked for
@@ -845,7 +851,7 @@ impl Backend {
                 Err(e) if e.is_panic() => {
                     log::error!("{what}: request panicked");
                     match play_gen {
-                        Some(generation) => Some(Resp::PlayError { generation, msg: "YouTube didn't respond properly".into() }),
+                        Some(generation) => Some(Resp::PlayError { generation, msg: "YouTube didn't respond properly".into(), offline: false }),
                         None => (!quiet).then(|| Resp::Error(format!("{what} failed: YouTube didn't respond properly"))),
                     }
                 }
@@ -1065,8 +1071,14 @@ impl Backend {
                     let PlayExtra { song_of, song, track } = *extra;
                     match self.start_playback(&video_id, song_of.as_ref(), song, track.as_ref(), generation, at, report).await {
                         Ok(()) => return Ok(None),
-                        Err(e) => Resp::PlayError { generation, msg: format!("{e:#}") },
+                        Err(e) => Resp::PlayError { generation, msg: format!("{e:#}"), offline: !crate::proxy::online().await },
                     }
+                }
+                Req::WaitOnline { generation } => {
+                    if !crate::proxy::wait_online(|| self.audio.status.wanted_gen.load(Ordering::Relaxed) == generation).await {
+                        return Ok(None);
+                    }
+                    Resp::Online { generation }
                 }
                 Req::Prefetch { video_id, extra } => {
                     let PrefetchExtra { song_of, track } = *extra;
@@ -1396,7 +1408,26 @@ impl Backend {
             return Ok(());
         }
         log::debug!("prefetch {video_id}");
-        let (shared, _) = self.open_stream_with_source(&video_id, true, meta.as_ref(), quality).await?;
+        let wanted = || self.audio.status.wanted_gen.load(Ordering::Relaxed) == generation;
+        let shared = loop {
+            match self.open_stream_with_source(&video_id, true, meta.as_ref(), quality).await {
+                Ok((shared, _)) => break shared,
+                Err(e) if crate::proxy::online().await => return Err(e),
+                Err(e) => {
+                    log::debug!("prefetch {video_id}: {e:#}; waiting for the connection");
+                    if !crate::proxy::wait_online(wanted).await {
+                        return Ok(());
+                    }
+                }
+            }
+        };
+        if !wanted() {
+            shared.cancel();
+            return Ok(());
+        }
+        // The playing song is all here, so the next one can come in whole too: a drop
+        // in the connection then isn't heard until that one ends.
+        shared.fetch_ahead();
         if let Some((_, _, old)) = self.prefetched.lock_unpoisoned().replace((video_id, quality, shared)) {
             old.cancel();
         }
@@ -1520,7 +1551,7 @@ impl Backend {
         let reverted = self.reverted.lock_unpoisoned().contains(&video_id);
         let replay = self.current.lock_unpoisoned().take().filter(|(id, q, s)| !reverted && *id == video_id && *q == quality && s.is_complete()).map(|(_, _, s)| s);
         let ready = match prefetched {
-            Some((id, q, s)) if id == video_id && q == quality => Some(s),
+            Some((id, q, s)) if id == video_id && q == quality && s.error().is_none() => Some(s),
             // Replaying the current song keeps the next one's prefetch.
             other if replay.is_some() => {
                 *self.prefetched.lock_unpoisoned() = other;
@@ -1625,10 +1656,11 @@ impl Backend {
                     }
                 }
                 Err(e) => {
-                    if let Some(src) = active_source {
+                    let offline = !backend_fail.rt.block_on(crate::proxy::online());
+                    if let Some(src) = active_source.filter(|_| !offline) {
                         backend_fail.quarantine_source(&fail_id, src);
                     }
-                    let _ = tx.send(Resp::PlayError { generation, msg: format!("decode: {e}") });
+                    let _ = tx.send(Resp::PlayError { generation, msg: format!("decode: {e}"), offline });
                     wake();
                 }
             }
@@ -1798,7 +1830,10 @@ impl Backend {
                 s.ranging,
             )
             .await;
-            if let Some(err) = shared2.error() {
+            // A lost connection says nothing about the source.
+            if let Some(err) = shared2.error()
+                && crate::proxy::online().await
+            {
                 log::warn!("{id2}: {source:?} stopped serving ({err}); quarantining source for this track");
                 this.quarantine_source(&id2, source);
             }
@@ -1816,6 +1851,8 @@ impl Backend {
             let format = format.clone();
             Box::pin(async move {
                 crate::proxy::rebuild_http();
+                // Without a connection every source fails; don't quarantine them for it.
+                anyhow::ensure!(crate::proxy::online().await, "no connection");
                 let s = match this.resolve_from(source, &id, itag.as_slice(), track.as_ref()).await {
                     Ok(s) => s,
                     Err(e) if matches!(source, Source::VisionOs | Source::AndroidVr) => {

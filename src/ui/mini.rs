@@ -612,7 +612,7 @@ pub fn strip(app: &mut App, ui: &mut Ui, now: f64) {
         let c = pr.center();
         let morph = theme::anim_bool(&ctx, "mini-play-morph", playing || app.buffering, 0.18);
         let fg = theme::lerp_color(theme::text_dim(), theme::text(), 0.55 + 0.45 * ph);
-        if app.buffering {
+        if app.loading_audio() {
             let a = now as f32 * 6.0;
             let pts = (0..20).map(|i| c + vec2((a + i as f32 * 0.22).cos(), (a + i as f32 * 0.22).sin()) * 7.0).collect();
             ui.painter().add(egui::Shape::Path(egui::epaint::PathShape::line(pts, egui::epaint::PathStroke::new(2.0, fg))));
