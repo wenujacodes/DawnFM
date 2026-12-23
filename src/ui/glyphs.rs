@@ -27,7 +27,6 @@ pub const MAXIMIZE_2: &[u8] = include_bytes!("../../assets/icon/glyphs/maximize2
 pub const HOME: &[u8] = include_bytes!("../../assets/icon/glyphs/home.png");
 pub const LIBRARY: &[u8] = include_bytes!("../../assets/icon/glyphs/library.png");
 pub const DOWNLOAD: &[u8] = include_bytes!("../../assets/icon/glyphs/download.png");
-pub const SETTINGS: &[u8] = include_bytes!("../../assets/icon/glyphs/settings.png");
 pub const SPARKLES: &[u8] = include_bytes!("../../assets/icon/glyphs/sparkles.png");
 
 /// Social marks from Simple Icons, distributed under CC0 1.0.
