@@ -9,6 +9,9 @@ on:
 permissions:
   contents: write
 
+env:
+  DAWNFM_REPORTS_ORIGIN: ${{ vars.DAWNFM_REPORTS_ORIGIN }}
+
 jobs:
   build:
     name: Build (${{ matrix.arch }})

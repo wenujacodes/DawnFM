@@ -1,0 +1,16 @@
+name = "dawnfm-reports"
+main = "worker.mjs"
+compatibility_date = "2025-09-01"
+workers_dev = true
+preview_urls = false
+
+[observability]
+enabled = false
+
+[triggers]
+crons = ["37 3 * * *"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "dawnfm-reports"
+database_id = "REPLACE_WITH_FREE_D1_DATABASE_ID"

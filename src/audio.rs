@@ -43,6 +43,7 @@ pub enum AudioCmd {
 }
 
 pub enum AudioEvent {
+    Started { generation: u64 },
     Finished { generation: u64 },
     /// Close enough to the end that the next song should start, to crossfade into it.
     Ending { generation: u64 },
@@ -1070,6 +1071,7 @@ fn run(
                 seekable = !at.is_zero();
                 ending_sent = false;
                 status.playing.store(true, Ordering::Relaxed);
+                let _ = events.send(AudioEvent::Started { generation });
             }
             Ok(AudioCmd::Replace { generation, seek, decoder, at, seekable: s }) => {
                 if generation != current || seek != seek_seq {

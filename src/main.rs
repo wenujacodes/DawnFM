@@ -159,6 +159,7 @@ fn main() -> eframe::Result {
             let data_dir = data_dir();
             let (resp_tx, resp_rx) = unbounded();
             let backend = backend::Backend::new(data_dir, resp_tx, audio.clone(), Arc::new(wake))?;
+            reporting::start(&backend);
 
             egui_extras::install_image_loaders(&ctx);
             let http_images = Arc::new(images::HttpImages::new(backend.clone()));
@@ -206,6 +207,7 @@ fn main() -> eframe::Result {
             .into_eframe())
         }),
     );
+    reporting::finish();
     // A wgpu window that won't open would fail the same way at every launch: go back
     // to OpenGL for the next one.
     if run.is_err() && renderer == renderer::Renderer::Wgpu {

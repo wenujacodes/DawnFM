@@ -31,6 +31,11 @@ impl App {
         }
         while let Ok(ev) = self.ch.audio_rx.try_recv() {
             match ev {
+                AudioEvent::Started { generation } => {
+                    if generation == self.generation {
+                        crate::reporting::playback(self.spotify_mode, false);
+                    }
+                }
                 AudioEvent::Finished { generation } if generation == self.generation && self.jam.guest() => {}
                 AudioEvent::Finished { generation } if generation == self.generation => {
                     if self.sleep == Sleep::EndOfSong {
@@ -890,6 +895,7 @@ impl App {
     /// A song couldn't play: skip it, or stop when skipping can't help.
     fn on_play_error(&mut self, generation: u64, msg: String) {
         if generation == self.generation {
+            crate::reporting::playback(self.spotify_mode, true);
             self.buffering = false;
             if self.mix_from.take().is_some() {
                 self.pending_mix = None;

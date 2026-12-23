@@ -32,6 +32,7 @@ pub mod opus;
 pub mod preset;
 pub mod proxy;
 pub mod renderer;
+pub mod reporting;
 pub mod shader;
 pub mod shortcuts;
 pub mod spotify;

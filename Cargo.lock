@@ -1129,6 +1129,7 @@ dependencies = [
  "futures-util",
  "hmac",
  "image",
+ "jiff",
  "keyring",
  "libc",
  "localzone",

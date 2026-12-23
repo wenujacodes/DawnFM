@@ -99,6 +99,7 @@ impl Tab {
                     );
                 });
                 super::settings_updates(app, ui);
+                super::settings_feedback(app, ui);
                 if crate::update::installed() || crate::update::portable_dir().is_some() {
                     uninstall(app, ui);
                 }

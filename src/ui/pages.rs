@@ -3606,6 +3606,42 @@ fn settings_body(app: &mut App, ui: &mut Ui) {
     settings_network(app, ui);
     settings_shortcuts(app, ui);
     settings_updates(app, ui);
+    settings_feedback(app, ui);
+}
+
+fn settings_feedback(app: &App, ui: &mut Ui) {
+    use crate::reporting;
+    section_label(ui, "Feedback & privacy", None);
+    preference_card_no_divider(ui, |ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.hyperlink_to("Report a bug (public)", concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new?template=bug_report.yml"));
+            if let Some(origin) = reporting::origin() {
+                ui.hyperlink_to("Send private feedback", format!("{origin}/feedback"));
+            } else {
+                ui.hyperlink_to("Suggest a feature (public)", concat!(env!("CARGO_PKG_REPOSITORY"), "/issues/new?template=feature_request.yml"));
+            }
+        });
+        divider(ui);
+        if let Some(origin) = reporting::origin() {
+            let before = reporting::enabled();
+            let mut enabled = before;
+            setting_row(ui, "Share monthly statistics", None, |ui| {
+                toggle(ui, &mut enabled, "Share monthly statistics");
+            });
+            ui.label("Shares app version, OS, processor type, playback starts and failures per service, and unexpected exits. No songs, account details, logs or permanent ID. Turning this off clears unsent data.");
+            ui.hyperlink_to(format!("Data and privacy · {origin}"), concat!(env!("CARGO_PKG_REPOSITORY"), "/blob/main/PRIVACY.md"));
+            let error = ui.scope_id().with("reporting-error");
+            if enabled != before {
+                let failed = reporting::set_enabled(&app.backend, enabled).is_err();
+                ui.data_mut(|d| d.insert_temp(error, failed));
+            }
+            if ui.data(|d| d.get_temp::<bool>(error)).unwrap_or_default() {
+                ui.label("Couldn’t save this choice. Check your data folder permissions.");
+            }
+        } else {
+            ui.label("Monthly statistics and private feedback are unavailable in this build. No statistics are collected.");
+        }
+    });
 }
 
 /// Settings › Updates: the version, what the updater is doing, and a button to check

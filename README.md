@@ -37,7 +37,7 @@ Most desktop music players force a compromise. Official apps feel like slow, clu
 **Dawn FM doesn't wrap a website.** It is written from scratch in pure Rust with its own GPU shader renderer and dedicated audio engine — built to feel like a flagship desktop instrument rather than a browser tab.
 
 - **Use Spotify and YouTube Music on your terms**: Stream **YouTube Music** instantly with no login required, sign in with Google for your personal feed and library, or connect your **Spotify** account (Free or Premium) for ad-free playback of your playlists, Liked Songs, albums, artists, and Radio mixes.
-- **No podcasts, no clutter, no tracking**: Every surface is built strictly around music — with zero telemetry, zero ads, and credentials encrypted inside your macOS Login Keychain or Windows Credential Manager.
+- **Music without ads**: Monthly usage and reliability statistics are off by default. You can report bugs independently of statistics. [Feedback and privacy](PRIVACY.md)
 - **Flagship design that actually runs live**: Instead of flat translucent boxes, Dawn FM captures the real frame behind floating bars, menus, toggles, and overlays to render true optical **Liquid Glass** with edge refraction, animated **Apple Music motion covers**, handwritten artist signatures, and fluid **Kawarp** shader backdrops.
 
 ---
