@@ -72,12 +72,21 @@ impl std::error::Error for Unavailable {}
 
 impl Api {
     pub fn new(data_dir: &Path) -> Self {
+        Self::with_session(data_dir, Session::load(data_dir))
+    }
+
+    /// Public compatibility checks must never read the desktop account vault.
+    pub fn anonymous(data_dir: &Path) -> Self {
+        Self::with_session(data_dir, None)
+    }
+
+    fn with_session(data_dir: &Path, session: Option<Session>) -> Self {
         let file = data_dir.join("ytmapi.json");
         let web = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Web>(&b).ok());
         Self {
             file,
             web: tokio::sync::Mutex::new(web),
-            account: RwLock::new(Session::load(data_dir).map(Arc::new)),
+            account: RwLock::new(session.map(Arc::new)),
             epoch: Default::default(),
             tz: local_tz(),
             checked: Default::default(),

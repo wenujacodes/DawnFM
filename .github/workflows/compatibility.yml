@@ -1,0 +1,29 @@
+name: Public service compatibility
+on:
+  schedule:
+    - cron: '23 6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  live:
+    if: github.event.repository.private == false && github.repository == 'wenujacodes/DawnFM'
+    runs-on: macos-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build checks
+        run: cargo test --locked --test compatibility --no-run
+      - name: Check public services twice before notifying
+        run: |
+          check() {
+            cargo test --locked --test compatibility -- --ignored --exact public_services public_spotify --nocapture
+          }
+          if ! check; then
+            sleep 60
+            check
+          fi
