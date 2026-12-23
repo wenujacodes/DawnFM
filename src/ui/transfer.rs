@@ -724,15 +724,15 @@ fn running(app: &mut App, ui: &mut Ui, _now: f64) {
     // ---- filter tabs and the song list
     let mut tab = app.xfer.tab;
     ui.horizontal(|ui| {
-        for (t, label) in [
+        let tabs = [
             (Tab::All, "All".to_owned()),
             (Tab::Matched, format!("Matched {}", fmt_n(found))),
             (Tab::Look, format!("Needs a look {}", fmt_n(unsure))),
             (Tab::Missing, format!("Not found {}", fmt_n(missing))),
-        ] {
-            if widgets::chip(ui, &label, tab == t).clicked() {
-                tab = t;
-            }
+        ];
+        let items: Vec<(&str, bool)> = tabs.iter().map(|(t, label)| (label.as_str(), tab == *t)).collect();
+        if let Some(i) = widgets::chip_row(ui, &items) {
+            tab = tabs[i].0;
         }
     });
     app.xfer.tab = tab;
@@ -944,11 +944,12 @@ fn review(app: &mut App, ui: &mut Ui) {
                     ui.set_height(card_h - 20.0);
                     let matched: Vec<usize> = (0..job.results.len()).filter(|&i| matches!(job.results[i], Search::Found(_))).collect();
                     ui.horizontal(|ui| {
-                        if widgets::chip(ui, &format!("To check {}", fmt_n(total)), !app.xfer.show_matched).clicked() {
-                            app.xfer.show_matched = false;
-                        }
-                        if widgets::chip(ui, &format!("Matched {}", fmt_n(matched.len())), app.xfer.show_matched).clicked() {
-                            app.xfer.show_matched = true;
+                        let items = [
+                            (format!("To check {}", fmt_n(total)), !app.xfer.show_matched),
+                            (format!("Matched {}", fmt_n(matched.len())), app.xfer.show_matched),
+                        ];
+                        if let Some(i) = widgets::chip_row(ui, &items) {
+                            app.xfer.show_matched = i == 1;
                         }
                     });
                     ui.add_space(8.0);

@@ -3335,15 +3335,19 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
         } else {
             &[(LibTab::Playlists, "Playlists"), (LibTab::Artists, "Artists"), (LibTab::Albums, "Albums"), (LibTab::Songs, "Liked songs"), (LibTab::History, "Recently played")]
         };
-        for &(t, label) in tabs {
-            if chip(ui, label, tab == t).clicked() {
-                // Tabs swap in place (no history entry); the current one refreshes.
-                if tab == t {
-                    app.refresh();
-                } else {
-                    app.page = Page::Library(t);
-                    app.page_loaded();
-                }
+        let mut picked = None;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            let items: Vec<(&str, bool)> = tabs.iter().map(|&(t, label)| (label, tab == t)).collect();
+            picked = widgets::chip_row(ui, &items).map(|i| tabs[i].0);
+        });
+        if let Some(t) = picked {
+            // Tabs swap in place (no history entry); the current one refreshes.
+            if tab == t {
+                app.refresh();
+            } else {
+                app.page = Page::Library(t);
+                app.page_loaded();
             }
         }
     });

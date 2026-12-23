@@ -424,7 +424,38 @@ pub fn chip_with_shadow(ui: &mut Ui, label: &str, selected: bool, shadow_strengt
     let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 28.0, 34.0), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let press = crate::glass::press(ui, &resp, rect, 0.9);
+    paint_chip(ui, &resp, rect, &text, selected, shadow_strength);
+    resp
+}
+
+/// A row of selectable chips. Selected chips paint first so their solid fill is in
+/// the framebuffer when neighbouring glass chips capture their surroundings, letting
+/// colour reflection show on both sides of the selected chip.
+pub fn chip_row<S: AsRef<str>>(ui: &mut Ui, items: &[(S, bool)]) -> Option<usize> {
+    struct Entry {
+        text: std::sync::Arc<egui::Galley>,
+        rect: Rect,
+        resp: Response,
+        selected: bool,
+    }
+    let mut entries = Vec::with_capacity(items.len());
+    for (label, selected) in items {
+        let label = label.as_ref();
+        let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), Color32::PLACEHOLDER);
+        let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 28.0, 34.0), Sense::click());
+        let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
+        entries.push(Entry { text, rect, resp, selected: *selected });
+    }
+    for selected_pass in [true, false] {
+        for e in entries.iter().filter(|e| e.selected == selected_pass) {
+            paint_chip(ui, &e.resp, e.rect, &e.text, e.selected, 1.0);
+        }
+    }
+    entries.iter().position(|e| e.resp.clicked())
+}
+
+fn paint_chip(ui: &Ui, resp: &Response, rect: Rect, text: &std::sync::Arc<egui::Galley>, selected: bool, shadow_strength: f32) {
+    let press = crate::glass::press(ui, resp, rect, 0.9);
     let h = press.hover;
     let s = crate::glass::spring_bool(ui.ctx(), resp.id.with("s"), selected, crate::glass::Tuning::SMOOTH).clamp(0.0, 1.0);
     let draw_r = press.rect;
@@ -478,8 +509,7 @@ pub fn chip_with_shadow(ui: &mut Ui, label: &str, selected: bool, shadow_strengt
         ui.painter().rect_filled(draw_r.translate(shadow_offset), radius, shadow_color);
         ui.painter().rect_filled(draw_r, radius, fill);
     }
-    ui.painter().galley(draw_r.center() - text.size() / 2.0, text, fg);
-    resp
+    ui.painter().galley(draw_r.center() - text.size() / 2.0, text.clone(), fg);
 }
 
 /// Show a menu popup anchored to `anchor` with Liquid Glass on OpenGL.
