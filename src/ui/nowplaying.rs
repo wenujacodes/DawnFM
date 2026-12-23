@@ -11,37 +11,6 @@ use crate::lyrics::{Lyrics, Sync};
 use crate::shader::Params;
 use crate::theme::{self, icon};
 
-/// Layered offsets that turn a single hard drop shadow into a soft, diffuse one.
-const SHADOW_LAYERS: [((f32, f32), f32); 7] = [
-    ((0.0, 1.0), 0.30),
-    ((-0.7, 0.6), 0.16),
-    ((0.7, 0.6), 0.16),
-    ((0.0, 1.8), 0.14),
-    ((-1.4, 1.3), 0.08),
-    ((1.4, 1.3), 0.08),
-    ((0.0, 2.6), 0.08),
-];
-
-/// Soft drop shadow under a laid-out text galley.
-fn soft_text_shadow(ui: &Ui, pos: egui::Pos2, galley: std::sync::Arc<egui::Galley>, alpha: u8, spread: f32) {
-    for ((dx, dy), w) in SHADOW_LAYERS {
-        let color = Color32::from_black_alpha((alpha as f32 * w).round() as u8);
-        ui.painter().galley(pos + vec2(dx * spread, dy * spread), galley.clone(), color);
-    }
-}
-
-/// Soft drop shadow under a glyph texture.
-fn soft_glyph_shadow(ui: &Ui, center: egui::Pos2, size: f32, glyph: &'static [u8], alpha: f32) {
-    if alpha <= 0.0 {
-        return;
-    }
-    let spread = (size * 0.045).clamp(0.8, 2.2);
-    for ((dx, dy), w) in SHADOW_LAYERS {
-        let color = Color32::from_black_alpha((alpha * w).round() as u8);
-        super::glyphs::draw(ui, center + vec2(dx * spread, dy * spread), size, glyph, color);
-    }
-}
-
 pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f32) {
     use crate::preset::BgMode;
     let open_id = egui::Id::unique("np-overlay-open");
@@ -286,10 +255,10 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
             // A soft shade under the sleeve, so the controls stay legible on any cover:
             // dark scrim on dark/mid covers behind white text; soft light scrim on light covers behind black text.
             let bg_light_cover = app.bg_is_light();
-            let scrim = Rect::from_min_max(pos2(art.left(), area.bottom() - 280.0), pos2((lyrics_left + 24.0).min(art.right()), area.bottom()));
+            let scrim = Rect::from_min_max(pos2(art.left(), area.bottom() - 320.0), pos2((lyrics_left + 32.0).min(art.right()), area.bottom()));
             let mut shade = egui::Mesh::default();
             let white = egui::epaint::WHITE_UV;
-            let scrim_col = if bg_light_cover { Color32::from_white_alpha(150) } else { Color32::from_black_alpha(130) };
+            let scrim_col = if bg_light_cover { Color32::from_white_alpha(115) } else { Color32::from_black_alpha(90) };
             shade.vertices.push(egui::epaint::Vertex { pos: scrim.left_bottom(), uv: white, color: scrim_col });
             shade.vertices.push(egui::epaint::Vertex { pos: scrim.right_bottom(), uv: white, color: Color32::TRANSPARENT });
             shade.vertices.push(egui::epaint::Vertex { pos: scrim.left_top(), uv: white, color: Color32::TRANSPARENT });
@@ -381,9 +350,9 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
         let white = egui::epaint::WHITE_UV;
         let bot_col = if bg_light {
             let bg = app.page_color(ui.ctx());
-            Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), (215.0 * overlay_alpha) as u8)
+            Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), (175.0 * overlay_alpha) as u8)
         } else {
-            Color32::from_black_alpha((175.0 * overlay_alpha) as u8)
+            Color32::from_black_alpha((125.0 * overlay_alpha) as u8)
         };
         shade.vertices.push(egui::epaint::Vertex { pos: scrim.left_bottom(), uv: white, color: bot_col });
         shade.vertices.push(egui::epaint::Vertex { pos: scrim.right_bottom(), uv: white, color: bot_col });
@@ -745,19 +714,35 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
         Color32::from_white_alpha(225)
     };
 
-    let shadow_alpha = if bg_light { 25 } else { 135 };
-    let text_shadow_color = Color32::from_black_alpha(shadow_alpha);
+    let soft_shadow_inner = if bg_light {
+        Color32::from_black_alpha(10)
+    } else {
+        Color32::from_black_alpha(34)
+    };
+    let soft_shadow_outer = if bg_light {
+        Color32::from_black_alpha(5)
+    } else {
+        Color32::from_black_alpha(16)
+    };
 
     let title_font = theme::semibold(17.0);
     let shadow_w = if track.explicit { (text_w - 19.0).max(20.0) } else { text_w };
-    let gt_shadow = widgets::galley(ui, &track.title, title_font.clone(), text_shadow_color, shadow_w);
-    soft_text_shadow(ui, pos2(x0, info_y), gt_shadow, shadow_alpha, 1.1);
+    let gt_outer = widgets::galley(ui, &track.title, title_font.clone(), soft_shadow_outer, shadow_w);
+    for off in [vec2(-1.0, 2.2), vec2(1.0, 2.2), vec2(0.0, 3.0)] {
+        ui.painter().galley(pos2(x0, info_y) + off, gt_outer.clone(), soft_shadow_outer);
+    }
+    let gt_inner = widgets::galley(ui, &track.title, title_font.clone(), soft_shadow_inner, shadow_w);
+    ui.painter().galley(pos2(x0, info_y + 1.4), gt_inner, soft_shadow_inner);
     widgets::title_with_explicit(ui, pos2(x0, info_y), &track.title, title_font, title_color, text_w, track.explicit);
 
     let line_w = text_w;
     let line_font = theme::regular(15.0);
-    let gl_shadow = widgets::galley(ui, &line, line_font.clone(), text_shadow_color, line_w);
-    soft_text_shadow(ui, pos2(x0, info_y + 21.0), gl_shadow, shadow_alpha, 1.0);
+    let gl_outer = widgets::galley(ui, &line, line_font.clone(), soft_shadow_outer, line_w);
+    for off in [vec2(-0.8, 2.0), vec2(0.8, 2.0), vec2(0.0, 2.8)] {
+        ui.painter().galley(pos2(x0, info_y + 21.0) + off, gl_outer.clone(), soft_shadow_outer);
+    }
+    let gl_inner = widgets::galley(ui, &line, line_font.clone(), soft_shadow_inner, line_w);
+    ui.painter().galley(pos2(x0, info_y + 22.3), gl_inner, soft_shadow_inner);
     let line_rect = widgets::linked_text(ui, pos2(x0, info_y + 21.0), &line, &track.artists, line_font, artist_color, line_w, &mut app.actions);
     // The album after the em dash opens its page too, underlined like the artists.
     if let Some(album) = track.album.as_ref().filter(|a| !a.name.is_empty())
@@ -805,7 +790,7 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
     // It swells a quarter on the way, as the mini player's does.
     let size = 19.0 * ss * (1.0 + 0.25 * (pop * std::f32::consts::PI).sin());
     if !bg_light {
-        soft_glyph_shadow(ui, star.center(), size, super::glyphs::STAR, 90.0);
+        super::glyphs::draw(ui, star.center() + vec2(0.0, 1.2), size, super::glyphs::STAR, Color32::from_black_alpha(90));
     }
     super::glyphs::draw(ui, star.center(), size, super::glyphs::STAR, tint);
     if pop > 0.0 {
@@ -877,18 +862,23 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
     }
     let at = |p: egui::Pos2| (((p.x - x0) / w.max(1.0)).clamp(0.0, 1.0) * total).max(0.0);
     let tc = if bg_light { Color32::from_black_alpha(225) } else { Color32::from_white_alpha(225) };
-    let tc_shadow = if bg_light { 20 } else { 110 };
+    let tc_shadow = if bg_light { Color32::from_black_alpha(8) } else { Color32::from_black_alpha(28) };
+    let tc_shadow_outer = if bg_light { Color32::from_black_alpha(4) } else { Color32::from_black_alpha(14) };
     let time_font = theme::semibold(11.0);
     let pos_str = super::fmt_time(pos as u32);
-    let g_pos_s = widgets::galley(ui, &pos_str, time_font.clone(), Color32::from_black_alpha(tc_shadow), 80.0);
-    soft_text_shadow(ui, pos2(x0, hit.bottom() + 2.0), g_pos_s, tc_shadow, 0.8);
+    let g_pos_o = widgets::galley(ui, &pos_str, time_font.clone(), tc_shadow_outer, 80.0);
+    ui.painter().galley(pos2(x0, hit.bottom() + 4.0), g_pos_o, tc_shadow_outer);
+    let g_pos_s = widgets::galley(ui, &pos_str, time_font.clone(), tc_shadow, 80.0);
+    ui.painter().galley(pos2(x0, hit.bottom() + 3.0), g_pos_s, tc_shadow);
     let g = widgets::galley(ui, &pos_str, time_font.clone(), tc, 80.0);
     ui.painter().galley(pos2(x0, hit.bottom() + 2.0), g, tc);
 
     let left = super::fmt_time((total - pos).max(0.0) as u32);
     let left_str = format!("-{left}");
-    let g_left_s = widgets::galley(ui, &left_str, time_font.clone(), Color32::from_black_alpha(tc_shadow), 80.0);
-    soft_text_shadow(ui, pos2(x0 + w - g_left_s.size().x, hit.bottom() + 2.0), g_left_s, tc_shadow, 0.8);
+    let g_left_o = widgets::galley(ui, &left_str, time_font.clone(), tc_shadow_outer, 80.0);
+    ui.painter().galley(pos2(x0 + w - g_left_o.size().x, hit.bottom() + 4.0), g_left_o, tc_shadow_outer);
+    let g_left_s = widgets::galley(ui, &left_str, time_font.clone(), tc_shadow, 80.0);
+    ui.painter().galley(pos2(x0 + w - g_left_s.size().x, hit.bottom() + 3.0), g_left_s, tc_shadow);
     let g = widgets::galley(ui, &left_str, time_font, tc, 80.0);
     ui.painter().galley(pos2(x0 + w - g.size().x, hit.bottom() + 2.0), g, tc);
     // The quality mark sits between the two times, as the reference draws it.
@@ -950,8 +940,10 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
         (resp, h, 1.0 - p_scale)
     };
     let draw_np_glyph = |ui: &mut Ui, center: egui::Pos2, size: f32, glyph: &'static [u8], tint: Color32| {
-        if !bg_light {
-            soft_glyph_shadow(ui, center, size, glyph, 85.0);
+        let a = f32::from(tint.a()) / 255.0;
+        if !bg_light && a > 0.01 {
+            super::glyphs::draw(ui, center + vec2(0.0, 2.4), size + 2.5, glyph, Color32::from_black_alpha((14.0 * a) as u8));
+            super::glyphs::draw(ui, center + vec2(0.0, 1.4), size + 1.0, glyph, Color32::from_black_alpha((26.0 * a) as u8));
         }
         super::glyphs::draw(ui, center, size, glyph, tint);
     };
@@ -1292,13 +1284,7 @@ pub(crate) fn options_menu(
     };
     if !app.bg_is_light() {
         for dx in [-5.0, 0.0, 5.0] {
-            for ((ox, oy), w) in SHADOW_LAYERS {
-                ui.painter().circle_filled(
-                    rect.center() + vec2(dx * touch_s + ox * 0.7, oy * 0.7),
-                    1.8 * touch_s,
-                    Color32::from_black_alpha((85.0 * w).round() as u8),
-                );
-            }
+            ui.painter().circle_filled(rect.center() + vec2(dx * touch_s, 1.2), 1.8 * touch_s, Color32::from_black_alpha(85));
         }
     }
     for dx in [-5.0, 0.0, 5.0] {
