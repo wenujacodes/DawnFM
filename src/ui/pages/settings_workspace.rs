@@ -167,7 +167,7 @@ pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
         .with_fullsize_content_view(true)
         .with_titlebar_shown(false)
         .with_title_shown(false)
-        .with_movable_by_background(true);
+        .with_movable_by_background(false);
     if fullscreen {
         builder = builder.with_window_level(WindowLevel::AlwaysOnTop);
     }
@@ -319,6 +319,9 @@ fn show(app: &mut App, ui: &mut Ui) {
         }))
         .show(ui, |ui| {
             let width = ui.available_width();
+            // AppKit background dragging would also move the window from a slider.
+            let toolbar = egui::Rect::from_min_size(ui.max_rect().min, vec2(width, crate::ui::titlebar::HEIGHT));
+            crate::ui::titlebar::drag_strip(ui, toolbar, "settings-toolbar");
             let gap = 12.0;
             let count = Tab::ALL.len() as f32;
             let tab_width = ((width - (count - 1.0) * gap - 140.0) / count).clamp(56.0, 72.0);

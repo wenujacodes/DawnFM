@@ -40,10 +40,6 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f3
         .show(ctx, |ui| {
             // Swallow input so the page underneath doesn't react.
             ui.allocate_rect(rect, Sense::click_and_drag());
-            // It covers the window's top too: that still moves the window.
-            if !app.fullscreen {
-                super::titlebar::drag_area(ui, Rect::from_min_size(rect.min, vec2(rect.width(), super::titlebar::HEIGHT)), "now-playing");
-            }
             let fullscreen = app.fullscreen || ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
             // Linear progress for the panel: each part eases its own slice.
             let shown = ctx.animate_bool_with_time(egui::Id::unique("np-panel"), app.np_tab != NpTab::Art, 0.72 * theme::SPEED);
@@ -156,6 +152,14 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
     let header_right = area.right() - 20.0 - super::titlebar::right_gap(ui.ctx(), header, 0.0);
     let volume_size = vec2(144.0, 32.0);
     let header_volume = Rect::from_min_size(pos2(header_right - volume_size.x, header_top), volume_size);
+    if !is_fullscreen {
+        // Keep the volume pill outside the window drag region for the entire gesture.
+        let mut strip = Rect::from_min_size(area.min, vec2(area.width(), super::titlebar::HEIGHT));
+        if !cfg!(windows) {
+            strip.max.x = header_volume.left();
+        }
+        super::titlebar::drag_area(ui, strip, "now-playing");
+    }
 
     // Fullscreen auto-hide after five seconds away from the controls.
     let controls_rect: Rect = ui.ctx().data(|d| d.get_temp(egui::Id::unique("np-controls-rect"))).unwrap_or(Rect::NOTHING);
