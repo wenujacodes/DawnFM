@@ -542,15 +542,28 @@ pub fn popup_menu_at(
     if let Some(c) = close {
         p = p.close_behavior(c);
     }
-    show_glass_popup(p, add_contents);
+    show_glass_popup(&anchor.ctx, p, add_contents);
 }
 
 /// Show a right-click context menu anchored to `anchor` with Liquid Glass on OpenGL.
 pub fn context_menu(anchor: &Response, add_contents: impl FnOnce(&mut Ui)) {
-    show_glass_popup(egui::Popup::context_menu(anchor), add_contents);
+    show_glass_popup(&anchor.ctx, egui::Popup::context_menu(anchor), add_contents);
 }
 
-fn show_glass_popup(popup: egui::Popup<'_>, add_contents: impl FnOnce(&mut Ui)) {
+fn show_glass_popup(ctx: &egui::Context, popup: egui::Popup<'_>, add_contents: impl FnOnce(&mut Ui)) {
+    // A menu is anchored to its trigger: once the content behind it scrolls, close it
+    // instead of leaving it floating over a moved page. Scrolls inside a popup with its
+    // own scrollable list (channel/output pickers) keep it open.
+    if ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO) {
+        let over_popup = ctx
+            .pointer_hover_pos()
+            .and_then(|p| ctx.layer_id_at(p))
+            .is_some_and(|layer| layer.order == egui::Order::Foreground);
+        if !over_popup {
+            egui::Popup::close_all(ctx);
+            return;
+        }
+    }
     let light = theme::light();
     popup.frame(egui::Frame::NONE).show(|ui| {
         crate::glass::surface(
