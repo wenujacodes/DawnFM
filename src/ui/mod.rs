@@ -2005,7 +2005,8 @@ impl App {
             painter.rect_filled(page_area, 0.0, base);
         }
 
-        let is_home = matches!(self.page, Page::Home);
+        // Search shares Home's artwork and fade so navigation doesn't restart the gradient.
+        let is_home = matches!(self.page, Page::Home | Page::Search(_));
         let home_vis = theme::anim_bool(ctx, "page-backdrop-home", is_home && self.home_gradient, 0.70);
         if is_home && !self.home_gradient && home_vis <= 0.001 {
             return;
@@ -2015,7 +2016,7 @@ impl App {
             Page::Album(id) => format!("album:{id}"),
             Page::Artist(id) => format!("artist:{id}"),
             Page::Playlist(id) if self.collection_redesign => format!("playlist:{id}"),
-            Page::Home => {
+            _ if is_home => {
                 self.request_home_art();
                 let Some(k) = self.home_backdrop_key.clone() else {
                     return;
@@ -2652,8 +2653,8 @@ impl eframe::App for App {
                     ui.painter().rect_filled(sidebar, 0.0, theme::with_alpha(pre_col, cover));
                 }
             }
-            // Paint the smooth ambient artwork gradient across the window (Home in all themes; Album/Artist in default look).
-            if look.id == crate::preset::DEFAULT_ID || matches!(self.page, Page::Home) {
+            // Home and Search share the artwork gradient across all themes.
+            if look.id == crate::preset::DEFAULT_ID || matches!(self.page, Page::Home | Page::Search(_)) {
                 self.paint_page_backdrop(&ctx, ui.painter(), screen, page_area, now);
             }
             use crate::preset::SidebarStyle;

@@ -4248,8 +4248,8 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
             }
         });
         divider(ui);
-        setting_row(ui, "Home gradient", None, |ui| {
-            toggle(ui, &mut app.home_gradient, "Home gradient");
+        setting_row(ui, "Home and Search gradient", None, |ui| {
+            toggle(ui, &mut app.home_gradient, "Home and Search gradient");
             if app.spotify_mode {
                 app.home_gradient_spotify = app.home_gradient;
             } else {
