@@ -37,7 +37,7 @@ impl Tab {
 
     fn details(self) -> (&'static str, Option<char>) {
         match self {
-            Self::Appearance => ("Appearance", Some(icon::SPARKLES)),
+            Self::Appearance => ("Appearance", Some(icon::BRUSH)),
             Self::Playback => ("Playback", Some(icon::PLAY)),
             Self::Connections => ("Connections", Some(icon::LINK)),
             Self::Shortcuts => ("Shortcuts", Some(icon::LIST_CHECKS)),
