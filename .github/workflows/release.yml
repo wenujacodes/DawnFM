@@ -15,9 +15,11 @@ jobs:
     strategy:
       matrix:
         include:
-          - os: macos-15
+          # The SDK built with decides how macOS draws the window: before 26, the
+          # traffic lights come out small.
+          - os: macos-26
             arch: arm64
-          - os: macos-15-intel
+          - os: macos-26-intel
             arch: x64
     runs-on: ${{ matrix.os }}
     steps:

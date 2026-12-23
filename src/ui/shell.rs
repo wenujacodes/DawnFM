@@ -285,7 +285,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         // Put Back above the sidebar icon column and leave a gap before the Search row.
         pos2(left, top.y + row_space - button_size.y - 2.0)
     } else if on_line {
-        pos2(screen.left() + 86.0, screen.top() + 9.0)
+        pos2(screen.left() + theme::BESIDE_TRAFFIC_LIGHTS, screen.top() + 9.0)
     } else {
         pos2(left, top.y + 3.0)
     };

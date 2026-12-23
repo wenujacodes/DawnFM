@@ -489,6 +489,10 @@ pub(crate) fn apply_window_vibrancy(window: &objc2::runtime::AnyObject) {
 #[cfg(not(target_os = "macos"))]
 pub fn apply_native_vibrancy() {}
 
+/// Where controls beside the macOS traffic lights start: past the row's end at about 91
+/// points at the size macOS 26 gives apps built with its SDK (older ones end sooner).
+pub const BESIDE_TRAFFIC_LIGHTS: f32 = 98.0;
+
 /// Aligns macOS traffic lights with the sidebar icon column and lowers them slightly to
 /// share the header controls' vertical centerline.
 #[cfg(target_os = "macos")]
@@ -498,7 +502,8 @@ pub fn align_macos_traffic_lights() {
     use objc2::runtime::{AnyObject, Bool};
     use objc2_foundation::{NSPoint, NSRect};
 
-    const EXTRA_TOP: f64 = 7.0;
+    /// The centerline of the controls beside them, from the window's top.
+    const CENTER_Y: f64 = 22.0;
     const SIDEBAR_ICON_LEADING_X: f64 = 30.5;
     const NS_FULLSCREEN_MASK: usize = 1 << 14;
 
@@ -522,10 +527,12 @@ pub fn align_macos_traffic_lights() {
         let titlebar_frame: NSRect = msg_send![&*titlebar_view, frame];
         let close_frame: NSRect = msg_send![&*close_btn, frame];
         let flipped: Bool = msg_send![&*theme_frame, isFlipped];
+        // The titlebar's height, with the buttons centered in it, depends on the macOS SDK.
+        let extra_top = (CENTER_Y - container_frame.size.height / 2.0).max(0.0);
         let target_y = if flipped.as_bool() {
-            EXTRA_TOP
+            extra_top
         } else {
-            (theme_bounds.size.height - container_frame.size.height - EXTRA_TOP).max(0.0)
+            (theme_bounds.size.height - container_frame.size.height - extra_top).max(0.0)
         };
         if (container_frame.origin.y - target_y).abs() > 0.5 {
             let origin = NSPoint::new(container_frame.origin.x, target_y);
