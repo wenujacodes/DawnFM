@@ -99,8 +99,53 @@ impl Tab {
                     );
                 });
                 super::settings_updates(app, ui);
+                if crate::update::installed() || crate::update::portable_dir().is_some() {
+                    uninstall(app, ui);
+                }
             }
         }
+    }
+}
+
+fn uninstall(app: &mut App, ui: &mut Ui) {
+    let id = egui::Id::unique("confirm-uninstall");
+    ui.add_space(12.0);
+    if widgets::pill(ui, "Uninstall Dawn FM…", None, false).clicked() {
+        ui.data_mut(|data| data.insert_temp(id, false));
+    }
+    let Some(mut delete) = ui.data(|data| data.get_temp::<bool>(id)) else { return };
+    let mut cancel = false;
+    let mut confirm = false;
+    let modal = egui::Modal::new(id).show(ui.ctx(), |ui| {
+        ui.set_width(360.0);
+        ui.heading("Move Dawn FM to the Trash?");
+        ui.label("Dawn FM will quit. Your settings will stay on this Mac.");
+        ui.add_space(10.0);
+        ui.checkbox(&mut delete, "Permanently delete all downloaded songs, offline lyrics and related cache files from all download folders.");
+        let busy = !crate::downloads::active().is_empty();
+        if busy {
+            ui.label("Finish or cancel active downloads first.");
+        }
+        ui.add_space(10.0);
+        ui.horizontal(|ui| {
+            cancel = ui.button("Cancel").clicked();
+            confirm = ui.add_enabled(!busy, egui::Button::new(if delete { "Uninstall and delete songs" } else { "Uninstall and keep songs" })).clicked();
+        });
+    });
+    if cancel || modal.should_close() || confirm {
+        ui.data_mut(|data| data.remove::<bool>(id));
+    } else {
+        ui.data_mut(|data| data.insert_temp(id, delete));
+    }
+    if confirm && !cancel {
+        if let Err(e) = crate::update::trash_current_bundle() {
+            rfd::MessageDialog::new().set_title("Can't uninstall Dawn FM").set_description(e.to_string()).show();
+            return;
+        }
+        if delete && let Err(e) = crate::downloads::uninstall_downloads() {
+            rfd::MessageDialog::new().set_title("Some files were kept").set_description(e.to_string()).show();
+        }
+        app.quit(ui.ctx());
     }
 }
 

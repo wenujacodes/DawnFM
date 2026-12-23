@@ -69,6 +69,9 @@ pub fn pick(thumbs: &[Thumb], min_px: u32) -> Option<&str> {
     pick_thumb(thumbs, min_px).map(|t| t.url.as_str())
 }
 
+/// Thumbnail sizes used by the UI and when removing a download's cached covers.
+pub(crate) const COVER_SIZES: [u32; 10] = [60, 120, 180, 240, 360, 544, 720, 960, 1200, 1600];
+
 /// Ask Google's image CDN for a specific size (`=w226-h226…` / `=s120` suffixes), so
 /// thumbnails are sharp at the size drawn without downloading huge originals.
 pub fn sized(url: &str, px: u32) -> String {

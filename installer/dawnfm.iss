@@ -76,6 +76,17 @@ Type: filesandordirs; Name: "{userappdata}\dawnfm\data\updates"
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#MyAppName}}"; Flags: nowait postinstall skipifsilent
 
 [Code]
+// Ask before removing the executable. Silent uninstalls always keep user files.
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+var
+  ResultCode: Integer;
+begin
+  if (CurUninstallStep = usUninstall) and not UninstallSilent then
+    if not Exec(ExpandConstant('{app}\{#MyAppExeName}'), '--uninstall-downloads', '',
+                SW_SHOWNORMAL, ewWaitUntilTerminated, ResultCode) then
+      MsgBox('Could not open the download prompt. Your downloaded songs were kept.', mbInformation, MB_OK);
+end;
+
 // WebView2 Bootstrapper check
 function NeedsWebView2(): Boolean;
 var

@@ -146,6 +146,7 @@ pub enum Action {
     MovePlaylistTrack { playlist_id: String, from: usize, to: usize },
     ViewCredits(Track),
     Download(Track),
+    DeleteDownload(Track),
     DownloadMany(Vec<Track>),
     DownloadAlbum(String),
     DownloadPlaylist(String),
@@ -180,6 +181,7 @@ enum Dialog {
     NewPlaylist { title: String, tracks: Vec<Track>, spotify: bool },
     EditPlaylist { id: String, title: String, description: String, privacy: Option<String> },
     ConfirmDelete { id: String, title: String },
+    ConfirmDeleteDownload { id: String, title: String },
     /// `info` until it loads; `busy` while a change is on its way; `confirm_off` asks
     /// before turning collaboration off (that removes the collaborators).
     Collaborate { id: String, info: Option<crate::ytm::Collaboration>, busy: bool, confirm_off: bool },

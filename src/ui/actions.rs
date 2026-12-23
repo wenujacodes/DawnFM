@@ -188,6 +188,9 @@ impl App {
                     self.toast("Sign in to Spotify to view song credits");
                 }
             }
+            Action::DeleteDownload(track) => {
+                self.dialog = Some(Dialog::ConfirmDeleteDownload { id: track.id, title: track.title });
+            }
             Action::Download(track) => {
                 self.toast(format!("Downloading \u{201c}{}\u{201d}", track.title));
                 // The song version playing for a music video: that video plays the file too.

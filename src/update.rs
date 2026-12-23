@@ -72,6 +72,27 @@ fn bundle_of(exe: &Path) -> Option<&Path> {
     exe.ancestors().nth(3).filter(|a| a.extension().is_some_and(|x| x == "app"))
 }
 
+/// Finder has no uninstall callback. Only the explicit Settings action trashes this bundle.
+#[cfg(target_os = "macos")]
+pub(crate) fn trash_current_bundle() -> anyhow::Result<()> {
+    use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
+    let exe = std::env::current_exe()?;
+    let bundle = bundle_of(&exe).filter(|p| exe == p.join("Contents/MacOS/dawnfm"))
+        .ok_or_else(|| anyhow::anyhow!("Dawn FM is not running from an app bundle."))?;
+    let path = bundle.to_str().ok_or_else(|| anyhow::anyhow!("Invalid application path."))?;
+    anyhow::ensure!(!path.contains("/AppTranslocation/"), "Move Dawn FM out of quarantine before uninstalling.");
+    let path = objc2_foundation::NSString::from_str(path);
+    // SAFETY: called from the main-thread Settings callback. Both optional out parameters are unused.
+    let moved: bool = unsafe {
+        let manager: Retained<AnyObject> = msg_send![class!(NSFileManager), defaultManager];
+        let url: Retained<AnyObject> = msg_send![class!(NSURL), fileURLWithPath: &*path];
+        let unused = std::ptr::null_mut::<*mut AnyObject>();
+        msg_send![&*manager, trashItemAtURL: &*url, resultingItemURL: unused, error: unused]
+    };
+    anyhow::ensure!(moved, "macOS couldn't move Dawn FM to the Trash. Downloads were kept.");
+    Ok(())
+}
+
 /// The release asset this copy updates from, as the release workflow names it.
 fn asset_name(version: &str) -> String {
     let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" };

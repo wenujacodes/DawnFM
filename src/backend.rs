@@ -68,6 +68,7 @@ pub enum Req {
     /// Save a song's audio to the downloads folder. `for_video`: the music video it's the
     /// song version of, which then plays it from the file (offline too).
     Download { track: Box<Track>, for_video: Option<String>, batch: Option<u64> },
+    DeleteDownload(String),
     Lyrics(Box<Track>),
     /// Romanization and translation for the lyric lines of one source.
     LyricsExtras { video_id: String, source: String, lines: Vec<String>, lang: Option<String>, target: String },
@@ -153,6 +154,7 @@ impl Req {
             Req::SwitchChannel { .. } => "Switching channel",
             Req::ServerQueue => "Queue from other devices",
             Req::Download { .. } => "Download",
+            Req::DeleteDownload(_) => "Deleting download",
             Req::Lyrics(_) => "Lyrics",
             Req::LyricsExtras { .. } => "Translation",
             Req::Art { .. } => "Art",
@@ -371,6 +373,7 @@ pub enum Resp {
     SwitchedChannel { page_id: Option<String>, epoch: u64, error: Option<String> },
     ServerQueue(ytm::ServerQueue),
     Downloaded { title: String, path: PathBuf },
+    DownloadDeleted,
     /// Every source's lyrics for a song (empty when nobody has them).
     Lyrics { video_id: String, lyrics: LyricsSet },
     /// Romanization/translation for one source's lines, arriving after them.
@@ -817,7 +820,7 @@ impl Backend {
     pub fn request(&self, req: Req) {
         let (what, quiet) = (req.name(), req.quiet());
         // Browsing comes before picking a song: have its `/player` call's connection ready.
-        if !quiet && !matches!(req, Req::Play { .. }) {
+        if !quiet && !matches!(req, Req::Play { .. } | Req::DeleteDownload(_)) {
             self.warm_player();
         }
         let play_gen = match &req {
@@ -1046,6 +1049,10 @@ impl Backend {
                 Req::PlayMix(seed) => {
                     let tracks = ytm::play_mix(api, &seed, me).await?;
                     Resp::PlayQueue { target: Target::Playlist(seed.playlist_id), tracks }
+                }
+                Req::DeleteDownload(id) => {
+                    tokio::task::spawn_blocking(move || crate::downloads::delete_download(&id)).await??;
+                    Resp::DownloadDeleted
                 }
                 Req::Download { track: t, for_video, batch } => {
                     let Some(job) = crate::downloads::DownloadJob::start_in_batch(&t, batch) else { return Ok(None) };

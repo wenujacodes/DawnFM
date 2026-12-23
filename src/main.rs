@@ -9,6 +9,21 @@ use dawnfm::*;
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() -> eframe::Result {
+    #[cfg(windows)]
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--uninstall-downloads") {
+        // Never delete from a command-line flag alone. The default answer keeps files.
+        downloads::init(&data_dir(), "");
+        if !downloads::list().is_empty() && rfd::MessageDialog::new()
+            .set_title("Uninstall Dawn FM")
+            .set_description("Keep downloaded songs on this computer?\n\nChoose No to permanently delete Dawn FM downloads, offline lyrics and related cache files from all download folders.")
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show() == rfd::MessageDialogResult::No
+            && let Err(e) = downloads::uninstall_downloads()
+        {
+            rfd::MessageDialog::new().set_title("Some files were kept").set_description(e.to_string()).show();
+        }
+        return Ok(());
+    }
     // Child-process modes for the webview windows (see login.rs).
     let mut args = std::env::args_os().skip(1);
     if let (Some(flag), Some(dir)) = (args.next(), args.next()) {

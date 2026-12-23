@@ -40,6 +40,7 @@ impl Client {
     /// Romanization (non-Latin lines only) and translation into `target` for `lines`.
     /// `cache_key` names the song and source; `lang` is the language the lyrics say they're in.
     pub async fn extras(&self, cache_key: &str, lines: &[String], lang: Option<&str>, target: &str) -> Option<Extras> {
+        let generation = crate::downloads::cache_generation();
         let file = self.dir.join(format!("{}.json", safe_name(&format!("{cache_key}_{target}"))));
         if let Some(e) = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice::<Extras>(&b).ok())
             && e.roman.len() == lines.len()
@@ -114,7 +115,7 @@ impl Client {
         let e = Extras { roman: lines.iter().map(|l| pick(&roman, l)).collect(), trans: lines.iter().map(|l| pick(&trans, l)).collect() };
         if complete {
             let _ = std::fs::create_dir_all(&self.dir);
-            let _ = std::fs::write(&file, serde_json::to_vec(&e).unwrap_or_default());
+            crate::downloads::write_cache(generation, &file, &serde_json::to_vec(&e).unwrap_or_default());
         }
         Some(e)
     }
@@ -192,7 +193,7 @@ impl Client {
     }
 }
 
-fn safe_name(s: &str) -> String {
+pub(crate) fn safe_name(s: &str) -> String {
     s.chars().map(|c| if c.is_ascii_alphanumeric() || matches!(c, '-' | '_') { c } else { '_' }).collect()
 }
 

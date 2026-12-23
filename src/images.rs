@@ -113,6 +113,7 @@ pub fn prefetch_thumbs(backend: &Backend, urls: Vec<String>) {
     let dir = backend.data_dir().join("thumbs");
     let http = backend.http();
     let wake_backend = backend.clone();
+    let generation = crate::downloads::cache_generation();
     backend.spawn(async move {
         let sem = Arc::new(tokio::sync::Semaphore::new(12));
         let mut handles = Vec::with_capacity(unique.len());
@@ -133,7 +134,7 @@ pub fn prefetch_thumbs(backend: &Backend, urls: Vec<String>) {
                     && let Ok(bytes) = resp.bytes().await
                     && bytes.len() <= DISK_MAX_FILE
                 {
-                    return std::fs::write(&file, &bytes).is_ok();
+                    return crate::downloads::write_cache(generation, &file, &bytes);
                 }
                 false
             }));
@@ -151,7 +152,7 @@ pub fn prefetch_thumbs(backend: &Backend, urls: Vec<String>) {
 }
 
 /// Where `uri` is kept on disk. Thumbnail URLs change when the picture does.
-fn disk_path(dir: &std::path::Path, uri: &str) -> std::path::PathBuf {
+pub(crate) fn disk_path(dir: &std::path::Path, uri: &str) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     uri.hash(&mut h);
@@ -244,6 +245,7 @@ impl BytesLoader for HttpImages {
 
         let (http, cache, uri, backend) =
             (self.backend.http(), self.cache.clone(), uri.to_owned(), self.backend.clone());
+        let generation = crate::downloads::cache_generation();
         self.backend.spawn(async move {
             let entry = if let Some(bytes) = crate::downloads::offline_cover(&uri).await {
                 Entry::Ready(Arc::from(bytes), None)
@@ -261,7 +263,7 @@ impl BytesLoader for HttpImages {
                 match res {
                     Ok((bytes, mime)) => {
                         if bytes.len() <= DISK_MAX_FILE {
-                            let _ = std::fs::write(&file, &bytes);
+                            crate::downloads::write_cache(generation, &file, &bytes);
                         }
                         Entry::Ready(Arc::from(&bytes[..]), mime)
                     }

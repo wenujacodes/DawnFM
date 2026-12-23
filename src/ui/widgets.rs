@@ -631,8 +631,7 @@ pub fn capsule_indicator(
 /// resizing the window doesn't fetch a new size every frame and small covers (rows,
 /// sidebar, player bar) share one download.
 fn fetch_px(px: u32) -> u32 {
-    const STEPS: [u32; 10] = [60, 120, 180, 240, 360, 544, 720, 960, 1200, 1600];
-    STEPS.into_iter().find(|&s| s >= px).unwrap_or(1600)
+    crate::model::COVER_SIZES.into_iter().find(|&s| s >= px).unwrap_or(1600)
 }
 
 /// How long the window's size must hold still before it counts as resized.
@@ -1226,6 +1225,9 @@ fn track_row_menu(ui: &mut Ui, t: &Track, opts: &RowOpts, acts: &mut Vec<Action>
         if menu_action(ui, Some(icon::FOLDER_OPEN), "Show in folder") {
             crate::downloads::show_file(&path);
         }
+        if menu_action(ui, None, "Delete download") {
+            acts.push(Action::DeleteDownload(t.clone()));
+        }
         menu_separator(ui);
     }
     queue_song_actions(ui, t, acts);
@@ -1261,6 +1263,9 @@ pub fn song_actions(ui: &mut Ui, t: &Track, liked: bool, remove: Option<usize>, 
         Some(path) => {
             if menu_action(ui, None, "Show in folder") {
                 crate::downloads::show_file(&path);
+            }
+            if menu_action(ui, None, "Delete download") {
+                acts.push(Action::DeleteDownload(t.clone()));
             }
         }
         None => {

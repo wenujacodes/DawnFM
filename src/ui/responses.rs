@@ -424,6 +424,7 @@ impl App {
                 self.library_artists = Some(a);
                 self.loading = false;
             }
+            Resp::DownloadDeleted => self.toast("Download deleted"),
             Resp::Downloaded { title, path } => {
                 log::info!("downloaded to {}", path.display());
                 self.toast(format!("Downloaded \u{201c}{title}\u{201d}"));

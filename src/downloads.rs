@@ -17,9 +17,21 @@ use crate::model::Track;
 use crate::lyrics::{Lyrics, LyricsSet, Sync};
 use crate::stream::Shared;
 
+mod removal;
+pub use removal::delete_download;
+pub(crate) use removal::{cache_generation, write_cache};
+#[cfg(any(windows, target_os = "macos"))]
+pub use removal::uninstall_downloads;
+
+// Serialize file/index changes, including late cover or lyric results during deletion.
+static SAVE: Mutex<()> = Mutex::new(());
+
 #[derive(Clone, Serialize, Deserialize)]
 struct Entry {
     path: PathBuf,
+    /// Avoid deleting a different file later placed at the same path.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    saved_file: Option<(u64, std::time::SystemTime)>,
     duration_ms: u64,
     loudness_db: Option<f32>,
     /// A song version: the music video it was downloaded for, and the song, so that
@@ -428,6 +440,10 @@ pub(crate) async fn save_lyrics(audio: PathBuf, id: &str, set: &LyricsSet) {
     let id = id.to_owned();
     let lyrics = lyrics.clone();
     let _ = tokio::task::spawn_blocking(move || {
+        let _save = SAVE.lock_unpoisoned();
+        if !audio.is_file() {
+            return;
+        }
         if read_lyrics(&audio, &id).is_some_and(|s| s.sources[0].sync >= lyrics.sync) {
             return;
         }
@@ -464,6 +480,13 @@ fn jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
 }
 
 pub(crate) fn save_cover(audio: &Path, bytes: &[u8]) {
+    let _save = SAVE.lock_unpoisoned();
+    if audio.is_file() {
+        write_cover(audio, bytes);
+    }
+}
+
+fn write_cover(audio: &Path, bytes: &[u8]) {
     if let Some(data) = jpeg(bytes)
         && let Err(e) = write_companion(&companion(audio, "cover.jpg"), &data)
     {
@@ -482,7 +505,6 @@ pub fn open(video_id: &str) -> Option<Arc<Shared>> {
 /// Write a downloaded song into the folder and remember it. Returns the file.
 /// `stands_for`: the music video `t` is the song version of.
 pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>, cover: Option<Vec<u8>>, stands_for: Option<String>) -> anyhow::Result<PathBuf> {
-    static SAVE: Mutex<()> = Mutex::new(());
     let _save = SAVE.lock_unpoisoned();
     let folder = folder();
     std::fs::create_dir_all(&folder)?;
@@ -508,7 +530,7 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
         .map_err(|e| log::warn!("couldn't tag {}: {e:#}", path.display())).is_ok();
     std::fs::rename(&part, &path)?;
     if !tagged && let Some(bytes) = cover {
-        save_cover(&path, &bytes);
+        write_cover(&path, &bytes);
     }
     let mut st = STATE.write_unpoisoned();
     // Every entry keeps its song, so the Downloads page can list it later.
@@ -520,7 +542,8 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
         });
     }
     index_cover(&mut st.covers, t);
-    st.index.insert(t.id.clone(), Entry { path: path.clone(), duration_ms, loudness_db, stands_for, song });
+    let saved_file = std::fs::metadata(&path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
+    st.index.insert(t.id.clone(), Entry { path: path.clone(), saved_file, duration_ms, loudness_db, stands_for, song });
     if let Ok(json) = serde_json::to_vec(&st.index) {
         let _ = std::fs::write(&st.file, json);
     }
@@ -592,7 +615,7 @@ mod tests {
         assert_eq!(file_stem(&track("...", Vec::new())), "abc");
     }
 
-    fn test_track(id: &str) -> Track {
+    pub(super) fn test_track(id: &str) -> Track {
         Track {
             id: id.into(),
             title: "Song".into(),
@@ -610,7 +633,7 @@ mod tests {
     #[test]
     fn old_downloads_fill_only_missing_duration_and_leave_unknown_plays_hidden() {
         let mut entry = Entry {
-            path: "song.m4a".into(), duration_ms: 165_900, loudness_db: None,
+            path: "song.m4a".into(), saved_file: None, duration_ms: 165_900, loudness_db: None,
             stands_for: None, song: Some(test_track("one")),
         };
         let track = entry.track().unwrap();

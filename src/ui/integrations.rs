@@ -305,6 +305,7 @@ impl App {
     pub(super) fn fetch_media_cover(&self, video_id: String, url: String) {
         let (slot, b) = (self.media_cover.clone(), self.backend.clone());
         let dir = self.backend.data_dir().join("media-cover");
+        let generation = crate::downloads::cache_generation();
         self.backend.spawn(async move {
             let res = async {
                 let bytes = b.http().get(&url).send().await?.error_for_status()?.bytes().await?;
@@ -312,7 +313,7 @@ impl App {
                 let _ = std::fs::remove_dir_all(&dir);
                 std::fs::create_dir_all(&dir)?;
                 let path = dir.join(format!("{video_id}.jpg"));
-                std::fs::write(&path, &bytes)?;
+                anyhow::ensure!(crate::downloads::write_cache(generation, &path, &bytes), "media cover not cached");
                 anyhow::Ok(path)
             }
             .await;
