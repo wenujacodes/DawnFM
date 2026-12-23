@@ -1277,6 +1277,12 @@ pub fn soft_shadow(ui: &Ui, rect: Rect, radius: f32, blur: f32, alpha: f32) {
     ui.painter().add(s.as_shape(rect, CornerRadius::same(radius as u8)));
 }
 
+/// Soft coloured glow around a rounded rect (e.g. the album cover's artwork tint).
+pub fn soft_glow(ui: &Ui, rect: Rect, radius: f32, blur: f32, color: Color32, alpha: f32) {
+    let s = egui::epaint::Shadow { offset: [0, 0], blur: blur as u8, spread: 0, color: theme::with_alpha(color, alpha) };
+    ui.painter().add(s.as_shape(rect, CornerRadius::same(radius as u8)));
+}
+
 /// What's playing, published by the app each frame so cards can show a pause button
 /// on the item that's playing.
 #[derive(Clone, Default)]
@@ -1549,6 +1555,8 @@ pub struct RowOpts {
     pub drag_handle: bool,
     /// Alternating row background tint for visual clarity across song lists.
     pub alt: bool,
+    /// Redesigned album/playlist row treatment: soft hover pill and quieter dividers.
+    pub refined: bool,
     /// Use plain high-contrast white/black text (for Queue Manager over dynamic backgrounds).
     pub plain_text: bool,
 }
@@ -1901,9 +1909,19 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     let resp = resp.on_hover_cursor(cursor);
     let h = if base.contains_pointer() { 1.0 } else { 0.0 };
     let highlighted = o.current || o.selected == Some(true);
+    let row_pill = if o.refined { rect.shrink2(vec2(4.0, 1.0)) } else { rect };
+    let row_radius = if o.refined { 10.0 } else { 8.0 };
+    if o.refined && !highlighted && o.selected.is_none() && !o.is_dragged {
+        let hover_a = theme::anim_bool(ui.ctx(), base.id.with("row-hover"), base.contains_pointer(), 0.12);
+        if hover_a > 0.001 {
+            ui.painter().rect_filled(row_pill, row_radius, theme::glass(0.05 * hover_a));
+        }
+    }
     if !highlighted {
         let divider = if o.plain_text {
             theme::with_alpha(theme::mix_color(Color32::WHITE, Color32::BLACK), 0.10)
+        } else if o.refined {
+            theme::glass(0.055)
         } else {
             theme::glass(0.08)
         };
@@ -1914,12 +1932,17 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     // the song fades out while the next one fades in, instead of the two cutting over.
     let current_a = theme::anim_bool(ui.ctx(), base.id.with("current"), o.current, 0.16);
     if current_a > 0.001 {
-        ui.painter().rect_filled(rect, 8.0, theme::glass(0.07 * current_a));
+        if o.refined {
+            ui.painter().rect_filled(row_pill, row_radius, theme::glass(0.055 * current_a));
+            ui.painter().rect_filled(row_pill, row_radius, theme::with_alpha(o.accent, 0.11 * current_a));
+        } else {
+            ui.painter().rect_filled(rect, 8.0, theme::glass(0.07 * current_a));
+        }
     }
     if o.is_dragged {
         ui.painter().rect(
-            rect,
-            8.0,
+            row_pill,
+            row_radius,
             theme::glass(0.10),
             egui::Stroke::new(1.0, theme::with_alpha(o.accent, 0.45)),
             egui::StrokeKind::Inside,
@@ -1928,12 +1951,12 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     // While selecting, the cover only shows the song (clicks pick) and picked rows are tinted.
     let h = if o.selected.is_some() { 0.0 } else { h };
     if o.selected == Some(true) {
-        ui.painter().rect_filled(rect, 8.0, theme::with_alpha(o.accent, 0.14));
+        ui.painter().rect_filled(row_pill, row_radius, theme::with_alpha(o.accent, 0.14));
     }
     if o.pick {
         let p = if resp.hovered() { 1.0 } else { 0.0 };
         if p > 0.0 {
-            ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.5, theme::with_alpha(o.accent, p)), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(row_pill, row_radius, egui::Stroke::new(1.5, theme::with_alpha(o.accent, p)), egui::StrokeKind::Inside);
         }
     }
     let mut x = rect.left() + 10.0;

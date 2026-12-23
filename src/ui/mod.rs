@@ -538,6 +538,8 @@ pub struct App {
     home_gradient: bool,
     home_gradient_ytm: bool,
     home_gradient_spotify: bool,
+    /// Redesigned album/playlist pages: richer artwork backdrop, larger header, refined rows.
+    collection_redesign: bool,
     /// Crossfade between songs, and over how many seconds.
     crossfade: bool,
     /// DJ-style handoff: the next song eases in under the last one (see `audio::Ramp`).
@@ -775,6 +777,7 @@ impl App {
         } else {
             true
         };
+        let collection_redesign = get("collection_redesign").is_none_or(|v| v == "1");
         if spotify_mode {
             if spotify_user.is_some() {
                 backend.request(Req::SpotifyHome);
@@ -1006,6 +1009,7 @@ impl App {
             home_gradient: if spotify_mode { home_gradient_spotify } else { home_gradient_ytm },
             home_gradient_ytm,
             home_gradient_spotify,
+            collection_redesign,
             crossfade: get("crossfade").is_none_or(|v| v == "1"),
             automix: get("automix").is_some_and(|v| v == "1"),
             handoff: false,
@@ -1272,10 +1276,14 @@ impl App {
             Page::Search(q) if !q.trim().is_empty() && self.search.as_ref().is_none_or(|s| &s.query != q) => Some(self.search_req(q.clone())),
             Page::Album(id) | Page::Playlist(id) => {
                 let is_album = matches!(self.page, Page::Album(_));
-                if is_album {
+                if is_album || self.collection_redesign {
                     let thumbs = self.opened(id).map(|o| o.c.thumbs.clone());
                     if let Some(thumbs) = thumbs {
-                        self.request_album_art(id, &thumbs);
+                        if is_album {
+                            self.request_album_art(id, &thumbs);
+                        } else {
+                            self.request_playlist_art(id, &thumbs);
+                        }
                     }
                 }
                 self.visit_list(id, is_album);
@@ -1614,13 +1622,20 @@ impl App {
     }
 
     pub(super) fn request_album_art(&mut self, id: &str, thumbs: &[crate::model::Thumb]) {
-        let key = format!("album:{id}");
-        if self.art_colors.contains_key(&key) || self.art_waiting.contains(&key) {
+        self.request_collection_art(&format!("album:{id}"), thumbs);
+    }
+
+    pub(super) fn request_playlist_art(&mut self, id: &str, thumbs: &[crate::model::Thumb]) {
+        self.request_collection_art(&format!("playlist:{id}"), thumbs);
+    }
+
+    fn request_collection_art(&mut self, key: &str, thumbs: &[crate::model::Thumb]) {
+        if self.art_colors.contains_key(key) || self.art_waiting.contains(key) {
             return;
         }
         if let Some(t) = crate::model::pick_thumb(thumbs, 544).or_else(|| thumbs.first()) {
-            self.art_waiting.insert(key.clone());
-            self.backend.request(crate::backend::Req::Art { key, url: t.url.clone() });
+            self.art_waiting.insert(key.to_owned());
+            self.backend.request(crate::backend::Req::Art { key: key.to_owned(), url: t.url.clone() });
         }
     }
 
@@ -1892,9 +1907,11 @@ impl App {
         }
 
         // Only tint background for Artist and Album pages matching that page's artwork
+        // (and playlists when the redesigned collection pages are on).
         let page_dom = match &self.page {
             Page::Album(id) => self.art_colors.get(&format!("album:{id}")).copied(),
             Page::Artist(id) => self.art_colors.get(&format!("artist:{id}")).copied(),
+            Page::Playlist(id) if self.collection_redesign => self.art_colors.get(&format!("playlist:{id}")).copied(),
             _ => None,
         };
 
@@ -1911,20 +1928,35 @@ impl App {
             return base_default;
         }
 
+        let rich = self.collection_redesign && matches!(self.page, Page::Album(_) | Page::Playlist(_));
+
         if is_light {
             // Fresh, clean pastel ambient wash on light mode background
-            let light_s = (0.06 + 0.06 * s).clamp(0.06, 0.12);
+            let light_s = if rich {
+                (0.10 + 0.08 * s).clamp(0.10, 0.18)
+            } else {
+                (0.06 + 0.06 * s).clamp(0.06, 0.12)
+            };
             let light_v = (0.98 - 0.02 * s).clamp(0.95, 0.99);
             let (pr, pg, pb) = hsv_to_rgb(h_deg / 360.0, light_s, light_v);
             let (br, bg, bb) = (246.0 / 255.0, 244.0 / 255.0, 248.0 / 255.0);
-            let lr = ((br * 0.45 + pr * 0.55) * 255.0).round().clamp(220.0, 255.0) as u8;
-            let lg = ((bg * 0.45 + pg * 0.55) * 255.0).round().clamp(220.0, 255.0) as u8;
-            let lb = ((bb * 0.45 + pb * 0.55) * 255.0).round().clamp(220.0, 255.0) as u8;
+            let art_mix = if rich { 0.65 } else { 0.55 };
+            let lr = ((br * (1.0 - art_mix) + pr * art_mix) * 255.0).round().clamp(220.0, 255.0) as u8;
+            let lg = ((bg * (1.0 - art_mix) + pg * art_mix) * 255.0).round().clamp(220.0, 255.0) as u8;
+            let lb = ((bb * (1.0 - art_mix) + pb * art_mix) * 255.0).round().clamp(220.0, 255.0) as u8;
             Color32::from_rgb(lr, lg, lb)
         } else {
             // Rich, authentic dark tint preserving true artwork hue without distorting blues or snapping to green.
-            let dark_s = (0.38 + 0.44 * s).clamp(0.38, 0.80);
-            let dark_v = (0.19 + 0.08 * s).clamp(0.19, 0.27);
+            let dark_s = if rich {
+                (0.45 + 0.42 * s).clamp(0.45, 0.87)
+            } else {
+                (0.38 + 0.44 * s).clamp(0.38, 0.80)
+            };
+            let dark_v = if rich {
+                (0.22 + 0.10 * s).clamp(0.22, 0.32)
+            } else {
+                (0.19 + 0.08 * s).clamp(0.19, 0.27)
+            };
             let (dr, dg, db) = hsv_to_rgb(h_deg / 360.0, dark_s, dark_v);
             Color32::from_rgb(
                 (dr * 255.0).round() as u8,
@@ -1980,6 +2012,7 @@ impl App {
         let key = match &self.page {
             Page::Album(id) => format!("album:{id}"),
             Page::Artist(id) => format!("artist:{id}"),
+            Page::Playlist(id) if self.collection_redesign => format!("playlist:{id}"),
             Page::Home => {
                 self.request_home_art();
                 let Some(k) = self.home_backdrop_key.clone() else {
@@ -2010,20 +2043,25 @@ impl App {
 
         let light_mix = theme::light_mix();
         let p = painter.with_clip_rect(area);
-        let glow_h = (area.height() * 0.90).clamp(520.0, 840.0).min(area.height());
+        let rich = self.collection_redesign && matches!(self.page, Page::Album(_) | Page::Playlist(_));
+        let glow_h = if rich {
+            (area.height() * 1.0).clamp(600.0, 920.0).min(area.height())
+        } else {
+            (area.height() * 0.90).clamp(520.0, 840.0).min(area.height())
+        };
         if is_home && home_transition < 1.0 {
             if let Some((previous, _)) = self.home_backdrop_previous.clone()
                 && let Some(tex) = self.blurred_art_tex(ctx, &previous)
             {
                 let previous_loaded = self.art_loaded_at.get(&previous).copied().unwrap_or(now);
                 let previous_fade = theme::ease_out(((now - previous_loaded) / 0.65).clamp(0.0, 1.0) as f32);
-                Self::paint_backdrop_gradient(&p, area, glow_h, &tex, previous_fade * theme::ease_out(home_vis) * (1.0 - home_transition), light_mix, true, now, false);
+                Self::paint_backdrop_gradient(&p, area, glow_h, &tex, previous_fade * theme::ease_out(home_vis) * (1.0 - home_transition), light_mix, true, false, now, false);
             }
         } else if is_home {
             self.home_backdrop_previous = None;
         }
         if let Some(tex) = self.blurred_art_tex(ctx, &key) {
-            Self::paint_backdrop_gradient(&p, area, glow_h, &tex, fade, light_mix, is_home, now, self.playing());
+            Self::paint_backdrop_gradient(&p, area, glow_h, &tex, fade, light_mix, is_home, rich, now, self.playing());
         }
 
         // Smooth ambient halo softly blending across the top of the page (never blue on Home).
@@ -2037,8 +2075,20 @@ impl App {
             let rad_x = (area.width() * 0.65).clamp(420.0, 820.0);
             let rad_y = glow_h * 0.55;
             let mut halo = egui::Mesh::default();
-            let dark_a = if is_home { 0.14 } else { 0.17 };
-            let light_a = if is_home { 0.16 } else { 0.12 };
+            let dark_a = if is_home {
+                0.14
+            } else if rich {
+                0.24
+            } else {
+                0.17
+            };
+            let light_a = if is_home {
+                0.16
+            } else if rich {
+                0.16
+            } else {
+                0.12
+            };
             let halo_alpha = (dark_a + (light_a - dark_a) * light_mix) * fade * breath;
             halo.colored_vertex(center, theme::with_alpha(warm_acc, halo_alpha));
             const SEGS: usize = 36;
@@ -2064,6 +2114,7 @@ fn paint_backdrop_gradient(
     fade: f32,
     light_mix: f32,
     is_home: bool,
+    rich: bool,
     now: f64,
     playing: bool,
 ) {
@@ -2078,7 +2129,13 @@ fn paint_backdrop_gradient(
     let v0 = (0.08 + dy).clamp(0.02, 0.20);
     let v1 = (0.92 + dy).clamp(0.80, 0.98);
     let wash = egui::Rect::from_min_max(area.min, egui::pos2(area.right(), area.top() + glow_h));
-    let (dark_a, light_a) = if is_home { (0.48f32, 0.34f32) } else { (0.50f32, 0.30f32) };
+    let (dark_a, light_a) = if is_home {
+        (0.48f32, 0.34f32)
+    } else if rich {
+        (0.64f32, 0.42f32)
+    } else {
+        (0.50f32, 0.30f32)
+    };
     let max_a = dark_a + (light_a - dark_a) * light_mix;
     const ROWS: usize = 12;
     let xs = [0.0f32, 0.5, 1.0];
@@ -2457,7 +2514,12 @@ impl eframe::App for App {
             // The playing row's bars need a steady, full rate to read as smooth; 30 fps
             // behind other windows.
             ctx.request_repaint_after(Duration::from_millis(if focused { 16 } else { 33 }));
-        } else if playing && (shell::pages_bg_moves(self.look()) || (self.look().id == crate::preset::DEFAULT_ID && matches!(self.page, Page::Album(_) | Page::Artist(_)))) {
+        } else if playing
+            && (shell::pages_bg_moves(self.look())
+                || (self.look().id == crate::preset::DEFAULT_ID
+                    && (matches!(self.page, Page::Album(_) | Page::Artist(_))
+                        || (self.collection_redesign && matches!(self.page, Page::Playlist(_))))))
+        {
             ctx.request_repaint_after(Duration::from_millis(66));
         } else if playing || self.buffering {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -2928,6 +2990,7 @@ impl eframe::App for App {
         storage.set_string("home_gradient_spotify", b(self.home_gradient_spotify));
         storage.set_string("home_gradient_ytm_chosen", "1".to_owned());
         storage.set_string("home_gradient_spotify_chosen_v2", "1".to_owned());
+        storage.set_string("collection_redesign", b(self.collection_redesign));
         storage.set_string("signature_api", self.signature_api.clone());
         storage.set_string("hires_source", self.hires_sources.join("\n"));
         storage.set_string("prefer_atmos", b(self.prefer_atmos));

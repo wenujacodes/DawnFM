@@ -1517,6 +1517,7 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 added_by: by.get(&t.id).cloned(),
                 recommended: app.queue.is_recommendation(i),
                 alt: k % 2 == 0,
+                refined: false,
                 plain_text: true,
                 ..rows.opts(liked, t, None, false)
             };

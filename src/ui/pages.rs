@@ -127,6 +127,7 @@ pub(super) struct Rows {
     playing: bool,
     accent: Color32,
     now: f64,
+    refined: bool,
 }
 
 impl Rows {
@@ -136,6 +137,7 @@ impl Rows {
             playing: app.audio.status.playing.load(Ordering::Relaxed),
             accent: app.accent_color(),
             now,
+            refined: app.collection_redesign,
         }
     }
 
@@ -163,6 +165,7 @@ impl Rows {
             draggable: false,
             drag_handle: false,
             alt: false,
+            refined: self.refined,
             plain_text: false,
         }
     }
@@ -199,18 +202,23 @@ fn placeholder_collection(app: &mut App, ui: &mut Ui, now: f64) {
     let skeleton = |ui: &Ui, r: Rect, radius: f32| {
         widgets::skeleton_rect(ui, r, radius, now);
     };
-    let side = (ui.available_width() * 0.3).clamp(200.0, 300.0);
+    let redesign = app.collection_redesign;
+    let side = if redesign {
+        (ui.available_width() * 0.30).clamp(220.0, 320.0)
+    } else {
+        (ui.available_width() * 0.3).clamp(200.0, 300.0)
+    };
     ui.add_space(18.0);
     ui.horizontal_top(|ui| {
         let (img, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-        let radius = theme::card_radius() + 2.0;
+        let radius = theme::card_radius() + if redesign { 4.0 } else { 2.0 };
         skeleton(ui, img, radius);
 
-        ui.add_space(28.0);
+        ui.add_space(if redesign { 32.0 } else { 28.0 });
         ui.vertical(|ui| {
             ui.add_space((side - 200.0).max(6.0));
             let title_w = (ui.available_width() * 0.55).clamp(200.0, 380.0);
-            let (title_r, _) = ui.allocate_exact_size(vec2(title_w, 32.0), Sense::hover());
+            let (title_r, _) = ui.allocate_exact_size(vec2(title_w, if redesign { 40.0 } else { 32.0 }), Sense::hover());
             skeleton(ui, title_r, 6.0);
 
             ui.add_space(14.0);
@@ -2112,9 +2120,14 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         placeholder_collection(app, ui, now);
         return;
     }
-    let album_thumbs = app.opened(id).filter(|o| o.c.is_album).map(|o| o.c.thumbs.clone());
-    if let Some(thumbs) = &album_thumbs {
-        app.request_album_art(id, thumbs);
+    let redesign = app.collection_redesign;
+    let coll_thumbs = app.opened(id).map(|o| (o.c.is_album, o.c.thumbs.clone()));
+    if let Some((is_album, thumbs)) = &coll_thumbs {
+        if *is_album {
+            app.request_album_art(id, thumbs);
+        } else if redesign {
+            app.request_playlist_art(id, thumbs);
+        }
     }
     let rows = Rows::new(app, now);
     // The header's motion sleeve, asked for before the release is borrowed below.
@@ -2131,9 +2144,19 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         app.backend.request(crate::backend::Req::ArtistPhoto(aid.clone()));
     }
     // The cover: a little under a third of the page, as in Music.
-    let side = (ui.available_width() * 0.3).clamp(200.0, 300.0);
+    let side = if redesign {
+        (ui.available_width() * 0.30).clamp(220.0, 320.0)
+    } else {
+        (ui.available_width() * 0.3).clamp(200.0, 300.0)
+    };
     let px = (side * ui.ctx().pixels_per_point()).round().max(256.0) as u32;
     let sprite = app.apple_sprite(ui.ctx(), &release, &artist, px);
+    let art_key = if coll_thumbs.as_ref().is_some_and(|(is_album, _)| *is_album) {
+        format!("album:{id}")
+    } else {
+        format!("playlist:{id}")
+    };
+    let cover_tint = app.art_colors.get(&art_key).copied();
     let Some(o) = app.lists.get(id) else { return };
     let (c, more) = (&o.c, app.receiving(id));
     let acts = &mut app.actions;
@@ -2183,7 +2206,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         ui.add_space(8.0);
         Some(rect)
     } else {
-        ui.add_space(30.0);
+        ui.add_space(if redesign { 24.0 } else { 30.0 });
         None
     };
     let show_mix = !app.spotify_mode && is_album && !crate::spotify::is_spotify_id(id) && save_id.is_some();
@@ -2204,17 +2227,23 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let (play_rect, playback_controls) = ui.horizontal_top(|ui| {
         if !is_liked {
             let (img, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-            let radius = theme::card_radius() + 2.0;
+            let radius = theme::card_radius() + if redesign { 4.0 } else { 2.0 };
             // Light mode needs a far softer shadow: the dark one reads as a grey halo.
             let blur = theme::mix_f32(56.0, 30.0);
             let alpha = theme::mix_f32(0.28, 0.10);
+            if redesign {
+                let tint = cover_tint
+                    .filter(|c| c.r() as u16 + c.g() as u16 + c.b() as u16 > 90)
+                    .unwrap_or_else(|| rows.accent);
+                widgets::soft_glow(ui, img, radius, 68.0, tint, theme::mix_f32(0.32, 0.14));
+            }
             widgets::soft_shadow(ui, img, radius, blur, alpha);
             paint_cover(ui, img, &c.thumbs, radius, 1.0);
             if let Some(s) = &sprite {
                 widgets::paint_motion(ui, img, radius, s);
             }
             ui.painter().rect_stroke(img, radius, egui::Stroke::new(1.0, theme::glass(0.08)), egui::StrokeKind::Inside);
-            ui.add_space(28.0);
+            ui.add_space(if redesign { 32.0 } else { 28.0 });
         }
         ui.vertical(|ui| {
             // Bottom-aligned with the cover, as in Music: title, artist, kind and year, buttons.
@@ -2223,26 +2252,29 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             if !is_liked {
                 ui.add_space((side - 200.0).max(6.0) + if auto { 42.0 } else { 0.0 });
             }
-            let title = widgets::galley_wrapped(ui, &c.title, theme::bold(34.0), theme::text(), ui.available_width(), 2);
+            let title_size = if redesign { 40.0 } else { 34.0 };
+            let title = widgets::galley_wrapped(ui, &c.title, theme::bold(title_size), theme::text(), ui.available_width(), 2);
             ui.label(title);
             if !auto {
-                ui.add_space(8.0);
+                ui.add_space(if redesign { 10.0 } else { 8.0 });
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
                     if let Some(a) = c.artists.first() {
                         let sense = if a.id.is_some() { Sense::click() } else { Sense::hover() };
-                        let (r, avatar) = ui.allocate_exact_size(Vec2::splat(34.0), sense);
+                        let avatar_size = if redesign { 32.0 } else { 34.0 };
+                        let (r, avatar) = ui.allocate_exact_size(Vec2::splat(avatar_size), sense);
                         let avatar = if a.id.is_some() {
                             named(avatar, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand)
                         } else {
                             avatar
                         };
-                        ui.painter().circle_filled(r.center(), 17.0, theme::glass(0.10));
+                        let avatar_r = avatar_size * 0.5;
+                        ui.painter().circle_filled(r.center(), avatar_r, theme::glass(0.10));
                         match photo {
-                            Some(t) => paint_cover(ui, r, t, 17.0, 1.0),
+                            Some(t) => paint_cover(ui, r, t, avatar_r, 1.0),
                             None => widgets::icon_at(ui, r.center(), icon::CIRCLE_USER, 18.0, theme::text_dim()),
                         }
-                        let name = widgets::galley(ui, &a.name, theme::semibold(20.0), theme::text(), 360.0);
+                        let name = widgets::galley(ui, &a.name, theme::semibold(if redesign { 19.0 } else { 20.0 }), theme::text(), 360.0);
                         let (nr, resp) = ui.allocate_exact_size(name.size(), sense);
                         let resp = if a.id.is_some() {
                             named(resp, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2265,10 +2297,10 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     }
                 });
             }
-            ui.add_space(8.0);
-            let meta_col = theme::lerp_color(theme::text_dim(), theme::text(), 0.5);
-            ui.label(RichText::new(header_meta(c)).font(theme::semibold(13.0)).color(meta_col));
-            ui.add_space(16.0);
+            ui.add_space(if redesign { 10.0 } else { 8.0 });
+            let meta_col = theme::lerp_color(theme::text_dim(), theme::text(), if redesign { 0.72 } else { 0.5 });
+            ui.label(RichText::new(header_meta(c)).font(theme::semibold(if redesign { 13.5 } else { 13.0 })).color(meta_col));
+            ui.add_space(if redesign { 20.0 } else { 16.0 });
             let round_actions = collection_round_buttons(ui.available_width(), full_buttons_w);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(if round_actions { 8.0 } else { 10.0 }, 0.0);
@@ -4215,6 +4247,15 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 app.home_gradient_ytm = app.home_gradient;
             }
         });
+        divider(ui);
+        setting_row(
+            ui,
+            "Album & playlist redesign",
+            Some("Larger artwork header, artwork-tinted backdrop, and refined song rows. Turn off to restore the classic layout."),
+            |ui| {
+                toggle(ui, &mut app.collection_redesign, "Album & playlist redesign");
+            },
+        );
     });
 }
 

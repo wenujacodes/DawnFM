@@ -102,6 +102,8 @@ impl App {
 
         if c.is_album {
             self.request_album_art(&c.id, &c.thumbs);
+        } else if self.collection_redesign {
+            self.request_playlist_art(&c.id, &c.thumbs);
         }
 
         let id = c.id.clone();
