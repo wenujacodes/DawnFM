@@ -381,7 +381,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
         let fg_base = if bg_light { Color32::from_rgb(0x18, 0x14, 0x1c) } else { Color32::WHITE };
 
         // 1. Top-left pill beside macOS traffic lights: [ Close (X)  Fullscreen ] (single undivided 72×32 capsule)
-        let tl_x = area.left() + if is_fullscreen || cfg!(windows) { 20.0 } else { 86.0 };
+        let tl_x = area.left() + if is_fullscreen || cfg!(windows) { 20.0 } else { theme::BESIDE_TRAFFIC_LIGHTS };
         let tl_w = if cfg!(windows) { 32.0 } else { 72.0 };
         let tl_rect = Rect::from_min_size(pos2(tl_x, header_top), vec2(tl_w, 32.0));
         ui.ctx().data_mut(|d| d.insert_temp(egui::Id::unique("np-top-left-rect"), tl_rect));
