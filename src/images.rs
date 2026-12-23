@@ -158,11 +158,16 @@ fn disk_path(dir: &std::path::Path, uri: &str) -> std::path::PathBuf {
     dir.join(format!("{:016x}", h.finish()))
 }
 
+pub(crate) fn is_thumbnail(path: &std::path::Path) -> bool {
+    path.file_name().and_then(|s| s.to_str()).is_some_and(|s| s.len() == 16 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Keep the disk cache under its budget, dropping the least recently used files.
 fn trim(dir: &std::path::Path) {
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     let mut files: Vec<_> = rd
         .flatten()
+        .filter(|f| is_thumbnail(&f.path()))
         .filter_map(|f| {
             let m = f.metadata().ok()?;
             Some((m.modified().ok()?, m.len(), f.path()))
@@ -240,24 +245,28 @@ impl BytesLoader for HttpImages {
         let (http, cache, uri, backend) =
             (self.backend.http(), self.cache.clone(), uri.to_owned(), self.backend.clone());
         self.backend.spawn(async move {
-            let res = async {
-                let resp = http.get(&uri).send().await?.error_for_status()?;
-                let mime = resp
-                    .headers()
-                    .get(reqwest::header::CONTENT_TYPE)
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned);
-                Ok::<_, reqwest::Error>((resp.bytes().await?, mime))
-            }
-            .await;
-            let entry = match res {
-                Ok((bytes, mime)) => {
-                    if bytes.len() <= DISK_MAX_FILE {
-                        let _ = std::fs::write(&file, &bytes);
-                    }
-                    Entry::Ready(Arc::from(&bytes[..]), mime)
+            let entry = if let Some(bytes) = crate::downloads::offline_cover(&uri).await {
+                Entry::Ready(Arc::from(bytes), None)
+            } else {
+                let res = async {
+                    let resp = http.get(&uri).send().await?.error_for_status()?;
+                    let mime = resp
+                        .headers()
+                        .get(reqwest::header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_owned);
+                    Ok::<_, reqwest::Error>((resp.bytes().await?, mime))
                 }
-                Err(e) => Entry::Failed(e.to_string(), Instant::now()),
+                .await;
+                match res {
+                    Ok((bytes, mime)) => {
+                        if bytes.len() <= DISK_MAX_FILE {
+                            let _ = std::fs::write(&file, &bytes);
+                        }
+                        Entry::Ready(Arc::from(&bytes[..]), mime)
+                    }
+                    Err(e) => Entry::Failed(e.to_string(), Instant::now()),
+                }
             };
             // Only store if not forgotten while in flight.
             let mut cache = cache.lock_unpoisoned();

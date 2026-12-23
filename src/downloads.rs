@@ -14,6 +14,7 @@ use std::sync::{Arc, LazyLock, Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 
 use crate::model::Track;
+use crate::lyrics::{Lyrics, LyricsSet, Sync};
 use crate::stream::Shared;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -30,15 +31,31 @@ struct Entry {
     song: Option<Track>,
 }
 
+impl Entry {
+    fn track(&self) -> Option<Track> {
+        let mut track = self.song.clone()?;
+        fill_duration(&mut track, self.duration_ms);
+        Some(track)
+    }
+}
+
+pub(crate) fn fill_duration(track: &mut Track, ms: u64) {
+    if track.duration.unwrap_or_default() == 0 {
+        track.duration = u32::try_from(ms / 1000).ok().filter(|&s| s > 0);
+    }
+}
+
 struct State {
     index: HashMap<String, Entry>,
+    // Thumbnails and the backdrop request different sizes of the same cover.
+    covers: HashMap<String, Vec<String>>,
     /// Where the index is saved (the data dir's downloads.json).
     file: PathBuf,
     folder: PathBuf,
 }
 
 static STATE: LazyLock<RwLock<State>> =
-    LazyLock::new(|| RwLock::new(State { index: HashMap::new(), file: PathBuf::new(), folder: default_folder() }));
+    LazyLock::new(|| RwLock::new(State { index: HashMap::new(), covers: HashMap::new(), file: PathBuf::new(), folder: default_folder() }));
 
 struct Active {
     track: Track,
@@ -284,6 +301,11 @@ pub fn init(data_dir: &Path, folder: &str) {
     let index = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
     let mut st = STATE.write_unpoisoned();
     st.index = index;
+    st.covers.clear();
+    let State { index, covers, .. } = &mut *st;
+    for track in index.values().filter_map(|e| e.song.as_ref()) {
+        index_cover(covers, track);
+    }
     st.file = file;
     st.folder = if folder.is_empty() { default_folder() } else { PathBuf::from(folder) };
 }
@@ -345,7 +367,7 @@ pub fn list() -> Vec<Track> {
         .filter(|e| e.path.is_file())
         .filter_map(|e| {
             let modified = std::fs::metadata(&e.path).and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-            e.song.clone().map(|t| (modified, t))
+            e.track().map(|t| (modified, t))
         })
         .collect();
     out.sort_by_key(|e| std::cmp::Reverse(e.0));
@@ -355,7 +377,96 @@ pub fn list() -> Vec<Track> {
 /// The downloaded song version of the music video `video_id`, if its file is still there.
 pub fn song_for(video_id: &str) -> Option<Track> {
     let st = STATE.read_unpoisoned();
-    st.index.values().find(|e| e.stands_for.as_deref() == Some(video_id) && e.path.is_file()).and_then(|e| e.song.clone())
+    st.index.values().find(|e| e.stands_for.as_deref() == Some(video_id) && e.path.is_file()).and_then(Entry::track)
+}
+
+fn index_cover(covers: &mut HashMap<String, Vec<String>>, track: &Track) {
+    for thumb in &track.thumbs {
+        let ids = covers.entry(crate::model::sized(&thumb.url, 1200)).or_default();
+        if !ids.contains(&track.id) {
+            ids.push(track.id.clone());
+        }
+    }
+}
+
+/// Optional files live beside the audio, outside the replaceable thumbnail and translation caches.
+fn companion(audio: &Path, kind: &str) -> PathBuf {
+    let mut path = audio.as_os_str().to_owned();
+    path.push(format!(".dawnfm.{kind}"));
+    path.into()
+}
+
+fn write_companion(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension(format!("part-{}", std::process::id()));
+    let mut file = std::fs::File::create_new(&tmp)?;
+    let result = file.write_all(bytes);
+    drop(file);
+    let result = result.and_then(|_| std::fs::rename(&tmp, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
+fn read_lyrics(audio: &Path, id: &str) -> Option<LyricsSet> {
+    let data = std::fs::read(companion(audio, "lyrics.json")).ok()?;
+    let (saved_id, lyrics): (String, Lyrics) = serde_json::from_slice(&data).ok()?;
+    (saved_id == id && lyrics.sync != Sync::None && !lyrics.lines.is_empty()).then(|| LyricsSet { sources: vec![lyrics] })
+}
+
+pub(crate) async fn offline_lyrics(id: &str) -> Option<LyricsSet> {
+    let audio = path(id)?;
+    let id = id.to_owned();
+    tokio::task::spawn_blocking(move || read_lyrics(&audio, &id)).await.ok().flatten()
+}
+
+pub(crate) async fn save_lyrics(audio: PathBuf, id: &str, set: &LyricsSet) {
+    let Some(lyrics) = set.sources.iter().filter(|l| l.sync != Sync::None).max_by_key(|l| l.sync) else { return };
+    let id = id.to_owned();
+    let lyrics = lyrics.clone();
+    let _ = tokio::task::spawn_blocking(move || {
+        if read_lyrics(&audio, &id).is_some_and(|s| s.sources[0].sync >= lyrics.sync) {
+            return;
+        }
+        if let Ok(bytes) = serde_json::to_vec(&(&id, lyrics))
+            && let Err(e) = write_companion(&companion(&audio, "lyrics.json"), &bytes)
+        {
+            log::warn!("couldn't save offline lyrics for {id}: {e}");
+        }
+    }).await;
+}
+
+fn read_cover(audio: &Path) -> Option<Vec<u8>> {
+    if audio.extension().is_some_and(|ext| ext == "m4a")
+        && let Ok(mut tag) = mp4ameta::Tag::read_from_path(audio)
+        && let Some(img) = tag.take_artwork()
+    {
+        return Some(img.data);
+    }
+    std::fs::read(companion(audio, "cover.jpg")).ok()
+}
+
+pub(crate) async fn offline_cover(url: &str) -> Option<Vec<u8>> {
+    let key = crate::model::sized(url, 1200);
+    let ids = STATE.read_unpoisoned().covers.get(&key)?.clone();
+    tokio::task::spawn_blocking(move || ids.iter().filter_map(|id| path(id)).find_map(|audio| read_cover(&audio))).await.ok().flatten()
+}
+
+// Google's resized artwork is often WebP, which M4A players don't support.
+fn jpeg(bytes: &[u8]) -> Option<Vec<u8>> {
+    let image = image::load_from_memory(bytes).ok()?.into_rgb8();
+    let mut out = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&image).ok()?;
+    Some(out)
+}
+
+pub(crate) fn save_cover(audio: &Path, bytes: &[u8]) {
+    if let Some(data) = jpeg(bytes)
+        && let Err(e) = write_companion(&companion(audio, "cover.jpg"), &data)
+    {
+        log::warn!("couldn't save offline artwork: {e}");
+    }
 }
 
 /// A downloaded song's audio, as a complete stream buffer for playback.
@@ -391,16 +502,22 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
         audio[8..12].copy_from_slice(b"M4A ");
     }
     std::fs::write(&part, &audio)?;
-    if ext == "m4a"
-        && let Err(e) = tag(&part, t, cover)
-    {
-        // Untagged audio still plays; keep it.
-        log::warn!("couldn't tag {}: {e:#}", path.display());
-    }
+    let tagged = ext == "m4a" && tag(&part, t, cover.as_deref())
+        .map_err(|e| log::warn!("couldn't tag {}: {e:#}", path.display())).is_ok();
     std::fs::rename(&part, &path)?;
+    if !tagged && let Some(bytes) = cover {
+        save_cover(&path, &bytes);
+    }
     let mut st = STATE.write_unpoisoned();
     // Every entry keeps its song, so the Downloads page can list it later.
     let song = Some(t.clone());
+    if st.index.contains_key(&t.id) {
+        st.covers.retain(|_, ids| {
+            ids.retain(|id| id != &t.id);
+            !ids.is_empty()
+        });
+    }
+    index_cover(&mut st.covers, t);
     st.index.insert(t.id.clone(), Entry { path: path.clone(), duration_ms, loudness_db, stands_for, song });
     if let Ok(json) = serde_json::to_vec(&st.index) {
         let _ = std::fs::write(&st.file, json);
@@ -418,7 +535,7 @@ fn file_stem(t: &Track) -> String {
     if clean.is_empty() { t.id.clone() } else { clean }
 }
 
-fn tag(path: &Path, t: &Track, cover: Option<Vec<u8>>) -> anyhow::Result<()> {
+fn tag(path: &Path, t: &Track, cover: Option<&[u8]>) -> anyhow::Result<()> {
     let mut tag = mp4ameta::Tag::read_from_path(path)?;
     tag.set_title(&t.title);
     for (i, a) in t.artists.iter().enumerate() {
@@ -438,9 +555,9 @@ fn tag(path: &Path, t: &Track, cover: Option<Vec<u8>>) -> anyhow::Result<()> {
         tag.set_track_number(n);
     }
     let img = cover.and_then(|c| match c.get(..4) {
-        Some([0xff, 0xd8, ..]) => Some(mp4ameta::Img::jpeg(c)),
-        Some([0x89, b'P', b'N', b'G']) => Some(mp4ameta::Img::png(c)),
-        _ => None,
+        Some([0xff, 0xd8, ..]) => Some(mp4ameta::Img::jpeg(c.to_vec())),
+        Some([0x89, b'P', b'N', b'G']) => Some(mp4ameta::Img::png(c.to_vec())),
+        _ => jpeg(c).map(mp4ameta::Img::jpeg),
     });
     if let Some(img) = img {
         tag.set_artwork(img);
@@ -486,6 +603,86 @@ mod tests {
             music_video: false,
             explicit: false,
         }
+    }
+
+    #[test]
+    fn old_downloads_fill_only_missing_duration_and_leave_unknown_plays_hidden() {
+        let mut entry = Entry {
+            path: "song.m4a".into(), duration_ms: 165_900, loudness_db: None,
+            stands_for: None, song: Some(test_track("one")),
+        };
+        let track = entry.track().unwrap();
+        assert_eq!(track.duration, Some(165));
+        assert_eq!(track.plays, None);
+        let saved = entry.song.as_mut().unwrap();
+        saved.plays = Some(1_100_000_000);
+        saved.duration = Some(166);
+        let track = entry.track().unwrap();
+        assert_eq!(track.duration, Some(166));
+        assert_eq!(track.plays, Some(1_100_000_000));
+        entry.song = Some(test_track("two"));
+        entry.duration_ms = 0;
+        assert_eq!(entry.track().unwrap().duration, None);
+    }
+
+    #[test]
+    fn cover_lookup_handles_resized_and_shared_album_art() {
+        let mut covers = HashMap::new();
+        let mut track = test_track("one");
+        let url = "https://lh3.googleusercontent.com/cover=s120";
+        track.thumbs.push(crate::model::Thumb { url: url.into(), width: 120, height: 120 });
+        index_cover(&mut covers, &track);
+        track.id = "two".into();
+        index_cover(&mut covers, &track);
+        let resized = crate::model::sized(url, 544);
+        assert_eq!(covers[&crate::model::sized(&resized, 1200)], ["one", "two"]);
+    }
+
+    #[tokio::test]
+    async fn offline_files_preserve_word_timing_and_do_not_modify_audio() {
+        use crate::lyrics::{Line, Part, Provider};
+        let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("dawnfm-offline-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let audio = dir.join("song.webm");
+        std::fs::write(&audio, b"original").unwrap();
+        let part = Part { start: 150, dur: 900, text: "Hello".into(), bg: false };
+        let line = Line { start: 150, dur: 900, text: part.text.clone(), parts: vec![part.clone()], ..Default::default() };
+        let lyrics = Lyrics::from_raw(Provider::Spotify, vec![line], None, vec![]).unwrap();
+        let id = "spotify:track:one";
+        save_lyrics(audio.clone(), id, &LyricsSet { sources: vec![lyrics] }).await;
+        let saved = read_lyrics(&audio, id).unwrap();
+        assert_eq!(saved.sources[0].sync, Sync::Word);
+        assert_eq!(saved.sources[0].lines[0].parts, [part]);
+        assert!(read_lyrics(&audio, "another").is_none());
+        let mut webp = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(8, 8).write_to(&mut webp, image::ImageFormat::WebP).unwrap();
+        save_cover(&audio, webp.get_ref());
+        assert_eq!(image::guess_format(&read_cover(&audio).unwrap()).unwrap(), image::ImageFormat::Jpeg);
+        assert_eq!(std::fs::read(audio).unwrap(), b"original");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn m4a_embeds_webp_as_jpeg() {
+        let nonce = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+        let dir = std::env::temp_dir().join(format!("dawnfm-cover-{}-{nonce}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let audio = dir.join("song.m4a");
+        let wav = dir.join("silence.wav");
+        // 100 ms of mono 16-bit PCM at 8 kHz.
+        let mut pcm = b"RIFF\x64\x06\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0\x40\x1f\0\0\x80\x3e\0\0\x02\0\x10\0data\x40\x06\0\0".to_vec();
+        pcm.resize(44 + 1600, 0);
+        std::fs::write(&wav, pcm).unwrap();
+        assert!(std::process::Command::new("/usr/bin/afconvert").args(["-f", "m4af", "-d", "aac"])
+            .arg(&wav).arg(&audio).status().unwrap().success());
+        let mut webp = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(8, 8).write_to(&mut webp, image::ImageFormat::WebP).unwrap();
+        tag(&audio, &test_track("one"), Some(webp.get_ref())).unwrap();
+        let bytes = read_cover(&audio).unwrap();
+        assert_eq!(image::guess_format(&bytes).unwrap(), image::ImageFormat::Jpeg);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

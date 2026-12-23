@@ -19,7 +19,7 @@ const LRCLIB_API: &str = "https://lrclib.net/api/";
 const LRCRED_API: &str = "https://lrc.red/";
 const UA: &str = concat!("DawnFM/", env!("CARGO_PKG_VERSION"), " (+https://github.com/wenujacodes/DawnFM)");
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Provider {
     YouTubeMusic,
     Spotify,
@@ -57,7 +57,7 @@ impl Provider {
 }
 
 /// How a set of lines is timed, decided from the lines themselves.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, serde::Serialize, serde::Deserialize)]
 pub enum Sync {
     None,
     Line,
@@ -65,7 +65,7 @@ pub enum Sync {
 }
 
 /// A timed piece of a line: a syllable, a word or several words.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Part {
     pub start: i32,
     pub dur: i32,
@@ -74,7 +74,7 @@ pub struct Part {
     pub bg: bool,
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 pub struct Line {
     pub start: i32,
     pub dur: i32,
@@ -98,7 +98,7 @@ impl Line {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub struct Lyrics {
     pub lines: Vec<Line>,
     pub sync: Sync,

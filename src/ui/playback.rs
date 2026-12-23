@@ -168,6 +168,10 @@ impl App {
     }
 
     fn prefetch_hi_res_cover(&self, track: &Track) {
+        // Local covers are loaded directly by the image loader and backdrop.
+        if crate::downloads::path(&track.id).is_some() {
+            return;
+        }
         let mut seen = std::collections::HashSet::new();
         let mut urls = Vec::new();
         for px in [1600, 1200, 960, 720, 544] {

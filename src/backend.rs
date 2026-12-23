@@ -962,10 +962,22 @@ impl Backend {
                     Resp::LyricsExtras { video_id, source, target, extras }
                 }
                 Req::Art { key, url } => {
-                    // The backdrop is a 64 px blur; fetch near that, not the 544 px art.
-                    let url = model::sized(&url, 2 * crate::art::SIZE);
-                    let bytes = self.http().get(&url).send().await?.error_for_status()?.bytes().await?;
-                    let art = tokio::task::spawn_blocking(move || crate::art::process(&bytes)).await??;
+                    let local = crate::downloads::offline_cover(&url).await;
+                    // Backfill artwork missing from older downloads without rewriting their audio.
+                    let missing = local.is_none().then(|| crate::downloads::path(&key)).flatten();
+                    let bytes = match local {
+                        Some(bytes) => bytes,
+                        None => {
+                            let px = if missing.is_some() { 1200 } else { 2 * crate::art::SIZE };
+                            self.http().get(model::sized(&url, px)).send().await?.error_for_status()?.bytes().await?.to_vec()
+                        }
+                    };
+                    let art = tokio::task::spawn_blocking(move || {
+                        if let Some(path) = missing {
+                            crate::downloads::save_cover(&path, &bytes);
+                        }
+                        crate::art::process(&bytes)
+                    }).await??;
                     Resp::Art { key, art }
                 }
                 Req::AppleArtist { id, name } => {
@@ -1405,10 +1417,23 @@ impl Backend {
 
     async fn handle_lyrics(&self, t: &Track) {
         let video_id = t.id.clone();
+        let lyrics = if let Some(saved) = crate::downloads::offline_lyrics(&video_id).await {
+            saved
+        } else {
+            let set = self.fetch_lyrics(t).await;
+            if let Some(audio) = crate::downloads::path(&video_id) {
+                crate::downloads::save_lyrics(audio, &video_id, &set).await;
+            }
+            set
+        };
+        let _ = self.tx.send(Resp::Lyrics { video_id, lyrics });
+        self.wake();
+    }
+
+    async fn fetch_lyrics(&self, t: &Track) -> LyricsSet {
+        let video_id = t.id.clone();
         if let Some(cached) = self.lyrics.get_recent(&video_id) {
-            let _ = self.tx.send(Resp::Lyrics { video_id, lyrics: cached });
-            self.wake();
-            return;
+            return cached;
         }
 
         let fail_env = std::env::var("YTM_LYRICS_FAIL").ok();
@@ -1474,9 +1499,10 @@ impl Backend {
         }
 
         let set = LyricsSet { sources: source.into_iter().collect() };
-        self.lyrics.insert_recent(video_id.clone(), set.clone());
-        let _ = self.tx.send(Resp::Lyrics { video_id, lyrics: set });
-        self.wake();
+        if !set.sources.is_empty() {
+            self.lyrics.insert_recent(video_id, set.clone());
+        }
+        set
     }
 
     /// Sign in with the youtube.com cookies the Google sign-in window hands over.
@@ -1874,7 +1900,13 @@ impl Backend {
         let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, false);
         job.set_stream(shared.clone());
         let stream_http = if s.ranging == stream::Ranging::Query { self.youtube_http() } else { self.http() };
-        stream::download(stream_http, s.url, s.user_agent, shared.clone(), Some(refresh), s.ranging).await;
+        let mut track = t.clone();
+        crate::downloads::fill_duration(&mut track, shared.duration_ms);
+        // Lyrics are optional: fetch alongside the audio and bound the wait for slow providers.
+        let (_, lyrics) = tokio::join!(
+            stream::download(stream_http, s.url, s.user_agent, shared.clone(), Some(refresh), s.ranging),
+            tokio::time::timeout(std::time::Duration::from_secs(12), self.fetch_lyrics(&track)),
+        );
         if let Some(e) = shared.error() {
             anyhow::bail!("{e}");
         }
@@ -1886,8 +1918,12 @@ impl Backend {
         if job.is_cancelled() {
             anyhow::bail!("download cancelled");
         }
-        let (t, duration_ms, loudness) = (t.clone(), shared.duration_ms, shared.loudness_db);
-        tokio::task::spawn_blocking(move || crate::downloads::save(&t, &audio, duration_ms, loudness, cover, for_video)).await?
+        let (duration_ms, loudness) = (shared.duration_ms, shared.loudness_db);
+        let path = tokio::task::spawn_blocking(move || crate::downloads::save(&track, &audio, duration_ms, loudness, cover, for_video)).await??;
+        if let Ok(set) = lyrics {
+            crate::downloads::save_lyrics(path.clone(), &t.id, &set).await;
+        }
+        Ok(path)
     }
 
     /// Downloads stay AAC for tagging. Auto and High can use the higher quality

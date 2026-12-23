@@ -199,9 +199,10 @@ fn is_cache_file(dir: &str, path: &Path) -> bool {
             .is_some_and(|s| s.len() == length && s.bytes().all(|b| b.is_ascii_hexdigit()))
     };
     match dir {
-        "thumbs" => hashed(path.file_name(), 16),
+        "thumbs" => crate::images::is_thumbnail(path),
         "motion" => path.extension() == Some(OsStr::new("mp4")) && hashed(path.file_stem(), 32),
-        "translations" => path.extension() == Some(OsStr::new("json")),
+        "translations" => path.extension() == Some(OsStr::new("json"))
+            && !path.as_os_str().to_string_lossy().ends_with(".dawnfm.lyrics.json"),
         _ => false,
     }
 }
@@ -230,6 +231,10 @@ mod tests {
         let old = thumbs.join("0123456789abcdef");
         let fresh = motion.join("0123456789abcdef0123456789abcdef.mp4");
         let download = thumbs.join("track.m4a");
+        let translations = root.0.join("translations");
+        fs::create_dir(&translations).unwrap();
+        let lyrics = translations.join("track.m4a.dawnfm.lyrics.json");
+        fs::write(&lyrics, b"offline lyrics").unwrap();
         let partial = fresh.with_extension("part");
         fs::write(&old, b"old artwork").unwrap();
         fs::write(&fresh, b"motion").unwrap();
@@ -252,6 +257,7 @@ mod tests {
         assert_eq!(scan(&root.0, Operation::Clear).unwrap(), 0);
         assert!(!fresh.exists());
         assert!(download.is_file());
+        assert!(lyrics.is_file());
         assert!(partial.is_file());
     }
 }
