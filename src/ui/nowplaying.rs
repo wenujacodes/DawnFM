@@ -718,35 +718,23 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
         Color32::from_white_alpha(225)
     };
 
-    let soft_shadow_inner = if bg_light {
-        Color32::from_black_alpha(10)
-    } else {
-        Color32::from_black_alpha(34)
-    };
-    let soft_shadow_outer = if bg_light {
-        Color32::from_black_alpha(5)
-    } else {
-        Color32::from_black_alpha(16)
+    let painter = ui.painter().clone();
+    let shadow = |view: &mut karaoke::View, g, at, blur, alpha| {
+        if let Some((tex, rect, uv)) = view.text_glow(painter.ctx(), g, at, blur) {
+            painter.image(tex, rect, uv, Color32::from_black_alpha(if bg_light { alpha / 3 } else { alpha }));
+        }
     };
 
     let title_font = theme::semibold(17.0);
     let shadow_w = if track.explicit { (text_w - 19.0).max(20.0) } else { text_w };
-    let gt_outer = widgets::galley(ui, &track.title, title_font.clone(), soft_shadow_outer, shadow_w);
-    for off in [vec2(-1.0, 2.2), vec2(1.0, 2.2), vec2(0.0, 3.0)] {
-        ui.painter().galley(pos2(x0, info_y) + off, gt_outer.clone(), soft_shadow_outer);
-    }
-    let gt_inner = widgets::galley(ui, &track.title, title_font.clone(), soft_shadow_inner, shadow_w);
-    ui.painter().galley(pos2(x0, info_y + 1.4), gt_inner, soft_shadow_inner);
+    let title = widgets::galley(ui, &track.title, title_font.clone(), title_color, shadow_w);
+    shadow(&mut app.lyric_view, title, pos2(x0, info_y + 1.5), 6.0, 68);
     widgets::title_with_explicit(ui, pos2(x0, info_y), &track.title, title_font, title_color, text_w, track.explicit);
 
     let line_w = text_w;
     let line_font = theme::regular(15.0);
-    let gl_outer = widgets::galley(ui, &line, line_font.clone(), soft_shadow_outer, line_w);
-    for off in [vec2(-0.8, 2.0), vec2(0.8, 2.0), vec2(0.0, 2.8)] {
-        ui.painter().galley(pos2(x0, info_y + 21.0) + off, gl_outer.clone(), soft_shadow_outer);
-    }
-    let gl_inner = widgets::galley(ui, &line, line_font.clone(), soft_shadow_inner, line_w);
-    ui.painter().galley(pos2(x0, info_y + 22.3), gl_inner, soft_shadow_inner);
+    let subtitle = widgets::galley(ui, &line, line_font.clone(), artist_color, line_w);
+    shadow(&mut app.lyric_view, subtitle, pos2(x0, info_y + 22.5), 5.5, 60);
     let line_rect = widgets::linked_text(ui, pos2(x0, info_y + 21.0), &line, &track.artists, line_font, artist_color, line_w, &mut app.actions);
     // The album after the em dash opens its page too, underlined like the artists.
     if let Some(album) = track.album.as_ref().filter(|a| !a.name.is_empty())
@@ -866,24 +854,16 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
     }
     let at = |p: egui::Pos2| (((p.x - x0) / w.max(1.0)).clamp(0.0, 1.0) * total).max(0.0);
     let tc = if bg_light { Color32::from_black_alpha(225) } else { Color32::from_white_alpha(225) };
-    let tc_shadow = if bg_light { Color32::from_black_alpha(8) } else { Color32::from_black_alpha(28) };
-    let tc_shadow_outer = if bg_light { Color32::from_black_alpha(4) } else { Color32::from_black_alpha(14) };
     let time_font = theme::semibold(11.0);
     let pos_str = super::fmt_time(pos as u32);
-    let g_pos_o = widgets::galley(ui, &pos_str, time_font.clone(), tc_shadow_outer, 80.0);
-    ui.painter().galley(pos2(x0, hit.bottom() + 4.0), g_pos_o, tc_shadow_outer);
-    let g_pos_s = widgets::galley(ui, &pos_str, time_font.clone(), tc_shadow, 80.0);
-    ui.painter().galley(pos2(x0, hit.bottom() + 3.0), g_pos_s, tc_shadow);
     let g = widgets::galley(ui, &pos_str, time_font.clone(), tc, 80.0);
+    shadow(&mut app.lyric_view, g.clone(), pos2(x0, hit.bottom() + 3.0), 4.5, 46);
     ui.painter().galley(pos2(x0, hit.bottom() + 2.0), g, tc);
 
     let left = super::fmt_time((total - pos).max(0.0) as u32);
     let left_str = format!("-{left}");
-    let g_left_o = widgets::galley(ui, &left_str, time_font.clone(), tc_shadow_outer, 80.0);
-    ui.painter().galley(pos2(x0 + w - g_left_o.size().x, hit.bottom() + 4.0), g_left_o, tc_shadow_outer);
-    let g_left_s = widgets::galley(ui, &left_str, time_font.clone(), tc_shadow, 80.0);
-    ui.painter().galley(pos2(x0 + w - g_left_s.size().x, hit.bottom() + 3.0), g_left_s, tc_shadow);
     let g = widgets::galley(ui, &left_str, time_font, tc, 80.0);
+    shadow(&mut app.lyric_view, g.clone(), pos2(x0 + w - g.size().x, hit.bottom() + 3.0), 4.5, 46);
     ui.painter().galley(pos2(x0 + w - g.size().x, hit.bottom() + 2.0), g, tc);
     // The quality mark sits between the two times, as the reference draws it.
     let badge_w = audio_badge_width(ui, app, false);

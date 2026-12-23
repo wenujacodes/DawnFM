@@ -874,9 +874,12 @@ impl View {
     pub fn text_glow(&mut self, ctx: &egui::Context, g: Arc<Galley>, at: Pos2, blur: f32) -> Option<(TextureId, Rect, Rect)> {
         let atlas = ctx.fonts(|fv| fv.font_image_size());
         let ppp = ctx.pixels_per_point();
-        // Cached per position, so a moved or resized view re-renders it.
-        let key = (hash(("text-glow", at.x.round() as i32, at.y.round() as i32, g.job.text.as_str())), usize::MAX);
-        self.glow.blurred_line(ctx, key, blur / 2.0, &[], &[(g, at, 1.0)], &[], 1.0, atlas, ppp)
+        // Cache in local coordinates so sliding the controls doesn't rebuild the masks.
+        let key = (hash(("text-glow", &g.job, ppp.to_bits())), usize::MAX);
+        let (tex, rect, uv) = self.glow.blurred_line(ctx, key, blur / 2.0, &[], &[(g, Pos2::ZERO, 1.0)], &[], 1.0, atlas, ppp)?;
+        // Timestamps change even when the lyrics panel isn't running its cleanup.
+        self.glow.trim_lines();
+        Some((tex, rect.translate(at.to_vec2()), uv))
     }
 
     pub fn show(&mut self, ui: &mut egui::Ui, f: Frame) -> Out {
@@ -2101,6 +2104,10 @@ impl Glow {
         for s in gone {
             self.recycle(s);
         }
+        self.trim_lines();
+    }
+
+    fn trim_lines(&mut self) {
         if self.lines.len() > 8 {
             let mut line_times: Vec<(f64, (u64, usize))> = self.lines.iter().map(|(k, (.., used))| (*used, *k)).collect();
             line_times.sort_unstable_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
