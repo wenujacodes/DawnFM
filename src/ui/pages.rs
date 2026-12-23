@@ -127,7 +127,6 @@ pub(super) struct Rows {
     playing: bool,
     accent: Color32,
     now: f64,
-    refined: bool,
 }
 
 impl Rows {
@@ -137,7 +136,6 @@ impl Rows {
             playing: app.audio.status.playing.load(Ordering::Relaxed),
             accent: app.accent_color(),
             now,
-            refined: app.collection_redesign,
         }
     }
 
@@ -165,7 +163,6 @@ impl Rows {
             draggable: false,
             drag_handle: false,
             alt: false,
-            refined: self.refined,
             plain_text: false,
         }
     }
@@ -202,23 +199,18 @@ fn placeholder_collection(app: &mut App, ui: &mut Ui, now: f64) {
     let skeleton = |ui: &Ui, r: Rect, radius: f32| {
         widgets::skeleton_rect(ui, r, radius, now);
     };
-    let redesign = app.collection_redesign;
-    let side = if redesign {
-        (ui.available_width() * 0.30).clamp(220.0, 320.0)
-    } else {
-        (ui.available_width() * 0.3).clamp(200.0, 300.0)
-    };
+    let side = (ui.available_width() * 0.3).clamp(200.0, 300.0);
     ui.add_space(18.0);
     ui.horizontal_top(|ui| {
         let (img, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-        let radius = theme::card_radius() + if redesign { 4.0 } else { 2.0 };
+        let radius = theme::card_radius() + 2.0;
         skeleton(ui, img, radius);
 
-        ui.add_space(if redesign { 32.0 } else { 28.0 });
+        ui.add_space(28.0);
         ui.vertical(|ui| {
             ui.add_space((side - 200.0).max(6.0));
             let title_w = (ui.available_width() * 0.55).clamp(200.0, 380.0);
-            let (title_r, _) = ui.allocate_exact_size(vec2(title_w, if redesign { 40.0 } else { 32.0 }), Sense::hover());
+            let (title_r, _) = ui.allocate_exact_size(vec2(title_w, 32.0), Sense::hover());
             skeleton(ui, title_r, 6.0);
 
             ui.add_space(14.0);
@@ -793,13 +785,15 @@ pub fn share_more_pill(
         acts.push(Action::ShareAt(target.clone(), share_rect));
     }
 
-    // Anchor the popup to the pill's left edge (matching the Share button) while keeping
-    // the default top-down menu layout so rows stack vertically.
-    widgets::popup_menu_at(&more_resp, pill_rect, None, |ui| {
-        ui.set_width(178.0);
-        ui.add_space(2.0);
-        menu(ui, acts, target);
-        ui.add_space(3.0);
+    // Position popup menu items to start from left side, matching the 1st row's Share button
+    // for visual balance rather than defaulting to the More button's right-side position.
+    widgets::popup_menu(&more_resp, None, |ui| {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+            ui.set_width(178.0);
+            ui.add_space(2.0);
+            menu(ui, acts, target);
+            ui.add_space(3.0);
+        });
     });
 }
 
@@ -1711,7 +1705,6 @@ fn paint_rounded_gradient(painter: &egui::Painter, rect: Rect, radius: f32, c1: 
     let center = rect.center();
     mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: egui::epaint::WHITE_UV, color: sample(center) });
 
-    // Clockwise from the bottom-right corner: right edge → bottom → left → top.
     let corners = [
         (pos2(rect.right() - r, rect.bottom() - r), 0.0f32, std::f32::consts::FRAC_PI_2),
         (pos2(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
@@ -1744,21 +1737,21 @@ fn browse_categories(app: &mut App, ui: &mut Ui) {
         glyph: char,
     }
     const CATS: &[Cat] = &[
-        Cat { title: "Charts", query: None, c1: Color32::from_rgb(0x43, 0x38, 0xca), c2: Color32::from_rgb(0x4f, 0x46, 0xe5), glyph: icon::CROWN },
-        Cat { title: "Pop", query: Some("Pop hits"), c1: Color32::from_rgb(0xdb, 0x27, 0x77), c2: Color32::from_rgb(0xf4, 0x3f, 0x8e), glyph: icon::MUSIC },
-        Cat { title: "Hip-Hop/Rap", query: Some("Hip-Hop Rap"), c1: Color32::from_rgb(0x1d, 0x4e, 0xd8), c2: Color32::from_rgb(0x3b, 0x82, 0xf6), glyph: icon::HEADPHONES },
-        Cat { title: "Alternative", query: Some("Alternative rock"), c1: Color32::from_rgb(0x4d, 0x7c, 0x0f), c2: Color32::from_rgb(0x65, 0xa3, 0x0d), glyph: icon::RADIO },
-        Cat { title: "K-Pop", query: Some("K-Pop"), c1: Color32::from_rgb(0xbe, 0x18, 0x5d), c2: Color32::from_rgb(0xec, 0x48, 0x99), glyph: icon::SPARKLES },
-        Cat { title: "J-Rock", query: Some("J-Rock"), c1: Color32::from_rgb(0xc2, 0x41, 0x0c), c2: Color32::from_rgb(0xf9, 0x73, 0x16), glyph: icon::DISC_3 },
-        Cat { title: "Rock", query: Some("Rock classics"), c1: Color32::from_rgb(0xb9, 0x1c, 0x1c), c2: Color32::from_rgb(0xef, 0x44, 0x44), glyph: icon::MUSIC },
-        Cat { title: "R&B/Soul", query: Some("R&B Soul"), c1: Color32::from_rgb(0x6d, 0x28, 0xd9), c2: Color32::from_rgb(0x8b, 0x5c, 0xf6), glyph: icon::HEART },
-        Cat { title: "Electronic", query: Some("Electronic dance"), c1: Color32::from_rgb(0x0f, 0x76, 0x6e), c2: Color32::from_rgb(0x14, 0xb8, 0xa6), glyph: icon::RADIO },
-        Cat { title: "Indie", query: Some("Indie music"), c1: Color32::from_rgb(0x15, 0x80, 0x3d), c2: Color32::from_rgb(0x22, 0xc5, 0x5e), glyph: icon::DISC_3 },
-        Cat { title: "Chill", query: Some("Chill lo-fi"), c1: Color32::from_rgb(0xc2, 0x41, 0x0c), c2: Color32::from_rgb(0xfb, 0x92, 0x3c), glyph: icon::HEADPHONES },
-        Cat { title: "Workout", query: Some("Workout energy"), c1: Color32::from_rgb(0xbe, 0x12, 0x3c), c2: Color32::from_rgb(0xf4, 0x3f, 0x5e), glyph: icon::SPARKLES },
-        Cat { title: "Focus", query: Some("Focus instrumental"), c1: Color32::from_rgb(0x37, 0x30, 0xa3), c2: Color32::from_rgb(0x63, 0x66, 0xf1), glyph: icon::HEADPHONES },
-        Cat { title: "Jazz", query: Some("Jazz"), c1: Color32::from_rgb(0x92, 0x40, 0x0e), c2: Color32::from_rgb(0xd9, 0x77, 0x06), glyph: icon::MUSIC },
-        Cat { title: "Classical", query: Some("Classical music"), c1: Color32::from_rgb(0x6b, 0x21, 0xa8), c2: Color32::from_rgb(0xa8, 0x55, 0xf7), glyph: icon::MUSIC },
+        Cat { title: "Charts", query: None, c1: Color32::from_rgb(0x4f, 0x5d, 0x1e), c2: Color32::from_rgb(0x9b, 0xa8, 0x2b), glyph: icon::CROWN },
+        Cat { title: "Pop", query: Some("Pop hits"), c1: Color32::from_rgb(0xd8, 0x1b, 0x60), c2: Color32::from_rgb(0xff, 0x5c, 0x8d), glyph: icon::MUSIC },
+        Cat { title: "Hip-Hop/Rap", query: Some("Hip-Hop Rap"), c1: Color32::from_rgb(0x1e, 0x74, 0xd2), c2: Color32::from_rgb(0x4f, 0xac, 0xfe), glyph: icon::HEADPHONES },
+        Cat { title: "Alternative", query: Some("Alternative rock"), c1: Color32::from_rgb(0xb2, 0xbf, 0x10), c2: Color32::from_rgb(0xde, 0xe8, 0x2a), glyph: icon::RADIO },
+        Cat { title: "K-Pop", query: Some("K-Pop"), c1: Color32::from_rgb(0xe8, 0x43, 0x76), c2: Color32::from_rgb(0xff, 0x75, 0x9b), glyph: icon::SPARKLES },
+        Cat { title: "J-Rock", query: Some("J-Rock"), c1: Color32::from_rgb(0xdf, 0x5e, 0x1b), c2: Color32::from_rgb(0xff, 0x90, 0x45), glyph: icon::DISC_3 },
+        Cat { title: "Rock", query: Some("Rock classics"), c1: Color32::from_rgb(0x9a, 0x18, 0x29), c2: Color32::from_rgb(0xe0, 0x31, 0x49), glyph: icon::MUSIC },
+        Cat { title: "R&B/Soul", query: Some("R&B Soul"), c1: Color32::from_rgb(0x5a, 0x32, 0xb8), c2: Color32::from_rgb(0x95, 0x61, 0xf2), glyph: icon::HEART },
+        Cat { title: "Electronic", query: Some("Electronic dance"), c1: Color32::from_rgb(0x0b, 0x84, 0x77), c2: Color32::from_rgb(0x28, 0xc7, 0xb0), glyph: icon::RADIO },
+        Cat { title: "Indie", query: Some("Indie music"), c1: Color32::from_rgb(0x2d, 0x7a, 0x3e), c2: Color32::from_rgb(0x4c, 0xaf, 0x64), glyph: icon::DISC_3 },
+        Cat { title: "Chill", query: Some("Chill lo-fi"), c1: Color32::from_rgb(0xd4, 0x5d, 0x26), c2: Color32::from_rgb(0x3a, 0xa8, 0xd8), glyph: icon::HEADPHONES },
+        Cat { title: "Workout", query: Some("Workout energy"), c1: Color32::from_rgb(0xd9, 0x1e, 0x3b), c2: Color32::from_rgb(0xff, 0x52, 0x52), glyph: icon::SPARKLES },
+        Cat { title: "Focus", query: Some("Focus instrumental"), c1: Color32::from_rgb(0x1b, 0x4b, 0x7a), c2: Color32::from_rgb(0x3b, 0x82, 0xb6), glyph: icon::HEADPHONES },
+        Cat { title: "Jazz", query: Some("Jazz"), c1: Color32::from_rgb(0x8c, 0x5a, 0x1c), c2: Color32::from_rgb(0xc9, 0x91, 0x3b), glyph: icon::MUSIC },
+        Cat { title: "Classical", query: Some("Classical music"), c1: Color32::from_rgb(0x3c, 0x42, 0x62), c2: Color32::from_rgb(0x6c, 0x75, 0xa0), glyph: icon::MUSIC },
     ];
 
     ui.label(RichText::new("Browse Categories").font(theme::bold(20.0)).color(theme::text()));
@@ -1767,8 +1760,7 @@ fn browse_categories(app: &mut App, ui: &mut Ui) {
     let gap = 16.0;
     let cols = ((w + gap) / 215.0).floor().clamp(2.0, 5.0) as usize;
     let tile_w = ((w - (cols as f32 - 1.0) * gap) / cols as f32).max(130.0);
-    let tile_h = (tile_w * 0.64).clamp(104.0, 142.0);
-    let radius = 16.0;
+    let tile_h = (tile_w * 0.56).clamp(92.0, 122.0);
 
     for chunk in CATS.chunks(cols) {
         ui.horizontal(|ui| {
@@ -1780,24 +1772,19 @@ fn browse_categories(app: &mut App, ui: &mut Ui) {
                 let draw_r = press.rect;
                 let h = press.hover;
 
-                paint_rounded_gradient(ui.painter(), draw_r, radius, cat.c1, cat.c2);
+                paint_rounded_gradient(ui.painter(), draw_r, 11.0, cat.c1, cat.c2);
                 if h > 0.01 {
-                    ui.painter().rect_filled(draw_r, radius, Color32::from_white_alpha((24.0 * h) as u8));
+                    ui.painter().rect_filled(draw_r, 11.0, Color32::from_white_alpha((24.0 * h) as u8));
                 }
-                ui.painter().rect_stroke(draw_r, radius, egui::Stroke::new(1.0, Color32::from_white_alpha(30)), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(draw_r, 11.0, egui::Stroke::new(1.0, Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
 
-                // Bold title at the top-left, like Music's category tiles.
-                let label_pos = pos2(draw_r.left() + 16.0, draw_r.top() + 14.0);
-                ui.painter().text(label_pos + vec2(0.0, 1.0), Align2::LEFT_TOP, cat.title, theme::bold(17.0), Color32::from_black_alpha(70));
-                ui.painter().text(label_pos, Align2::LEFT_TOP, cat.title, theme::bold(17.0), Color32::WHITE);
+                // Subtle decorative watermark glyph on the right side
+                let wm_pos = pos2(draw_r.right() - 28.0, draw_r.center().y - 4.0);
+                widgets::icon_at(ui, wm_pos, cat.glyph, 42.0 * press.scale, Color32::from_white_alpha(44));
 
-                // Large translucent glyph anchored to the bottom-right corner.
-                let glyph_size = (draw_r.height() * 0.52).clamp(44.0, 66.0) * press.scale;
-                let glyph_center = pos2(
-                    draw_r.right() - 14.0 - glyph_size * 0.5,
-                    draw_r.bottom() - 10.0 - glyph_size * 0.5,
-                );
-                widgets::icon_at(ui, glyph_center, cat.glyph, glyph_size, Color32::from_white_alpha(76));
+                let label_pos = pos2(draw_r.left() + 14.0, draw_r.bottom() - 12.0);
+                ui.painter().text(label_pos + vec2(0.0, 1.0), Align2::LEFT_BOTTOM, cat.title, theme::bold(14.5), Color32::from_black_alpha(65));
+                ui.painter().text(label_pos, Align2::LEFT_BOTTOM, cat.title, theme::bold(14.5), Color32::WHITE);
 
                 if resp.clicked() {
                     if let Some(q) = cat.query {
@@ -2120,14 +2107,9 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         placeholder_collection(app, ui, now);
         return;
     }
-    let redesign = app.collection_redesign;
-    let coll_thumbs = app.opened(id).map(|o| (o.c.is_album, o.c.thumbs.clone()));
-    if let Some((is_album, thumbs)) = &coll_thumbs {
-        if *is_album {
-            app.request_album_art(id, thumbs);
-        } else if redesign {
-            app.request_playlist_art(id, thumbs);
-        }
+    let album_thumbs = app.opened(id).filter(|o| o.c.is_album).map(|o| o.c.thumbs.clone());
+    if let Some(thumbs) = &album_thumbs {
+        app.request_album_art(id, thumbs);
     }
     let rows = Rows::new(app, now);
     // The header's motion sleeve, asked for before the release is borrowed below.
@@ -2144,19 +2126,9 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         app.backend.request(crate::backend::Req::ArtistPhoto(aid.clone()));
     }
     // The cover: a little under a third of the page, as in Music.
-    let side = if redesign {
-        (ui.available_width() * 0.30).clamp(220.0, 320.0)
-    } else {
-        (ui.available_width() * 0.3).clamp(200.0, 300.0)
-    };
+    let side = (ui.available_width() * 0.3).clamp(200.0, 300.0);
     let px = (side * ui.ctx().pixels_per_point()).round().max(256.0) as u32;
     let sprite = app.apple_sprite(ui.ctx(), &release, &artist, px);
-    let art_key = if coll_thumbs.as_ref().is_some_and(|(is_album, _)| *is_album) {
-        format!("album:{id}")
-    } else {
-        format!("playlist:{id}")
-    };
-    let cover_tint = app.art_colors.get(&art_key).copied();
     let Some(o) = app.lists.get(id) else { return };
     let (c, more) = (&o.c, app.receiving(id));
     let acts = &mut app.actions;
@@ -2206,7 +2178,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         ui.add_space(8.0);
         Some(rect)
     } else {
-        ui.add_space(if redesign { 24.0 } else { 30.0 });
+        ui.add_space(30.0);
         None
     };
     let show_mix = !app.spotify_mode && is_album && !crate::spotify::is_spotify_id(id) && save_id.is_some();
@@ -2227,23 +2199,17 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let (play_rect, playback_controls) = ui.horizontal_top(|ui| {
         if !is_liked {
             let (img, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
-            let radius = theme::card_radius() + if redesign { 4.0 } else { 2.0 };
+            let radius = theme::card_radius() + 2.0;
             // Light mode needs a far softer shadow: the dark one reads as a grey halo.
-            let blur = theme::mix_f32(56.0, 30.0);
-            let alpha = theme::mix_f32(0.28, 0.10);
-            if redesign {
-                let tint = cover_tint
-                    .filter(|c| c.r() as u16 + c.g() as u16 + c.b() as u16 > 90)
-                    .unwrap_or_else(|| rows.accent);
-                widgets::soft_glow(ui, img, radius, 68.0, tint, theme::mix_f32(0.32, 0.14));
-            }
+            let blur = theme::mix_f32(40.0, 26.0);
+            let alpha = theme::mix_f32(0.5, 0.14);
             widgets::soft_shadow(ui, img, radius, blur, alpha);
             paint_cover(ui, img, &c.thumbs, radius, 1.0);
             if let Some(s) = &sprite {
                 widgets::paint_motion(ui, img, radius, s);
             }
             ui.painter().rect_stroke(img, radius, egui::Stroke::new(1.0, theme::glass(0.08)), egui::StrokeKind::Inside);
-            ui.add_space(if redesign { 32.0 } else { 28.0 });
+            ui.add_space(28.0);
         }
         ui.vertical(|ui| {
             // Bottom-aligned with the cover, as in Music: title, artist, kind and year, buttons.
@@ -2252,29 +2218,26 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             if !is_liked {
                 ui.add_space((side - 200.0).max(6.0) + if auto { 42.0 } else { 0.0 });
             }
-            let title_size = if redesign { 40.0 } else { 34.0 };
-            let title = widgets::galley_wrapped(ui, &c.title, theme::bold(title_size), theme::text(), ui.available_width(), 2);
+            let title = widgets::galley_wrapped(ui, &c.title, theme::bold(34.0), theme::text(), ui.available_width(), 2);
             ui.label(title);
             if !auto {
-                ui.add_space(if redesign { 10.0 } else { 8.0 });
+                ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
                     if let Some(a) = c.artists.first() {
                         let sense = if a.id.is_some() { Sense::click() } else { Sense::hover() };
-                        let avatar_size = if redesign { 32.0 } else { 34.0 };
-                        let (r, avatar) = ui.allocate_exact_size(Vec2::splat(avatar_size), sense);
+                        let (r, avatar) = ui.allocate_exact_size(Vec2::splat(34.0), sense);
                         let avatar = if a.id.is_some() {
                             named(avatar, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand)
                         } else {
                             avatar
                         };
-                        let avatar_r = avatar_size * 0.5;
-                        ui.painter().circle_filled(r.center(), avatar_r, theme::glass(0.10));
+                        ui.painter().circle_filled(r.center(), 17.0, theme::glass(0.10));
                         match photo {
-                            Some(t) => paint_cover(ui, r, t, avatar_r, 1.0),
+                            Some(t) => paint_cover(ui, r, t, 17.0, 1.0),
                             None => widgets::icon_at(ui, r.center(), icon::CIRCLE_USER, 18.0, theme::text_dim()),
                         }
-                        let name = widgets::galley(ui, &a.name, theme::semibold(if redesign { 19.0 } else { 20.0 }), theme::text(), 360.0);
+                        let name = widgets::galley(ui, &a.name, theme::semibold(20.0), theme::text(), 360.0);
                         let (nr, resp) = ui.allocate_exact_size(name.size(), sense);
                         let resp = if a.id.is_some() {
                             named(resp, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -2297,10 +2260,9 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     }
                 });
             }
-            ui.add_space(if redesign { 10.0 } else { 8.0 });
-            let meta_col = theme::lerp_color(theme::text_dim(), theme::text(), if redesign { 0.72 } else { 0.5 });
-            ui.label(RichText::new(header_meta(c)).font(theme::semibold(if redesign { 13.5 } else { 13.0 })).color(meta_col));
-            ui.add_space(if redesign { 20.0 } else { 16.0 });
+            ui.add_space(8.0);
+            ui.label(RichText::new(header_meta(c)).font(theme::semibold(13.0)).color(theme::text_dim()));
+            ui.add_space(16.0);
             let round_actions = collection_round_buttons(ui.available_width(), full_buttons_w);
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(if round_actions { 8.0 } else { 10.0 }, 0.0);
@@ -3372,19 +3334,15 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
         } else {
             &[(LibTab::Playlists, "Playlists"), (LibTab::Artists, "Artists"), (LibTab::Albums, "Albums"), (LibTab::Songs, "Liked songs"), (LibTab::History, "Recently played")]
         };
-        let mut picked = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            let items: Vec<(&str, bool)> = tabs.iter().map(|&(t, label)| (label, tab == t)).collect();
-            picked = widgets::chip_row(ui, &items).map(|i| tabs[i].0);
-        });
-        if let Some(t) = picked {
-            // Tabs swap in place (no history entry); the current one refreshes.
-            if tab == t {
-                app.refresh();
-            } else {
-                app.page = Page::Library(t);
-                app.page_loaded();
+        for &(t, label) in tabs {
+            if chip(ui, label, tab == t).clicked() {
+                // Tabs swap in place (no history entry); the current one refreshes.
+                if tab == t {
+                    app.refresh();
+                } else {
+                    app.page = Page::Library(t);
+                    app.page_loaded();
+                }
             }
         }
     });
@@ -4292,15 +4250,6 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 app.home_gradient_ytm = app.home_gradient;
             }
         });
-        divider(ui);
-        setting_row(
-            ui,
-            "Album & playlist redesign",
-            Some("Larger artwork header, artwork-tinted backdrop, and refined song rows. Turn off to restore the classic layout."),
-            |ui| {
-                toggle(ui, &mut app.collection_redesign, "Album & playlist redesign");
-            },
-        );
     });
 }
 
@@ -4619,13 +4568,19 @@ fn shortcut_binding_pill(
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(if capturing { "Press keys to bind, or Esc to cancel" } else { "Click to change shortcut" });
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || capturing, 0.12);
+    let accent = app_accent(ui);
     if capturing {
-        let red = theme::mix_ink(theme::RED, Color32::from_rgb(0xC8, 0x1E, 0x35));
+        ui.painter().rect_stroke(
+            rect.expand(1.5),
+            9.5,
+            egui::Stroke::new(1.5, theme::with_alpha(accent, 0.45)),
+            egui::StrokeKind::Outside,
+        );
         ui.painter().rect(
             rect,
             8.0,
-            theme::with_alpha(red, 0.16),
-            egui::Stroke::new(1.5, red),
+            theme::with_alpha(accent, 0.16),
+            egui::Stroke::new(1.5, accent),
             egui::StrokeKind::Inside,
         );
         ui.painter().galley(rect.center() - text.size() * 0.5, text, fg);
@@ -4715,7 +4670,7 @@ fn shortcut_rows(app: &mut App, ui: &mut Ui) {
         };
         let pill_text = if is_capturing {
             if held.is_empty() {
-                "Recording (Esc cancels)".to_owned()
+                "Recording… (press keys, Esc cancels)".to_owned()
             } else {
                 format!("Recording: {held}…")
             }

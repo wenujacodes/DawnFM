@@ -1517,7 +1517,6 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 added_by: by.get(&t.id).cloned(),
                 recommended: app.queue.is_recommendation(i),
                 alt: k % 2 == 0,
-                refined: false,
                 plain_text: true,
                 ..rows.opts(liked, t, None, false)
             };
@@ -1659,7 +1658,7 @@ pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {    let Some((msg, s
             let size = g.size() + vec2(36.0, 20.0);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let tint = theme::with_alpha(theme::menu_fill(), 0.28);
-            let style = crate::glass::Style::regular(crate::glass::Corner::Capsule, Some(tint), theme::mix_f32(0.62, 0.08), 1.0);
+            let style = crate::glass::Style::regular(crate::glass::Corner::Capsule, Some(tint), theme::mix_f32(0.90, 0.08), 1.0);
             crate::glass::paint(ui, egui::Id::unique("toast-liquid-glass"), rect, style);
             ui.painter().galley(rect.min + vec2(18.0, 10.0), g, theme::text());
         });

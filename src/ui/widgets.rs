@@ -424,38 +424,7 @@ pub fn chip_with_shadow(ui: &mut Ui, label: &str, selected: bool, shadow_strengt
     let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 28.0, 34.0), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
-    paint_chip(ui, &resp, rect, &text, selected, shadow_strength);
-    resp
-}
-
-/// A row of selectable chips. Selected chips paint first so their solid fill is in
-/// the framebuffer when neighbouring glass chips capture their surroundings, letting
-/// colour reflection show on both sides of the selected chip.
-pub fn chip_row<S: AsRef<str>>(ui: &mut Ui, items: &[(S, bool)]) -> Option<usize> {
-    struct Entry {
-        text: std::sync::Arc<egui::Galley>,
-        rect: Rect,
-        resp: Response,
-        selected: bool,
-    }
-    let mut entries = Vec::with_capacity(items.len());
-    for (label, selected) in items {
-        let label = label.as_ref();
-        let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), Color32::PLACEHOLDER);
-        let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 28.0, 34.0), Sense::click());
-        let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
-        entries.push(Entry { text, rect, resp, selected: *selected });
-    }
-    for selected_pass in [true, false] {
-        for e in entries.iter().filter(|e| e.selected == selected_pass) {
-            paint_chip(ui, &e.resp, e.rect, &e.text, e.selected, 1.0);
-        }
-    }
-    entries.iter().position(|e| e.resp.clicked())
-}
-
-fn paint_chip(ui: &Ui, resp: &Response, rect: Rect, text: &std::sync::Arc<egui::Galley>, selected: bool, shadow_strength: f32) {
-    let press = crate::glass::press(ui, resp, rect, 0.9);
+    let press = crate::glass::press(ui, &resp, rect, 0.9);
     let h = press.hover;
     let s = crate::glass::spring_bool(ui.ctx(), resp.id.with("s"), selected, crate::glass::Tuning::SMOOTH).clamp(0.0, 1.0);
     let draw_r = press.rect;
@@ -509,61 +478,33 @@ fn paint_chip(ui: &Ui, resp: &Response, rect: Rect, text: &std::sync::Arc<egui::
         ui.painter().rect_filled(draw_r.translate(shadow_offset), radius, shadow_color);
         ui.painter().rect_filled(draw_r, radius, fill);
     }
-    ui.painter().galley(draw_r.center() - text.size() / 2.0, text.clone(), fg);
+    ui.painter().galley(draw_r.center() - text.size() / 2.0, text, fg);
+    resp
 }
 
 /// Show a menu popup anchored to `anchor` with Liquid Glass on OpenGL.
 pub fn popup_menu(anchor: &Response, close: Option<egui::PopupCloseBehavior>, add_contents: impl FnOnce(&mut Ui)) {
-    popup_menu_at(anchor, anchor.rect, close, add_contents);
-}
-
-/// Show a menu popup toggled by `anchor` but positioned relative to `anchor_rect`.
-/// Useful for segmented pills whose menu should align with the pill's left edge.
-pub fn popup_menu_at(
-    anchor: &Response,
-    anchor_rect: Rect,
-    close: Option<egui::PopupCloseBehavior>,
-    add_contents: impl FnOnce(&mut Ui),
-) {
     const ALIGNMENTS: &[egui::RectAlign] = &[
         egui::RectAlign::BOTTOM_START,
         egui::RectAlign::TOP_START,
         egui::RectAlign::BOTTOM_END,
         egui::RectAlign::TOP_END,
     ];
-    let rect = anchor
-        .ctx
-        .layer_transform_to_global(anchor.layer_id)
-        .map_or(anchor_rect, |to_global| to_global * anchor_rect);
     let mut p = egui::Popup::menu(anchor)
-        .anchor(rect)
         .align(egui::RectAlign::BOTTOM_START)
         .align_alternatives(ALIGNMENTS);
     if let Some(c) = close {
         p = p.close_behavior(c);
     }
-    show_glass_popup(&anchor.ctx, p, add_contents);
+    show_glass_popup(p, add_contents);
 }
 
 /// Show a right-click context menu anchored to `anchor` with Liquid Glass on OpenGL.
 pub fn context_menu(anchor: &Response, add_contents: impl FnOnce(&mut Ui)) {
-    show_glass_popup(&anchor.ctx, egui::Popup::context_menu(anchor), add_contents);
+    show_glass_popup(egui::Popup::context_menu(anchor), add_contents);
 }
 
-fn show_glass_popup(ctx: &egui::Context, popup: egui::Popup<'_>, add_contents: impl FnOnce(&mut Ui)) {
-    // A menu is anchored to its trigger: once the content behind it scrolls, close it
-    // instead of leaving it floating over a moved page. Scrolls inside a popup with its
-    // own scrollable list (channel/output pickers) keep it open.
-    if ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO) {
-        let over_popup = ctx
-            .pointer_hover_pos()
-            .and_then(|p| ctx.layer_id_at(p))
-            .is_some_and(|layer| layer.order == egui::Order::Foreground);
-        if !over_popup {
-            egui::Popup::close_all(ctx);
-            return;
-        }
-    }
+fn show_glass_popup(popup: egui::Popup<'_>, add_contents: impl FnOnce(&mut Ui)) {
     let light = theme::light();
     popup.frame(egui::Frame::NONE).show(|ui| {
         crate::glass::surface(
@@ -1282,12 +1223,6 @@ pub fn soft_shadow(ui: &Ui, rect: Rect, radius: f32, blur: f32, alpha: f32) {
     ui.painter().add(s.as_shape(rect, CornerRadius::same(radius as u8)));
 }
 
-/// Soft coloured glow around a rounded rect (e.g. the album cover's artwork tint).
-pub fn soft_glow(ui: &Ui, rect: Rect, radius: f32, blur: f32, color: Color32, alpha: f32) {
-    let s = egui::epaint::Shadow { offset: [0, 0], blur: blur as u8, spread: 0, color: theme::with_alpha(color, alpha) };
-    ui.painter().add(s.as_shape(rect, CornerRadius::same(radius as u8)));
-}
-
 /// What's playing, published by the app each frame so cards can show a pause button
 /// on the item that's playing.
 #[derive(Clone, Default)]
@@ -1327,37 +1262,7 @@ pub fn play_triangle(ui: &Ui, center: Pos2, r: f32, color: Color32) {
     super::glyphs::draw(ui, center, r * 2.8, super::glyphs::PLAY, color);
 }
 
-/// Rounds each corner of a convex polygon with a quadratic fillet so the filled
-/// silhouette reads soft rather than pointy.
-fn rounded_polygon(points: &[Pos2], radius: f32) -> Vec<Pos2> {
-    const SEGMENTS: usize = 6;
-    let n = points.len();
-    let mut out = Vec::with_capacity(n * (SEGMENTS + 1));
-    for i in 0..n {
-        let prev = points[(i + n - 1) % n];
-        let cur = points[i];
-        let next = points[(i + 1) % n];
-        let v1 = prev - cur;
-        let v2 = next - cur;
-        let l1 = v1.length();
-        let l2 = v2.length();
-        let d = radius.min(l1 * 0.5).min(l2 * 0.5);
-        if d <= 0.5 {
-            out.push(cur);
-            continue;
-        }
-        let p1 = cur + v1 / l1 * d;
-        let p2 = cur + v2 / l2 * d;
-        for k in 0..=SEGMENTS {
-            let t = k as f32 / SEGMENTS as f32;
-            out.push(p1.lerp(cur, t).lerp(cur.lerp(p2, t), t));
-        }
-    }
-    out
-}
-
-/// Soft rounded speaker icon in the filled style of modern system volume glyphs
-/// (`step` from 0..=3, with an X at zero).
+/// Modern vector speaker icon matching the Lucide/macOS stroke weight (`step` from 0..=3).
 pub fn volume_icon(ui: &Ui, center: Pos2, size: f32, volume: f32, color: Color32) {
     if color.a() == 0 {
         return;
@@ -1368,36 +1273,44 @@ pub fn volume_icon(ui: &Ui, center: Pos2, size: f32, volume: f32, color: Color32
     let stroke_w = (size * 0.10).clamp(1.25, 2.0);
     let stroke = egui::Stroke::new(stroke_w, color);
 
-    // Filled speaker silhouette: rounded box + rounded flaring cone.
-    let body = Rect::from_min_max(pt(-0.42, -0.15), pt(-0.09, 0.15));
-    p.rect_filled(body, size * 0.11, color);
-    let cone = rounded_polygon(
-        &[pt(-0.18, -0.135), pt(0.17, -0.39), pt(0.17, 0.39), pt(-0.18, 0.135)],
-        size * 0.075,
-    );
-    p.add(egui::Shape::convex_polygon(cone, color, egui::Stroke::NONE));
+    // Subtle interior tint + crisp rounded speaker cone outline.
+    let fill = color.gamma_multiply(0.16);
+    p.add(egui::Shape::convex_polygon(
+        vec![pt(-0.37, -0.12), pt(-0.17, -0.12), pt(-0.17, 0.12), pt(-0.37, 0.12)],
+        fill,
+        egui::Stroke::NONE,
+    ));
+    p.add(egui::Shape::convex_polygon(
+        vec![pt(-0.17, -0.12), pt(0.05, -0.31), pt(0.05, 0.31), pt(-0.17, 0.12)],
+        fill,
+        egui::Stroke::NONE,
+    ));
+    p.add(egui::epaint::PathShape::closed_line(
+        vec![
+            pt(-0.37, -0.12),
+            pt(-0.17, -0.12),
+            pt(0.05, -0.31),
+            pt(0.05, 0.31),
+            pt(-0.17, 0.12),
+            pt(-0.37, 0.12),
+        ],
+        stroke,
+    ));
 
-    let arc_origin = pt(0.20, 0.0);
+    let arc_origin = pt(0.09, 0.0);
     if step == 0 {
         let xc = pt(0.30, 0.0);
-        let d = size * 0.095;
-        let cap = stroke_w * 0.5;
-        for (a, b) in [
-            (xc + vec2(-d, -d), xc + vec2(d, d)),
-            (xc + vec2(d, -d), xc + vec2(-d, d)),
-        ] {
-            p.line_segment([a, b], stroke);
-            p.circle_filled(a, cap, color);
-            p.circle_filled(b, cap, color);
-        }
+        let d = size * 0.11;
+        p.line_segment([xc + vec2(-d, -d), xc + vec2(d, d)], stroke);
+        p.line_segment([xc + vec2(d, -d), xc + vec2(-d, d)], stroke);
     } else {
-        let wave_stroke = egui::Stroke::new((stroke_w * 0.95).max(1.2), color);
-        for (i, radius) in [0.13_f32, 0.23, 0.33].into_iter().take(step).enumerate() {
+        let wave_stroke = egui::Stroke::new((stroke_w * 0.92).max(1.2), color);
+        for (i, radius) in [0.16_f32, 0.27, 0.38].into_iter().take(step).enumerate() {
             let r = size * radius;
             let span = 0.66 - (i as f32) * 0.04;
-            let pts: Vec<Pos2> = (0..=12)
+            let pts: Vec<Pos2> = (0..=8)
                 .map(|k| {
-                    let a = -span + (2.0 * span) * (k as f32 / 12.0);
+                    let a = -span + (2.0 * span) * (k as f32 / 8.0);
                     pos2(arc_origin.x + r * a.cos(), arc_origin.y + r * a.sin())
                 })
                 .collect();
@@ -1560,8 +1473,6 @@ pub struct RowOpts {
     pub drag_handle: bool,
     /// Alternating row background tint for visual clarity across song lists.
     pub alt: bool,
-    /// Redesigned album/playlist row treatment: soft hover pill and quieter dividers.
-    pub refined: bool,
     /// Use plain high-contrast white/black text (for Queue Manager over dynamic backgrounds).
     pub plain_text: bool,
 }
@@ -1914,19 +1825,9 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     let resp = resp.on_hover_cursor(cursor);
     let h = if base.contains_pointer() { 1.0 } else { 0.0 };
     let highlighted = o.current || o.selected == Some(true);
-    let row_pill = if o.refined { rect.shrink2(vec2(4.0, 1.0)) } else { rect };
-    let row_radius = if o.refined { 10.0 } else { 8.0 };
-    if o.refined && !highlighted && o.selected.is_none() && !o.is_dragged {
-        let hover_a = theme::anim_bool(ui.ctx(), base.id.with("row-hover"), base.contains_pointer(), 0.12);
-        if hover_a > 0.001 {
-            ui.painter().rect_filled(row_pill, row_radius, theme::glass(0.05 * hover_a));
-        }
-    }
     if !highlighted {
         let divider = if o.plain_text {
             theme::with_alpha(theme::mix_color(Color32::WHITE, Color32::BLACK), 0.10)
-        } else if o.refined {
-            theme::glass(0.055)
         } else {
             theme::glass(0.08)
         };
@@ -1937,17 +1838,12 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     // the song fades out while the next one fades in, instead of the two cutting over.
     let current_a = theme::anim_bool(ui.ctx(), base.id.with("current"), o.current, 0.16);
     if current_a > 0.001 {
-        if o.refined {
-            ui.painter().rect_filled(row_pill, row_radius, theme::glass(0.055 * current_a));
-            ui.painter().rect_filled(row_pill, row_radius, theme::with_alpha(o.accent, 0.11 * current_a));
-        } else {
-            ui.painter().rect_filled(rect, 8.0, theme::glass(0.07 * current_a));
-        }
+        ui.painter().rect_filled(rect, 8.0, theme::glass(0.07 * current_a));
     }
     if o.is_dragged {
         ui.painter().rect(
-            row_pill,
-            row_radius,
+            rect,
+            8.0,
             theme::glass(0.10),
             egui::Stroke::new(1.0, theme::with_alpha(o.accent, 0.45)),
             egui::StrokeKind::Inside,
@@ -1956,12 +1852,12 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     // While selecting, the cover only shows the song (clicks pick) and picked rows are tinted.
     let h = if o.selected.is_some() { 0.0 } else { h };
     if o.selected == Some(true) {
-        ui.painter().rect_filled(row_pill, row_radius, theme::with_alpha(o.accent, 0.14));
+        ui.painter().rect_filled(rect, 8.0, theme::with_alpha(o.accent, 0.14));
     }
     if o.pick {
         let p = if resp.hovered() { 1.0 } else { 0.0 };
         if p > 0.0 {
-            ui.painter().rect_stroke(row_pill, row_radius, egui::Stroke::new(1.5, theme::with_alpha(o.accent, p)), egui::StrokeKind::Inside);
+            ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.5, theme::with_alpha(o.accent, p)), egui::StrokeKind::Inside);
         }
     }
     let mut x = rect.left() + 10.0;
