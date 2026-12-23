@@ -1705,6 +1705,7 @@ fn paint_rounded_gradient(painter: &egui::Painter, rect: Rect, radius: f32, c1: 
     let center = rect.center();
     mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: egui::epaint::WHITE_UV, color: sample(center) });
 
+    // Clockwise from the bottom-right corner: right edge → bottom → left → top.
     let corners = [
         (pos2(rect.right() - r, rect.bottom() - r), 0.0f32, std::f32::consts::FRAC_PI_2),
         (pos2(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
@@ -1737,21 +1738,21 @@ fn browse_categories(app: &mut App, ui: &mut Ui) {
         glyph: char,
     }
     const CATS: &[Cat] = &[
-        Cat { title: "Charts", query: None, c1: Color32::from_rgb(0x4f, 0x5d, 0x1e), c2: Color32::from_rgb(0x9b, 0xa8, 0x2b), glyph: icon::CROWN },
-        Cat { title: "Pop", query: Some("Pop hits"), c1: Color32::from_rgb(0xd8, 0x1b, 0x60), c2: Color32::from_rgb(0xff, 0x5c, 0x8d), glyph: icon::MUSIC },
-        Cat { title: "Hip-Hop/Rap", query: Some("Hip-Hop Rap"), c1: Color32::from_rgb(0x1e, 0x74, 0xd2), c2: Color32::from_rgb(0x4f, 0xac, 0xfe), glyph: icon::HEADPHONES },
-        Cat { title: "Alternative", query: Some("Alternative rock"), c1: Color32::from_rgb(0xb2, 0xbf, 0x10), c2: Color32::from_rgb(0xde, 0xe8, 0x2a), glyph: icon::RADIO },
-        Cat { title: "K-Pop", query: Some("K-Pop"), c1: Color32::from_rgb(0xe8, 0x43, 0x76), c2: Color32::from_rgb(0xff, 0x75, 0x9b), glyph: icon::SPARKLES },
-        Cat { title: "J-Rock", query: Some("J-Rock"), c1: Color32::from_rgb(0xdf, 0x5e, 0x1b), c2: Color32::from_rgb(0xff, 0x90, 0x45), glyph: icon::DISC_3 },
-        Cat { title: "Rock", query: Some("Rock classics"), c1: Color32::from_rgb(0x9a, 0x18, 0x29), c2: Color32::from_rgb(0xe0, 0x31, 0x49), glyph: icon::MUSIC },
-        Cat { title: "R&B/Soul", query: Some("R&B Soul"), c1: Color32::from_rgb(0x5a, 0x32, 0xb8), c2: Color32::from_rgb(0x95, 0x61, 0xf2), glyph: icon::HEART },
-        Cat { title: "Electronic", query: Some("Electronic dance"), c1: Color32::from_rgb(0x0b, 0x84, 0x77), c2: Color32::from_rgb(0x28, 0xc7, 0xb0), glyph: icon::RADIO },
-        Cat { title: "Indie", query: Some("Indie music"), c1: Color32::from_rgb(0x2d, 0x7a, 0x3e), c2: Color32::from_rgb(0x4c, 0xaf, 0x64), glyph: icon::DISC_3 },
-        Cat { title: "Chill", query: Some("Chill lo-fi"), c1: Color32::from_rgb(0xd4, 0x5d, 0x26), c2: Color32::from_rgb(0x3a, 0xa8, 0xd8), glyph: icon::HEADPHONES },
-        Cat { title: "Workout", query: Some("Workout energy"), c1: Color32::from_rgb(0xd9, 0x1e, 0x3b), c2: Color32::from_rgb(0xff, 0x52, 0x52), glyph: icon::SPARKLES },
-        Cat { title: "Focus", query: Some("Focus instrumental"), c1: Color32::from_rgb(0x1b, 0x4b, 0x7a), c2: Color32::from_rgb(0x3b, 0x82, 0xb6), glyph: icon::HEADPHONES },
-        Cat { title: "Jazz", query: Some("Jazz"), c1: Color32::from_rgb(0x8c, 0x5a, 0x1c), c2: Color32::from_rgb(0xc9, 0x91, 0x3b), glyph: icon::MUSIC },
-        Cat { title: "Classical", query: Some("Classical music"), c1: Color32::from_rgb(0x3c, 0x42, 0x62), c2: Color32::from_rgb(0x6c, 0x75, 0xa0), glyph: icon::MUSIC },
+        Cat { title: "Charts", query: None, c1: Color32::from_rgb(0x43, 0x38, 0xca), c2: Color32::from_rgb(0x4f, 0x46, 0xe5), glyph: icon::CROWN },
+        Cat { title: "Pop", query: Some("Pop hits"), c1: Color32::from_rgb(0xdb, 0x27, 0x77), c2: Color32::from_rgb(0xf4, 0x3f, 0x8e), glyph: icon::MUSIC },
+        Cat { title: "Hip-Hop/Rap", query: Some("Hip-Hop Rap"), c1: Color32::from_rgb(0x1d, 0x4e, 0xd8), c2: Color32::from_rgb(0x3b, 0x82, 0xf6), glyph: icon::HEADPHONES },
+        Cat { title: "Alternative", query: Some("Alternative rock"), c1: Color32::from_rgb(0x4d, 0x7c, 0x0f), c2: Color32::from_rgb(0x65, 0xa3, 0x0d), glyph: icon::RADIO },
+        Cat { title: "K-Pop", query: Some("K-Pop"), c1: Color32::from_rgb(0xbe, 0x18, 0x5d), c2: Color32::from_rgb(0xec, 0x48, 0x99), glyph: icon::SPARKLES },
+        Cat { title: "J-Rock", query: Some("J-Rock"), c1: Color32::from_rgb(0xc2, 0x41, 0x0c), c2: Color32::from_rgb(0xf9, 0x73, 0x16), glyph: icon::DISC_3 },
+        Cat { title: "Rock", query: Some("Rock classics"), c1: Color32::from_rgb(0xb9, 0x1c, 0x1c), c2: Color32::from_rgb(0xef, 0x44, 0x44), glyph: icon::MUSIC },
+        Cat { title: "R&B/Soul", query: Some("R&B Soul"), c1: Color32::from_rgb(0x6d, 0x28, 0xd9), c2: Color32::from_rgb(0x8b, 0x5c, 0xf6), glyph: icon::HEART },
+        Cat { title: "Electronic", query: Some("Electronic dance"), c1: Color32::from_rgb(0x0f, 0x76, 0x6e), c2: Color32::from_rgb(0x14, 0xb8, 0xa6), glyph: icon::RADIO },
+        Cat { title: "Indie", query: Some("Indie music"), c1: Color32::from_rgb(0x15, 0x80, 0x3d), c2: Color32::from_rgb(0x22, 0xc5, 0x5e), glyph: icon::DISC_3 },
+        Cat { title: "Chill", query: Some("Chill lo-fi"), c1: Color32::from_rgb(0xc2, 0x41, 0x0c), c2: Color32::from_rgb(0xfb, 0x92, 0x3c), glyph: icon::HEADPHONES },
+        Cat { title: "Workout", query: Some("Workout energy"), c1: Color32::from_rgb(0xbe, 0x12, 0x3c), c2: Color32::from_rgb(0xf4, 0x3f, 0x5e), glyph: icon::SPARKLES },
+        Cat { title: "Focus", query: Some("Focus instrumental"), c1: Color32::from_rgb(0x37, 0x30, 0xa3), c2: Color32::from_rgb(0x63, 0x66, 0xf1), glyph: icon::HEADPHONES },
+        Cat { title: "Jazz", query: Some("Jazz"), c1: Color32::from_rgb(0x92, 0x40, 0x0e), c2: Color32::from_rgb(0xd9, 0x77, 0x06), glyph: icon::MUSIC },
+        Cat { title: "Classical", query: Some("Classical music"), c1: Color32::from_rgb(0x6b, 0x21, 0xa8), c2: Color32::from_rgb(0xa8, 0x55, 0xf7), glyph: icon::MUSIC },
     ];
 
     ui.label(RichText::new("Browse Categories").font(theme::bold(20.0)).color(theme::text()));
@@ -1760,7 +1761,8 @@ fn browse_categories(app: &mut App, ui: &mut Ui) {
     let gap = 16.0;
     let cols = ((w + gap) / 215.0).floor().clamp(2.0, 5.0) as usize;
     let tile_w = ((w - (cols as f32 - 1.0) * gap) / cols as f32).max(130.0);
-    let tile_h = (tile_w * 0.56).clamp(92.0, 122.0);
+    let tile_h = (tile_w * 0.64).clamp(104.0, 142.0);
+    let radius = 16.0;
 
     for chunk in CATS.chunks(cols) {
         ui.horizontal(|ui| {
@@ -1772,19 +1774,24 @@ fn browse_categories(app: &mut App, ui: &mut Ui) {
                 let draw_r = press.rect;
                 let h = press.hover;
 
-                paint_rounded_gradient(ui.painter(), draw_r, 11.0, cat.c1, cat.c2);
+                paint_rounded_gradient(ui.painter(), draw_r, radius, cat.c1, cat.c2);
                 if h > 0.01 {
-                    ui.painter().rect_filled(draw_r, 11.0, Color32::from_white_alpha((24.0 * h) as u8));
+                    ui.painter().rect_filled(draw_r, radius, Color32::from_white_alpha((24.0 * h) as u8));
                 }
-                ui.painter().rect_stroke(draw_r, 11.0, egui::Stroke::new(1.0, Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(draw_r, radius, egui::Stroke::new(1.0, Color32::from_white_alpha(30)), egui::StrokeKind::Inside);
 
-                // Subtle decorative watermark glyph on the right side
-                let wm_pos = pos2(draw_r.right() - 28.0, draw_r.center().y - 4.0);
-                widgets::icon_at(ui, wm_pos, cat.glyph, 42.0 * press.scale, Color32::from_white_alpha(44));
+                // Bold title at the top-left, like Music's category tiles.
+                let label_pos = pos2(draw_r.left() + 16.0, draw_r.top() + 14.0);
+                ui.painter().text(label_pos + vec2(0.0, 1.0), Align2::LEFT_TOP, cat.title, theme::bold(17.0), Color32::from_black_alpha(70));
+                ui.painter().text(label_pos, Align2::LEFT_TOP, cat.title, theme::bold(17.0), Color32::WHITE);
 
-                let label_pos = pos2(draw_r.left() + 14.0, draw_r.bottom() - 12.0);
-                ui.painter().text(label_pos + vec2(0.0, 1.0), Align2::LEFT_BOTTOM, cat.title, theme::bold(14.5), Color32::from_black_alpha(65));
-                ui.painter().text(label_pos, Align2::LEFT_BOTTOM, cat.title, theme::bold(14.5), Color32::WHITE);
+                // Large translucent glyph anchored to the bottom-right corner.
+                let glyph_size = (draw_r.height() * 0.52).clamp(44.0, 66.0) * press.scale;
+                let glyph_center = pos2(
+                    draw_r.right() - 14.0 - glyph_size * 0.5,
+                    draw_r.bottom() - 10.0 - glyph_size * 0.5,
+                );
+                widgets::icon_at(ui, glyph_center, cat.glyph, glyph_size, Color32::from_white_alpha(76));
 
                 if resp.clicked() {
                     if let Some(q) = cat.query {

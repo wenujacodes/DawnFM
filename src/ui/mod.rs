@@ -772,11 +772,9 @@ impl App {
         } else {
             true
         };
-        let home_gradient_spotify = if get("home_gradient_spotify_chosen").is_some_and(|v| v == "1") {
-            get("home_gradient_spotify").is_some_and(|v| v == "1")
-        } else {
-            false
-        };
+        let spotify_gradient_saved = ["home_gradient_spotify_chosen", "home_gradient_spotify_chosen_v2"]
+            .iter().any(|key| get(key).is_some_and(|v| v == "1"));
+        let home_gradient_spotify = !spotify_gradient_saved || get("home_gradient_spotify").is_none_or(|v| v != "0");
         if spotify_mode {
             if spotify_user.is_some() {
                 backend.request(Req::SpotifyHome);
