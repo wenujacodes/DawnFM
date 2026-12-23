@@ -105,8 +105,9 @@ impl App {
                         }
                         Dialog::PickPlaylist(tracks) => {
                             if dialog_row(ui, None, Some(theme::icon::LIST_PLUS), &t!("new_playlist")) {
+                                // The name form replaces this picker in the same modal.
                                 self.actions.push(Action::NewPlaylist(tracks.clone()));
-                                done = true;
+                                ctx.request_repaint();
                             }
                             ui.add_space(6.0);
                             pages::divider(ui);
@@ -483,4 +484,55 @@ fn confirm_delete(ctx: &egui::Context, heading: &str, body: &str, action: &str) 
         answer = Some(false);
     }
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn new_playlist_from_picker_keeps_the_song_and_accepts_typing() {
+        for (id, spotify) in [("video", false), ("spotify:track:abc", true)] {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx, "");
+            let mut app = App::mock_headless();
+            app.logged_in = !spotify;
+            app.spotify_user = spotify.then(|| "listener".into());
+            let song = crate::model::Track {
+                id: id.into(), title: "Song".into(), artists: vec![], album: None, duration: None,
+                thumbs: vec![], track_nr: None, plays: None, music_video: false, explicit: false,
+            };
+            app.apply(Action::AddToPlaylist(vec![song.clone()]));
+            let mut frame = |time, events| {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0))),
+                    time: Some(time), events, ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |_| {
+                    for action in std::mem::take(&mut app.actions) {
+                        app.apply(action);
+                    }
+                    app.draw_dialog(&ctx);
+                });
+                output.textures_delta.clear();
+                output
+            };
+            frame(0.0, vec![]);
+            let picker = frame(0.3, vec![]);
+            let pos = picker.shapes.iter().find_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) if text.galley.job.text == t!("new_playlist") => Some(text.pos + text.galley.size() * 0.5),
+                _ => None,
+            }).expect("New playlist row");
+            let button = |pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE };
+            frame(0.4, vec![egui::Event::PointerMoved(pos), button(true)]);
+            frame(0.5, vec![button(false)]);
+            frame(0.6, vec![]);
+            frame(1.0, vec![egui::Event::Text("Road trip".into())]);
+            assert!(!app.dialog_closing);
+            let Some(Dialog::NewPlaylist { title, tracks, spotify: source }) = app.dialog else { panic!("name form disappeared") };
+            assert_eq!(title, "Road trip");
+            assert_eq!(tracks, [song]);
+            assert_eq!(source, spotify);
+        }
+    }
 }

@@ -259,6 +259,7 @@ impl App {
             Action::NewPlaylist(tracks) => {
                 let spotify = tracks.first().map_or(self.spotify_mode, |t| crate::spotify::is_spotify_id(&t.id));
                 if if spotify { self.spotify_user.is_some() } else { self.logged_in } {
+                    self.dialog_closing = false;
                     self.dialog = Some(Dialog::NewPlaylist { title: String::new(), tracks, spotify });
                 } else {
                     self.toast("Sign in to create playlists");
