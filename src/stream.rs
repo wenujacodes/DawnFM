@@ -26,7 +26,12 @@ const WORKERS: usize = 4;
 const RETRIES: u32 = 6;
 /// A response that delivers nothing for this long is dead; a slow one that keeps
 /// delivering is fine, however long the block takes.
-const STALL: Duration = Duration::from_secs(20);
+const STALL: Duration = Duration::from_secs(10);
+/// With no connection at all, a block waits this long for it to come back before the
+/// usual tries count, asking again every `OFFLINE_POLL`. Playback carries on from what's
+/// buffered and picks up here by itself.
+const OFFLINE_LIMIT: Duration = Duration::from_secs(600);
+const OFFLINE_POLL: Duration = if cfg!(test) { Duration::from_millis(10) } else { Duration::from_secs(2) };
 /// googlevideo occasionally starts rejecting a URL partway through (HTTP 403);
 /// a freshly resolved URL for the same video resumes the download.
 const MAX_REFRESHES: u32 = 2;
@@ -45,6 +50,9 @@ pub const BEHIND: usize = 16;
 
 /// Resolves a fresh stream URL for the same video.
 pub type Refresh = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = anyhow::Result<String>> + Send>> + Send + Sync>;
+
+/// Tells a lost connection from a stream that's refused or broken.
+type Online = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 
 /// The container and codec a stream carries.
 #[derive(Clone, Debug, PartialEq)]
@@ -260,6 +268,18 @@ impl Shared {
         self.changed.notify_waiters();
     }
 
+    /// Let a prefetch fetch past its head: the whole file, or for one too large to keep
+    /// whole, as much as a reader would hold ahead.
+    pub fn fetch_ahead(&self) {
+        {
+            let mut inner = self.inner.lock_unpoisoned();
+            let n = inner.blocks.len();
+            let ahead = if inner.windowed { AHEAD.min(n) } else { n };
+            inner.limit = inner.limit.max(ahead);
+        }
+        self.changed.notify_waiters();
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.inner.lock_unpoisoned().cancelled
     }
@@ -398,17 +418,21 @@ impl UrlSlot {
 /// Download into `shared` with parallel range requests; returns when complete,
 /// failed, or every reader was dropped.
 pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Arc<Shared>, refresh: Option<Refresh>, ranging: Ranging) {
+    download_with(http, url, ua, shared, refresh, ranging, Arc::new(|| Box::pin(crate::proxy::online()))).await;
+}
+
+async fn download_with(http: reqwest::Client, url: String, ua: String, shared: Arc<Shared>, refresh: Option<Refresh>, ranging: Ranging, online: Online) {
     // Addon servers may ignore ranges and answer 200 with the whole file: then one
     // sequential download fills the buffer, rather than every worker pulling the file.
     if ranging == Ranging::Header && !ranges_supported(&http, &url, &ua).await {
-        download_whole(&http, url, ua, shared).await;
+        download_whole(&http, url, ua, shared, online).await;
         return;
     }
     let slot = Arc::new(UrlSlot { url: tokio::sync::Mutex::new((url, 0)), refresh });
     let active_trial: Arc<std::sync::Mutex<Option<String>>> = Arc::new(std::sync::Mutex::new(None));
     let mut set = tokio::task::JoinSet::new();
     for _ in 0..WORKERS {
-        let (http, ua, shared, slot, active_trial) = (http.clone(), ua.clone(), shared.clone(), slot.clone(), active_trial.clone());
+        let (http, ua, shared, slot, active_trial, online) = (http.clone(), ua.clone(), shared.clone(), slot.clone(), active_trial.clone(), online.clone());
         set.spawn(async move {
             loop {
                 // Registered before claiming, so a change in between isn't missed.
@@ -425,6 +449,7 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
                 };
                 let (a, b) = shared.range(idx);
                 let mut attempt = 0;
+                let mut outage = Outage::default();
                 loop {
                     if shared.inner.lock_unpoisoned().cancelled {
                         return;
@@ -433,7 +458,7 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
                     let (url, version) = slot.url.lock().await.clone();
                     // A refreshed URL or retry uses the current shared client (a proxy,
                     // VPN exit, or IPv4 trial may have switched since the stream started).
-                    let client = if version > 0 || attempt > 0 {
+                    let client = if version > 0 || attempt > 0 || outage.0.is_some() {
                         if ranging == Ranging::Query { crate::proxy::youtube_http() } else { crate::proxy::http() }
                     } else {
                         http.clone()
@@ -466,6 +491,8 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
                             }
                             if slot.renew(version).await {
                                 attempt = 0;
+                            } else if outage.waits(&online).await {
+                                tokio::time::sleep(OFFLINE_POLL).await;
                             } else {
                                 if let Some(trial_key) = active_trial.lock_unpoisoned().take() {
                                     crate::proxy::end_ipv4_trial(&trial_key, false);
@@ -473,6 +500,10 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
                                 shared.fail(format!("range {a}-{b}: {e:#}"));
                                 return;
                             }
+                        }
+                        Err(e) if !has_status(&e) && outage.waits(&online).await => {
+                            log::debug!("range {a}-{b}: {e:#}; waiting for the connection");
+                            tokio::time::sleep(OFFLINE_POLL).await;
                         }
                         Err(e) if attempt < RETRIES => {
                             if ranging == Ranging::Query && is_connect(&e) {
@@ -500,6 +531,29 @@ pub async fn download(http: reqwest::Client, url: String, ua: String, shared: Ar
     }
     while set.join_next().await.is_some() {}
     shared.done.send_replace(true);
+}
+
+/// When the connection a block is waiting for went away.
+#[derive(Default)]
+struct Outage(Option<std::time::Instant>);
+
+impl Outage {
+    /// Whether a failure is the connection being gone, and still worth waiting out.
+    async fn waits(&mut self, online: &Online) -> bool {
+        if online().await {
+            return false;
+        }
+        let since = *self.0.get_or_insert_with(|| {
+            log::warn!("stream: connection lost; waiting for it to come back");
+            std::time::Instant::now()
+        });
+        since.elapsed() < OFFLINE_LIMIT
+    }
+}
+
+/// The server answered, with an error: the connection itself works.
+fn has_status(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| cause.downcast_ref::<reqwest::Error>().is_some_and(|e| e.status().is_some()))
 }
 
 fn is_forbidden(e: &anyhow::Error) -> bool {
@@ -591,17 +645,18 @@ async fn ranges_supported(http: &reqwest::Client, url: &str, ua: &str) -> bool {
 
 /// One sequential download for a server that won't serve ranges, filling `shared` block
 /// by block as bytes arrive so playback can start before the file is complete.
-async fn download_whole(http: &reqwest::Client, url: String, ua: String, shared: Arc<Shared>) {
+async fn download_whole(http: &reqwest::Client, url: String, ua: String, shared: Arc<Shared>, online: Online) {
     const MAX_WHOLE_RETRIES: u32 = 2;
     let stalled = || anyhow::anyhow!("no data for {} s", STALL.as_secs());
     let mut attempt = 0u32;
+    let mut outage = Outage::default();
     loop {
         let mut idx = 0usize;
         let result = async {
             if shared.inner.lock_unpoisoned().cancelled {
                 return anyhow::Ok(());
             }
-            let client = if attempt > 0 { crate::proxy::http() } else { http.clone() };
+            let client = if attempt > 0 || outage.0.is_some() { crate::proxy::http() } else { http.clone() };
             let mut resp = tokio::time::timeout(
                 STALL,
                 client.get(&url).header("User-Agent", &ua).header("Accept-Encoding", "identity").send(),
@@ -644,6 +699,11 @@ async fn download_whole(http: &reqwest::Client, url: String, ua: String, shared:
                 return;
             }
             Err(_e) if shared.inner.lock_unpoisoned().cancelled => return,
+            // The server only sends the file from its start: blocks already here arrive again.
+            Err(e) if !has_status(&e) && outage.waits(&online).await => {
+                log::debug!("stream: {e:#}; waiting for the connection");
+                tokio::time::sleep(OFFLINE_POLL).await;
+            }
             Err(e) if attempt < MAX_WHOLE_RETRIES && idx == 0 && !is_forbidden(&e) => {
                 attempt += 1;
                 log::warn!("stream: {e:#} (retry {attempt})");
@@ -914,6 +974,57 @@ mod tests {
         shared.complete(0);
         ready.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
         worker.join().unwrap();
+    }
+
+    /// Serves `range=a-b` from `data`, hanging up on the first `drops` connections.
+    async fn flaky_server(data: Vec<u8>, drops: usize) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/audio?x=1", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            for n in 0.. {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                if n < drops {
+                    continue;
+                }
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(sock.read_u8().await.unwrap());
+                }
+                let head = String::from_utf8(head).unwrap();
+                let range = head.split("range=").nth(1).unwrap().split(' ').next().unwrap();
+                let (a, b) = range.split_once('-').unwrap();
+                let body = &data[a.parse().unwrap()..=b.parse::<usize>().unwrap()];
+                sock.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).as_bytes()).await.unwrap();
+                sock.write_all(body).await.unwrap();
+            }
+        });
+        url
+    }
+
+    /// Far more failures than `RETRIES` allows, but the connection was gone: the download
+    /// picks up where it was instead of failing the song.
+    #[tokio::test]
+    async fn an_outage_is_waited_out() {
+        let data: Vec<u8> = (0..3 * BLOCK + 100).map(|i| (i % 251) as u8).collect();
+        let url = flaky_server(data.clone(), 60).await;
+        let shared = Shared::new(data.len() as u64, 0, None, Format::Aac, None, false);
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let offline: Online = Arc::new(|| Box::pin(async { false }));
+        tokio::time::timeout(Duration::from_secs(30), download_with(http, url, "test".into(), shared.clone(), None, Ranging::Query, offline)).await.unwrap();
+        assert_eq!(shared.error(), None);
+        assert!(shared.bytes() == Some(data), "the bytes differ");
+    }
+
+    #[test]
+    fn fetch_ahead_lifts_a_prefetch_to_the_whole_song_but_not_a_long_mix() {
+        let song = Shared::new(60 * BLOCK, 0, None, Format::Aac, None, true);
+        assert_eq!(song.limit(), HEAD_BLOCKS);
+        song.fetch_ahead();
+        assert_eq!(song.limit(), 60);
+        let mix = Shared::new(WINDOWED_FROM * 4, 0, None, Format::Aac, None, true);
+        mix.fetch_ahead();
+        assert_eq!(mix.limit(), AHEAD);
     }
 
     #[test]

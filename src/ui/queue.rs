@@ -155,6 +155,14 @@ impl Queue {
         }
     }
 
+    /// Jump to the first song after the current one that `playable` accepts.
+    pub fn advance_to(&mut self, playable: impl Fn(&Track) -> bool) -> bool {
+        let Some(i) = self.index else { return false };
+        let Some(next) = (i + 1..self.tracks.len()).find(|&n| playable(&self.tracks[n])) else { return false };
+        self.index = Some(next);
+        true
+    }
+
     /// A song started: it no longer waits for a playlist's next songs.
     pub fn started(&mut self) {
         if let Some(fill) = &mut self.fill {
