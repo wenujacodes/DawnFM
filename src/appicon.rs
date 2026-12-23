@@ -108,6 +108,24 @@ mod tests {
         }
     }
 
+    /// Windows draws the icon edge to edge, so the macOS margin (art at 85%) looks small there.
+    #[test]
+    fn art_fills_the_canvas_at_every_windows_size() {
+        let entries = ico_entries(CLASSIC_ICO);
+        let sizes: Vec<u32> = entries.iter().map(|(w, _)| *w).collect();
+        assert_eq!(sizes, [16, 20, 24, 32, 40, 48, 64, 128, 256]);
+        for (size, png) in entries {
+            let img = image::load_from_memory(png).unwrap().into_rgba8();
+            let solid = |on_x: bool| {
+                let at = || img.enumerate_pixels().filter(|(_, _, p)| p[3] > 127).map(move |(x, y, _)| if on_x { x } else { y });
+                at().max().unwrap() - at().min().unwrap() + 1
+            };
+            for px in [solid(true), solid(false)] {
+                assert!(px * 100 >= size * 95, "art spans {px} of {size} px");
+            }
+        }
+    }
+
     #[test]
     fn picks_the_smallest_entry_that_fits() {
         let w = |bytes: &[u8]| image::load_from_memory(bytes).unwrap().width();
