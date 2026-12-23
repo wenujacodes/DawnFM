@@ -2201,8 +2201,8 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             let (img, _) = ui.allocate_exact_size(Vec2::splat(side), Sense::hover());
             let radius = theme::card_radius() + 2.0;
             // Light mode needs a far softer shadow: the dark one reads as a grey halo.
-            let blur = theme::mix_f32(40.0, 26.0);
-            let alpha = theme::mix_f32(0.5, 0.14);
+            let blur = theme::mix_f32(56.0, 30.0);
+            let alpha = theme::mix_f32(0.28, 0.10);
             widgets::soft_shadow(ui, img, radius, blur, alpha);
             paint_cover(ui, img, &c.thumbs, radius, 1.0);
             if let Some(s) = &sprite {
@@ -2261,7 +2261,8 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 });
             }
             ui.add_space(8.0);
-            ui.label(RichText::new(header_meta(c)).font(theme::semibold(13.0)).color(theme::text_dim()));
+            let meta_col = theme::lerp_color(theme::text_dim(), theme::text(), 0.5);
+            ui.label(RichText::new(header_meta(c)).font(theme::semibold(13.0)).color(meta_col));
             ui.add_space(16.0);
             let round_actions = collection_round_buttons(ui.available_width(), full_buttons_w);
             ui.horizontal(|ui| {
