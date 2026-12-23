@@ -4620,7 +4620,7 @@ fn shortcut_rows(app: &mut App, ui: &mut Ui) {
         };
         let pill_text = if is_capturing {
             if held.is_empty() {
-                "Recording… (Esc cancels)".to_owned()
+                "Recording (Esc cancels)".to_owned()
             } else {
                 format!("Recording: {held}…")
             }
