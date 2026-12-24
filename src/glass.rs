@@ -1482,6 +1482,8 @@ pub struct Thumb {
     pub pos: Spring,
     pub lift: Spring,
     chase: Spring,
+    press: Spring,
+    pulse: Spring,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -1510,6 +1512,46 @@ impl Thumb {
         let s = 0.159 * (u / at).tanh();
         let base = lerp_vec2(rest, lifted, lift);
         let w = 1.0 + s * (0.2 + 0.8 * lift.min(1.0));
+        ThumbFrame {
+            size: vec2(base.x * w, base.y / w),
+            lift,
+            bend: (self.pos.velocity / 1800.0).clamp(-0.35, 0.35),
+        }
+    }
+
+    /// Toggle variant of [`Self::step`]: adds a press squash, a toggle pulse that
+    /// rings out into a settle wobble, and stronger travel stretch.
+    pub fn step_toggle(
+        &mut self,
+        ctx: &egui::Context,
+        target: f32,
+        follow: Tuning,
+        pressed: bool,
+        toggled: bool,
+        rest: Vec2,
+        lifted: Vec2,
+    ) -> ThumbFrame {
+        let dt = glass_dt(ctx);
+        let k = (rest.y / 24.0).clamp(1.0, 3.0);
+        let mut moving = self.pos.step(target, follow, dt);
+        let far = (self.pos.value - target).abs() > rest.x * 0.18;
+        let up = pressed || (far && self.lift.value > 0.3);
+        let lt = if up { Tuning::new(0.27, 0.72) } else { Tuning::new(0.36, 0.76) };
+        moving |= self.lift.step(up as u8 as f32, lt, dt);
+        moving |= self.chase.step(self.pos.velocity, Tuning::new(0.628, 0.5), dt);
+        if toggled {
+            self.pulse = Spring::new(1.0);
+        }
+        moving |= self.press.step(pressed as u8 as f32, Tuning::new(0.24, 0.72), dt);
+        moving |= self.pulse.step(0.0, Tuning::new(0.46, 0.48), dt);
+        if moving {
+            ctx.request_repaint();
+        }
+        let lift = self.lift.value.max(0.0);
+        let travel = (self.chase.value / (170.0 * k)).tanh().abs();
+        let squash = 0.095 * self.press.value + 0.125 * self.pulse.value;
+        let w = (1.0 + 0.14 * travel + squash).clamp(0.80, 1.55);
+        let base = lerp_vec2(rest, lifted, lift);
         ThumbFrame {
             size: vec2(base.x * w, base.y / w),
             lift,
@@ -1640,7 +1682,7 @@ pub fn liquid_toggle(
     }
     let follow = if dragged.is_some() && moved { Tuning::new(0.14, 0.9) } else { Tuning::new(0.32, 0.80) };
     let held = resp.is_pointer_button_down_on() || resp.dragged();
-    let f = d.step(ui.ctx(), target, follow, held, rest, lifted);
+    let f = d.step_toggle(ui.ctx(), target, follow, held, toggled, rest, lifted);
     store_thumb(ui.ctx(), id, d);
 
     let t = ((d.pos.value - x0) / (x1 - x0).max(1.0)).clamp(0.0, 1.0);
@@ -1728,6 +1770,58 @@ mod tests {
         let root_target = ctx.data(|d| d.get_temp::<Arc<Mutex<GlassTarget>>>(shared_id.with(root_vp))).unwrap();
         let settings_target = ctx.data(|d| d.get_temp::<Arc<Mutex<GlassTarget>>>(shared_id.with(settings_vp))).unwrap();
         assert!(!Arc::ptr_eq(&root_target, &settings_target));
+    }
+
+    #[test]
+    fn toggle_thumb_squashes_on_press_and_pulses_into_a_settled_wobble() {
+        let ctx = egui::Context::default();
+        let mut thumb = Thumb::default();
+        let rest = vec2(24.0, 10.0);
+        let mut time = 0.0_f64;
+        let dt = 1.0 / 120.0;
+        let mut step = |pressed: bool, toggled: bool, thumb: &mut Thumb| {
+            let mut frame = None;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    time: Some(time),
+                    predicted_dt: dt,
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(400.0, 300.0))),
+                    ..Default::default()
+                },
+                |_| {
+                    frame = Some(thumb.step_toggle(&ctx, 0.0, Tuning::SMOOTH, pressed, toggled, rest, rest));
+                },
+            );
+            output.textures_delta.clear();
+            time += dt as f64;
+            frame.unwrap()
+        };
+
+        for _ in 0..20 {
+            step(false, false, &mut thumb);
+        }
+        let idle = step(false, false, &mut thumb);
+        assert!((idle.size.x - rest.x).abs() < 0.05 && (idle.size.y - rest.y).abs() < 0.05);
+
+        for _ in 0..16 {
+            step(true, false, &mut thumb);
+        }
+        let pressed = step(true, false, &mut thumb);
+        let ratio = pressed.size.x / pressed.size.y;
+        assert!(ratio > (rest.x / rest.y) * 1.12, "pressed toggle should squash wider: {ratio}");
+        assert!(pressed.size.x > rest.x * 1.06 && pressed.size.y < rest.y * 0.95);
+
+        let mut peak = 0.0_f32;
+        let mut narrowest = f32::INFINITY;
+        for i in 0..240 {
+            let frame = step(false, i == 0, &mut thumb);
+            peak = peak.max(frame.size.x / rest.x);
+            narrowest = narrowest.min(frame.size.x / rest.x);
+        }
+        assert!(peak > 1.12, "toggle pulse should kick the thumb wider: {peak}");
+        assert!(narrowest < 1.0, "toggle pulse should rebound into a narrower wobble: {narrowest}");
+        let settled = step(false, false, &mut thumb);
+        assert!((settled.size.x - rest.x).abs() < 0.1 && (settled.size.y - rest.y).abs() < 0.1);
     }
 
     #[test]
