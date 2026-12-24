@@ -628,15 +628,9 @@ impl SpotifyClient {
                 if let Some(raw) = map.get(u) {
                     if let Ok(msg) = ProtoReader::parse(raw) {
                         for field in [5u32, 6] {
-                            for grp in msg.messages(field) {
-                                if let Some(alb_uri) = grp
-                                    .messages(1)
-                                    .into_iter()
-                                    .find_map(|a| a.bytes(1).and_then(|g| gid_uri("album", g)))
-                                {
-                                    if !album_uris.contains(&alb_uri) {
-                                        album_uris.push(alb_uri);
-                                    }
+                            for uri in album_group_ids(&msg, field) {
+                                if !album_uris.contains(&uri) {
+                                    album_uris.push(uri);
                                 }
                             }
                         }
@@ -650,6 +644,22 @@ impl SpotifyClient {
         cards
     }
 
+    async fn search_hits(&self, q: &str, types: &str, limit: usize) -> Result<ProtoReader> {
+        let ts = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_millis())
+            .unwrap_or(0);
+        let req_id = random_uuid_v4();
+        let url = format!(
+            "{SPCLIENT_BASE}searchview/v3/search?query={}&locale=en&entity_types={types}&limit={limit}&album_states=live,prerelease&request_id={req_id}&timestamp={ts}",
+            url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>()
+        );
+        let body = self
+            .sp_request(Method::GET, &url, None, "application/protobuf", None)
+            .await?;
+        ProtoReader::parse(&body)
+    }
+
     pub async fn search(&self, query: &str) -> Result<SearchResults> {
         let q = query.trim();
         if q.is_empty() {
@@ -658,22 +668,11 @@ impl SpotifyClient {
                 tracks: Vec::new(),
                 albums: Vec::new(),
                 artists: Vec::new(),
+                suggested_artists: Vec::new(),
                 playlists: Vec::new(),
             });
         }
-        let ts = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let req_id = random_uuid_v4();
-        let url = format!(
-            "{SPCLIENT_BASE}searchview/v3/search?query={}&locale=en&entity_types=album,artist,playlist,track&limit=20&album_states=live,prerelease&request_id={req_id}&timestamp={ts}",
-            url::form_urlencoded::byte_serialize(q.as_bytes()).collect::<String>()
-        );
-        let body = self
-            .sp_request(Method::GET, &url, None, "application/protobuf", None)
-            .await?;
-        let root = ProtoReader::parse(&body)?;
+        let root = self.search_hits(q, "album,artist,playlist,track", 20).await?;
 
         let mut track_uris = Vec::new();
         let mut album_uris = Vec::new();
@@ -793,10 +792,14 @@ impl SpotifyClient {
             })
             .collect();
 
-        let (tracks_res, albums_res, artists_res, ()) = tokio::join!(
+        // Spotify shares the search limit across all four kinds of result.
+        // Reuse the matching artist's metadata for their complete album groups.
+        let normalized = q.to_lowercase();
+        let exact = artist_uris.iter().find(|id| fallback_artists[*id].title.trim().to_lowercase() == normalized).cloned();
+        let (tracks_res, albums_res, (artist_cards, catalog), ()) = tokio::join!(
             self.hydrate_tracks(&track_uris),
             self.hydrate_albums(&album_uris),
-            self.hydrate_artists(&artist_uris),
+            self.artist_cards_with_catalog(&artist_uris, exact.as_deref()),
             self.resolve_user_names(&owner_ids),
         );
         for card in &mut raw_playlists {
@@ -821,8 +824,7 @@ impl SpotifyClient {
                 _ => None,
             })
             .collect();
-        let hydrated_artists: HashMap<String, Card> = artists_res
-            .unwrap_or_default()
+        let hydrated_artists: HashMap<String, Card> = artist_cards
             .into_iter()
             .filter_map(|c| match &c.target {
                 Target::Artist(id) => Some((id.clone(), c)),
@@ -843,13 +845,55 @@ impl SpotifyClient {
             .filter_map(|u| hydrated_artists.get(&u).cloned().or_else(|| fallback_artists.remove(&u)))
             .collect();
 
-        Ok(SearchResults {
+        let mut results = SearchResults {
             query: q.to_string(),
             tracks,
             albums,
             artists,
+            suggested_artists: Vec::new(),
             playlists: raw_playlists,
-        })
+        };
+        if let Some(id) = exact {
+            self.expand_artist_search(&mut results, &id, catalog).await;
+        }
+        Ok(results)
+    }
+
+    async fn expand_artist_search(&self, results: &mut SearchResults, id: &str, catalog: ArtistCatalog) {
+        let collaborators = collaborator_ids(results, id, &catalog.related);
+        let albums = async {
+            let mut ids = catalog.albums;
+            let fallback = ids.is_empty();
+            if fallback {
+                let hits = self.search_hits(&results.query, "album", 40).await?;
+                for hit in hits.messages(1) {
+                    if let Some(uri) = hit.text(1).and_then(|s| canonical_uri(&s))
+                        && uri.starts_with("spotify:album:") && !ids.contains(&uri)
+                    {
+                        ids.push(uri);
+                    }
+                }
+            }
+            ids.retain(|uri| !results.albums.iter().any(|c| c.target.id() == uri));
+            let mut cards = self.hydrate_albums_sorted(&ids).await?;
+            if fallback {
+                cards.retain(|card| card.links.iter().any(|l| l.id.as_deref() == Some(id)));
+            }
+            anyhow::Ok(cards)
+        };
+        // Slow optional lookups should never lose the original mixed results.
+        let budget = Duration::from_secs(6);
+        let (extra_albums, extra_artists) = tokio::join!(
+            tokio::time::timeout(budget, albums),
+            tokio::time::timeout(budget, self.hydrate_artists(&collaborators)),
+        );
+        results.artists.sort_by_key(|c| c.target.id() != id);
+        if let Ok(Ok(cards)) = extra_albums {
+            append_unique_cards(&mut results.albums, cards);
+        }
+        if let Ok(Ok(cards)) = extra_artists {
+            append_unique_cards(&mut results.suggested_artists, cards);
+        }
     }
 
     pub async fn artist_page(&self, id: &str) -> Result<ArtistPage> {
@@ -1022,27 +1066,10 @@ impl SpotifyClient {
         }
         album_uris.truncate(36);
 
-        let mut sim_uris = Vec::new();
-        for rel in artist_msg.messages(15) {
-            if let Some(u) = rel.bytes(1).and_then(|g| gid_uri("artist", g)) {
-                if !sim_uris.contains(&u) {
-                    sim_uris.push(u);
-                }
-            }
-        }
+        let mut sim_uris = related_artist_ids(&artist_msg);
         if sim_uris.is_empty() {
             if let Some(sim_raw) = meta.get(&EXT_RELATED_CREATORS).and_then(|m| m.get(&uri)) {
-                if let Ok(sim_msg) = ProtoReader::parse(sim_raw) {
-                    for sec in sim_msg.messages(1) {
-                        for item in sec.messages(1) {
-                            if let Some(u) = item.text(1).and_then(|s| canonical_uri(&s)) {
-                                if u.starts_with("spotify:artist:") && !sim_uris.contains(&u) {
-                                    sim_uris.push(u);
-                                }
-                            }
-                        }
-                    }
-                }
+                sim_uris = related_creator_ids(sim_raw);
             }
         }
         sim_uris.truncate(20);
@@ -1997,15 +2024,25 @@ impl SpotifyClient {
     }
 
     async fn hydrate_artists(&self, uris: &[String]) -> Result<Vec<Card>> {
+        Ok(self.artist_cards_with_catalog(uris, None).await.0)
+    }
+
+    async fn artist_cards_with_catalog(&self, uris: &[String], exact: Option<&str>) -> (Vec<Card>, ArtistCatalog) {
+        let mut catalog = ArtistCatalog::default();
         if uris.is_empty() {
-            return Ok(Vec::new());
+            return (Vec::new(), catalog);
         }
         // Keep successful batches even if a slow artist lookup runs out of time.
         const BATCH: usize = 8;
         const AT_ONCE: usize = 4;
         let mut by_uri: HashMap<String, Card> = HashMap::new();
         let queries: Vec<_> = uris.chunks(BATCH).map(|chunk| async move {
-            let queries: Vec<_> = chunk.iter().map(|u| (u.as_str(), EXT_ARTIST_V4)).collect();
+            let mut queries: Vec<(&str, i32)> = chunk.iter().map(|u| (u.as_str(), EXT_ARTIST_V4)).collect();
+            if let Some(id) = exact
+                && chunk.iter().any(|u| u.as_str() == id)
+            {
+                queries.push((id, EXT_RELATED_CREATORS));
+            }
             self.extended_metadata(&queries).await
         }).collect();
         let mut batches = stream::iter(queries).buffer_unordered(AT_ONCE);
@@ -2014,13 +2051,17 @@ impl SpotifyClient {
             let Ok(meta) = result else { continue };
             if let Some(map) = meta.get(&EXT_ARTIST_V4) {
                 for (uri, raw) in map {
-                    if let Ok(card) = parse_artist_card(uri, raw) {
-                        by_uri.insert(uri.clone(), card);
+                    if let Ok(msg) = ProtoReader::parse(raw) {
+                        if exact == Some(uri.as_str()) {
+                            let related = meta.get(&EXT_RELATED_CREATORS).and_then(|m| m.get(uri));
+                            catalog = ArtistCatalog::from_artist(&msg, related.map(Vec::as_slice));
+                        }
+                        by_uri.insert(uri.clone(), parse_artist_card(uri, &msg));
                     }
                 }
             }
         }
-        Ok(uris.iter().filter_map(|u| by_uri.remove(u)).collect())
+        (uris.iter().filter_map(|u| by_uri.remove(u)).collect(), catalog)
     }
 
     async fn extended_metadata(
@@ -2687,22 +2728,84 @@ fn parse_album_card_with_year(uri: &str, raw: &[u8]) -> Result<(Card, i32)> {
     ))
 }
 
-fn parse_artist_card(uri: &str, raw: &[u8]) -> Result<Card> {
-    let msg = ProtoReader::parse(raw)?;
+// Each group contains regional/alternate editions of one release.
+fn album_group_ids(msg: &ProtoReader, field: u32) -> Vec<String> {
+    msg.messages(field).into_iter().filter_map(|group| {
+        group.messages(1).into_iter().find_map(|album| gid_uri("album", album.bytes(1)?))
+    }).collect()
+}
+
+fn related_artist_ids(msg: &ProtoReader) -> Vec<String> {
+    let mut seen = HashSet::new();
+    msg.messages(15).into_iter().filter_map(|a| gid_uri("artist", a.bytes(1)?))
+        .filter(|id| seen.insert(id.clone())).collect()
+}
+
+/// Related artists from the separate creators shelf, used when the artist
+/// metadata itself carries none.
+fn related_creator_ids(raw: &[u8]) -> Vec<String> {
+    let Ok(msg) = ProtoReader::parse(raw) else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    msg.messages(1)
+        .into_iter()
+        .flat_map(|sec| sec.messages(1))
+        .filter_map(|item| item.text(1).and_then(|s| canonical_uri(&s)))
+        .filter(|id| id.starts_with("spotify:artist:") && seen.insert(id.clone()))
+        .collect()
+}
+
+#[derive(Default)]
+struct ArtistCatalog {
+    albums: Vec<String>,
+    related: Vec<String>,
+}
+
+impl ArtistCatalog {
+    fn from_artist(msg: &ProtoReader, related_raw: Option<&[u8]>) -> Self {
+        let mut related = related_artist_ids(msg);
+        if related.is_empty() {
+            if let Some(raw) = related_raw {
+                related = related_creator_ids(raw);
+            }
+        }
+        Self { albums: album_group_ids(msg, 5), related }
+    }
+}
+
+fn collaborator_ids(results: &SearchResults, id: &str, related: &[String]) -> Vec<String> {
+    let mut seen: HashSet<_> = results.artists.iter().map(|c| c.target.id()).collect();
+    seen.insert(id);
+    let credits = results.tracks.iter()
+        .filter(|track| track.artists.iter().any(|a| a.id.as_deref() == Some(id)))
+        .flat_map(|track| track.artists.iter().filter_map(|a| a.id.as_deref()));
+    credits.chain(related.iter().map(String::as_str))
+        .filter(|uri| uri.starts_with("spotify:artist:") && seen.insert(*uri))
+        .take(8).map(str::to_owned).collect()
+}
+
+fn append_unique_cards(row: &mut Vec<Card>, cards: Vec<Card>) {
+    let mut ids: HashSet<_> = row.iter().map(|c| c.target.id().to_owned()).collect();
+    let mut titles: HashSet<_> = row.iter().map(|c| c.title.to_lowercase()).collect();
+    row.extend(cards.into_iter().filter(|c| ids.insert(c.target.id().to_owned()) && titles.insert(c.title.to_lowercase())));
+}
+
+fn parse_artist_card(uri: &str, msg: &ProtoReader) -> Card {
     let canonical = msg
         .bytes(1)
         .and_then(|g| gid_uri("artist", g))
         .unwrap_or_else(|| uri.to_string());
     let title = msg.text(2).unwrap_or_else(|| "Artist".to_string());
-    let thumbs = artist_thumbs(&msg);
-    Ok(Card {
+    let thumbs = artist_thumbs(msg);
+    Card {
         title,
         subtitle: "Artist".to_string(),
         thumbs,
         target: Target::Artist(canonical),
         round: true,
         links: Vec::new(),
-    })
+    }
 }
 
 fn parse_artist_links(msg: &ProtoReader, field: u32) -> Vec<Link> {
@@ -3132,6 +3235,72 @@ fn social_order(label: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn artist_search_uses_one_edition_per_album_and_excludes_singles() {
+        let raw = encode(|w| {
+            for i in 1..=12 {
+                w.write_msg(5, |group| {
+                    group.write_msg(1, |a| a.write_bytes(1, &[i; 16]));
+                    group.write_msg(1, |a| a.write_bytes(1, &[i + 20; 16]));
+                });
+            }
+            w.write_msg(6, |group| group.write_msg(1, |a| a.write_bytes(1, &[60; 16])));
+            w.write_msg(15, |a| a.write_bytes(1, &[70; 16]));
+        });
+        let catalog = ArtistCatalog::from_artist(&ProtoReader::parse(&raw).unwrap(), None);
+        assert_eq!(catalog.albums, (1..=12).map(|i| gid_uri("album", &[i; 16]).unwrap()).collect::<Vec<_>>());
+        assert_eq!(catalog.related, [gid_uri("artist", &[70; 16]).unwrap()]);
+    }
+
+    #[test]
+    fn related_creators_fill_in_when_artist_metadata_has_none() {
+        let first = gid_uri("artist", &[71; 16]).unwrap();
+        let second = gid_uri("artist", &[72; 16]).unwrap();
+        let sidecar = encode(|w| {
+            w.write_msg(1, |sec| {
+                sec.write_msg(1, |item| item.write_str(1, &first));
+                sec.write_msg(1, |item| item.write_str(1, &first));
+                sec.write_msg(1, |item| item.write_str(1, "spotify:track:ignored"));
+                sec.write_msg(1, |item| item.write_str(1, &second));
+            });
+        });
+        let artist = encode(|w| {
+            w.write_msg(5, |group| group.write_msg(1, |a| a.write_bytes(1, &[1; 16])));
+            let gid = [70u8; 16];
+            w.write_msg(15, |a| a.write_bytes(1, &gid));
+        });
+        let catalog = ArtistCatalog::from_artist(&ProtoReader::parse(&artist).unwrap(), Some(&sidecar));
+        assert_eq!(catalog.related, [gid_uri("artist", &[70; 16]).unwrap()]);
+
+        let no_embedded = encode(|w| {
+            w.write_msg(5, |group| group.write_msg(1, |a| a.write_bytes(1, &[1; 16])));
+        });
+        let catalog = ArtistCatalog::from_artist(&ProtoReader::parse(&no_embedded).unwrap(), Some(&sidecar));
+        assert_eq!(catalog.related, [first, second]);
+    }
+
+    #[test]
+    fn only_shared_credits_precede_related_artists_and_no_duplicates() {
+        let track = |artists: &[u8]| {
+            let raw = encode(|w| {
+                for &id in artists {
+                    w.write_msg(4, |a| {
+                        a.write_bytes(1, &[id; 16]);
+                        a.write_str(2, &format!("Artist {id}"));
+                    });
+                }
+            });
+            parse_track_with_release_date("spotify:track:test", &raw).unwrap().0
+        };
+        let id = |i| gid_uri("artist", &[i; 16]).unwrap();
+        let results = SearchResults {
+            query: "artist 1".into(), albums: vec![], artists: vec![],
+            suggested_artists: vec![], playlists: vec![],
+            tracks: vec![track(&[2, 1]), track(&[3, 4]), track(&[1, 2, 5])],
+        };
+        assert_eq!(collaborator_ids(&results, &id(1), &[id(6), id(2), id(1)]), [id(2), id(5), id(6)]);
+    }
 
     #[test]
     fn retries_are_limited_to_reads() {

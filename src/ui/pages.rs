@@ -955,15 +955,20 @@ pub fn filter_collection_tracks<'a>(tracks: &'a [Track], needle: &str) -> Vec<&'
 }
 
 fn card_row(ui: &mut Ui, id: &str, title: &str, cards: &[Card], acts: &mut Vec<Action>) {
-    if cards.is_empty() {
+    card_row_with_extra(ui, id, title, cards, &[], acts);
+}
+
+fn card_row_with_extra(ui: &mut Ui, id: &str, title: &str, cards: &[Card], extra: &[Card], acts: &mut Vec<Action>) {
+    let count = cards.len() + extra.len();
+    if count == 0 {
         return;
     }
     let (l, r) = shelf_header(ui, id, title, None, None, true);
     let nudge = r as i32 - l as i32;
     let tile = feed_tile(ui, true);
-    h_scroll(ui, id, nudge, cards.len(), tile, 20.0, |ui| {
+    h_scroll(ui, id, nudge, count, tile, 20.0, |ui| {
         ui.spacing_mut().item_spacing.x = 20.0;
-        for c in cards {
+        for c in cards.iter().chain(extra) {
             card(ui, c, tile, false, None, acts);
         }
     });
@@ -1565,7 +1570,7 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     }
     let rows = Rows::new(app, now);
     let Some(r) = &app.search else { return };
-    if r.tracks.is_empty() && r.artists.is_empty() && r.albums.is_empty() && r.playlists.is_empty() {
+    if r.tracks.is_empty() && r.artists.is_empty() && r.suggested_artists.is_empty() && r.albums.is_empty() && r.playlists.is_empty() {
         ui.add_space(64.0);
         ui.vertical_centered(|ui| {
             let (ic, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
@@ -1586,7 +1591,7 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     }
 
     // 2. Artists
-    card_row(ui, &format!("s-artists-{}", app.page_visit), "Artists", &r.artists, &mut app.actions);
+    card_row_with_extra(ui, &format!("s-artists-{}", app.page_visit), "Artists", &r.artists, &r.suggested_artists, &mut app.actions);
     // 3. Albums
     card_row(ui, &format!("s-albums-{}", app.page_visit), "Albums", &r.albums, &mut app.actions);
     // 4. Songs (multi-column 3-row compact song grid)
@@ -5214,6 +5219,32 @@ mod tests {
         let history = vec![row(vec![("A", Some("id-a")), ("Unlinked", None)]), row(vec![("B", Some("id-b")), ("A", Some("id-a"))])];
         let names: Vec<_> = super::played_artists(&history).into_iter().map(|a| a.name).collect();
         assert_eq!(names, ["A", "B"]);
+    }
+
+    #[test]
+    fn suggested_artists_stay_out_of_top_results() {
+        use crate::backend::SearchResults;
+        let artist = |title: &str, id: &str| crate::model::Card {
+            title: title.into(),
+            subtitle: "Artist".into(),
+            thumbs: vec![],
+            target: crate::model::Target::Artist(id.into()),
+            round: true,
+            links: vec![],
+        };
+        let results = SearchResults {
+            query: "The Weeknd".into(),
+            tracks: vec![],
+            albums: vec![],
+            artists: vec![artist("The Weeknd", "spotify:artist:weeknd")],
+            suggested_artists: vec![artist("Daft Punk", "spotify:artist:daft")],
+            playlists: vec![],
+        };
+        let top: Vec<_> = super::build_top_results("The Weeknd", &results)
+            .into_iter()
+            .map(|c| c.title)
+            .collect();
+        assert_eq!(top, ["The Weeknd"]);
     }
 
     #[test]

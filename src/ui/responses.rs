@@ -197,7 +197,7 @@ impl App {
             })
         };
         let card = |target: &crate::model::Target| {
-            let c = r.artists.iter().chain(&r.albums).chain(&r.playlists).find(|c| c.target == *target)?;
+            let c = r.artists.iter().chain(&r.suggested_artists).chain(&r.albums).chain(&r.playlists).find(|c| c.target == *target)?;
             Some(super::RecentSearch {
                 query: r.query.clone(),
                 target: Some(target.clone()),

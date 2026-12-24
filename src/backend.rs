@@ -205,6 +205,8 @@ pub struct SearchResults {
     pub tracks: Vec<Track>,
     pub albums: Vec<Card>,
     pub artists: Vec<Card>,
+    /// Extra artists shown only in the Artists row (e.g. collaborators).
+    pub suggested_artists: Vec<Card>,
     pub playlists: Vec<Card>,
 }
 
@@ -1427,6 +1429,7 @@ impl Backend {
             tracks: t?,
             albums: al.unwrap_or_default(),
             artists: ar.unwrap_or_default(),
+            suggested_artists: Vec::new(),
             playlists: pl.unwrap_or_default(),
             query,
         }))

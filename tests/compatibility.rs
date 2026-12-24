@@ -179,6 +179,12 @@ async fn signed_in_services() {
             Ok(!sp.search("Blinding Lights").await?.tracks.is_empty())
         })
         .await;
+        ok &= check("Spotify artist search", async {
+            let results = sp.search("the weeknd").await?;
+            Ok(results.artists.first().is_some_and(|c| c.title.eq_ignore_ascii_case("The Weeknd"))
+                && !results.suggested_artists.is_empty() && results.albums.len() > 2)
+        })
+        .await;
         ok &= check("Spotify album", async {
             Ok(!sp
                 .album_page("spotify:album:4yP0hdKOZPNshxUOjY0cZj")

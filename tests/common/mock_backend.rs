@@ -114,6 +114,7 @@ impl MockCatalog {
             artists: vec![
                 Self::mock_card(&format!("{} Official", query), "Artist • 1M subscribers"),
             ],
+            suggested_artists: vec![],
             playlists: vec![
                 Self::mock_card(&format!("Best of {}", query), "Playlist • 25 songs"),
             ],
