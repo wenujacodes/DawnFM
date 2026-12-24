@@ -2542,6 +2542,8 @@ impl eframe::App for App {
         titlebar::set_fullscreen(&ctx, is_fs);
         // The mini player, or nothing but the background while the window changes size.
         let layout = self.mini.layout(&ctx);
+        #[cfg(target_os = "macos")]
+        titlebar::block_native_drag(&ctx, layout == mini::Layout::Full && !is_fs && nowplaying::volume_owns_pointer(&ctx, screen, np));
         // Drawn again below, in the full layout.
         self.scroll_panes.clear();
         // The strip's window is cut to the same corner as the artwork it frames; the

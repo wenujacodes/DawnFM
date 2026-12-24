@@ -25,6 +25,26 @@ pub fn custom() -> bool {
 /// How far down the sidebar starts so its first row clears the lowered macOS window buttons.
 pub const MAC_BUTTONS_CLEAR: i8 = 44;
 
+/// AppKit's transparent title bar has its own drag handling independent of StartDrag.
+#[cfg(target_os = "macos")]
+pub(super) fn block_native_drag(ctx: &egui::Context, block: bool) {
+    use objc2::{msg_send, runtime::Bool};
+    let key = Id::unique("np-native-drag-block");
+    if ctx.data(|d| d.get_temp::<bool>(key).unwrap_or(false)) == block {
+        return;
+    }
+    let Some(window) = theme::macos_window("Dawn FM") else { return };
+    // Only restore movement if we disabled it ourselves.
+    unsafe {
+        let movable: Bool = msg_send![&*window, isMovable];
+        if block && !movable.as_bool() {
+            return;
+        }
+        let _: () = msg_send![&*window, setMovable: Bool::new(!block)];
+    }
+    ctx.data_mut(|d| d.insert_temp(key, block));
+}
+
 /// Whether the top strip moves the window: the title bar is hidden, so the empty top
 /// of the window does what it did. Not in full screen.
 fn draggable(ctx: &egui::Context) -> bool {

@@ -11,6 +11,31 @@ use crate::lyrics::{Lyrics, Sync};
 use crate::shader::Params;
 use crate::theme::{self, icon};
 
+fn overlay_rect(screen: Rect, t: f32) -> Rect {
+    screen.translate(vec2(0.0, screen.height() * (1.0 - t)))
+}
+
+fn header_rects(ctx: &egui::Context, area: Rect, fullscreen: bool) -> (Rect, Rect) {
+    let top = area.top() + if fullscreen { 16.0 } else { 6.0 };
+    let header = Rect::from_min_size(pos2(area.left() + 20.0, top), vec2(area.width() - 40.0, 42.0));
+    let right = header.right() - super::titlebar::right_gap(ctx, header, 0.0);
+    let volume = Rect::from_min_size(pos2(right - 144.0, top), vec2(144.0, 32.0));
+    (header, volume)
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(super) fn volume_owns_pointer(ctx: &egui::Context, screen: Rect, t: f32) -> bool {
+    if t <= 0.001 {
+        return false;
+    }
+    let (_, volume) = header_rects(ctx, overlay_rect(screen, t), false);
+    // AppKit can start dragging before egui sees mouse-down. Block it on hover,
+    // then use the original press even when the knob travels outside the pill.
+    ctx.input(|i| {
+        i.pointer.press_origin().or_else(|| i.pointer.hover_pos()).is_some_and(|p| volume.contains(p))
+    })
+}
+
 pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f32) {
     use crate::preset::BgMode;
     let open_id = egui::Id::unique("np-overlay-open");
@@ -29,7 +54,7 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f3
     // The player brings its own transport, so it takes the whole window: the capsule
     // under it belongs to the pages it covers.
     let full = if ctx.viewport_rect().is_positive() { ctx.viewport_rect() } else { screen };
-    let rect = full.translate(vec2(0.0, full.height() * (1.0 - t)));
+    let rect = overlay_rect(full, t);
     let pages_mix = theme::push_mode_mix(0.0);
     let look = app.look();
     let b = &look.background;
@@ -147,11 +172,8 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
     // 860 points, and below that the cover gives way to the panel.
     let narrow = area.width() - 64.0 < 860.0;
     // Header: on the window buttons' line, when the app draws them.
-    let header_top = area.top() + if is_fullscreen { 16.0 } else { 6.0 };
-    let header = Rect::from_min_size(pos2(area.left() + 20.0, header_top), vec2(area.width() - 40.0, 42.0));
-    let header_right = area.right() - 20.0 - super::titlebar::right_gap(ui.ctx(), header, 0.0);
-    let volume_size = vec2(144.0, 32.0);
-    let header_volume = Rect::from_min_size(pos2(header_right - volume_size.x, header_top), volume_size);
+    let (header, header_volume) = header_rects(ui.ctx(), area, is_fullscreen);
+    let header_top = header.top();
     if !is_fullscreen {
         // Keep the volume pill outside the window drag region for the entire gesture.
         let mut strip = Rect::from_min_size(area.min, vec2(area.width(), super::titlebar::HEIGHT));
@@ -1728,6 +1750,31 @@ fn reset_overlay_panel_state(ctx: &egui::Context, np_tab: &mut NpTab, np_open: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn volume_drag_stays_with_the_slider_even_outside_the_pill() {
+        let ctx = egui::Context::default();
+        let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 700.0));
+        let knob = header_rects(&ctx, screen, false).1.center();
+        let header = pos2(400.0, knob.y);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos, pressed, button: egui::PointerButton::Primary, modifiers: egui::Modifiers::NONE,
+        };
+        let frame = |event, blocked| {
+            let input = egui::RawInput { screen_rect: Some(screen), events: vec![event], ..Default::default() };
+            let mut output = ctx.run_ui(input, |_| {
+                assert_eq!(volume_owns_pointer(&ctx, screen, 1.0), blocked);
+                assert!(!volume_owns_pointer(&ctx, screen, 0.0));
+            });
+            output.textures_delta.clear();
+        };
+        frame(egui::Event::PointerMoved(knob), true);
+        frame(button(knob, true), true);
+        frame(egui::Event::PointerMoved(header), true);
+        frame(button(header, false), false);
+        frame(button(header, true), false);
+        frame(egui::Event::PointerMoved(knob), false);
+    }
 
     #[test]
     fn now_playing_keeps_the_current_backdrop_after_an_entry_or_layout_slide() {
