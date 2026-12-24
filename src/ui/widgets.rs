@@ -504,22 +504,90 @@ pub fn context_menu(anchor: &Response, add_contents: impl FnOnce(&mut Ui)) {
     show_glass_popup(&anchor.ctx, egui::Popup::context_menu(anchor), add_contents);
 }
 
+#[derive(Clone)]
+struct PopupClose {
+    shapes: Vec<egui::epaint::ClippedShape>,
+    layer: egui::LayerId,
+    origin: Pos2,
+    scale: crate::glass::Spring,
+}
+
+#[derive(Clone, Default)]
+struct PopupMotion {
+    open: crate::glass::Spring,
+    closing: Option<PopupClose>,
+}
+
+impl PopupMotion {
+    fn opening() -> Self {
+        Self { open: crate::glass::Spring::new(0.0), closing: None }
+    }
+}
+
+fn popup_dt(ctx: &egui::Context) -> f32 {
+    ctx.input(|i| i.stable_dt.clamp(1.0 / 240.0, 0.05))
+}
+
+/// The popup corner nearest its trigger for the alignment egui chose. This flips with
+/// the popup when it opens above/below or left/right of the anchor, and lands on the
+/// click point for pointer-anchored context menus.
+fn popup_origin(popup_rect: Rect, align: egui::RectAlign) -> Pos2 {
+    align.child().pos_in_rect(&popup_rect)
+}
+
+fn apply_popup_scale(ctx: &egui::Context, layer: egui::LayerId, origin: Pos2, scale: f32) {
+    let scale = scale.clamp(0.01, 1.5);
+    if (scale - 1.0).abs() < 0.002 {
+        return;
+    }
+    let transform = egui::emath::TSTransform::new(origin.to_vec2() * (1.0 - scale), scale);
+    ctx.transform_layer_shapes_after_rounding(layer, transform);
+}
+
+fn replay_popup_close(ctx: &egui::Context, key: egui::Id) {
+    let Some(mut motion) = ctx.data_mut(|d| d.remove_temp::<PopupMotion>(key)) else { return };
+    let Some(mut close) = motion.closing.take() else { return };
+    let moving = close.scale.step(0.0, crate::glass::Tuning::SNAP, popup_dt(ctx));
+    let scale = close.scale.value;
+    if moving && scale.abs() > 0.01 {
+        ctx.graphics_mut(|g| {
+            let list = g.entry(close.layer);
+            for clipped in &close.shapes {
+                let idx = list.add(clipped.clip_rect, clipped.shape.clone());
+                if clipped.transform_after_tessellation != egui::emath::TSTransform::IDENTITY {
+                    list.mutate_shape(idx, |out| out.transform_after_tessellation = clipped.transform_after_tessellation);
+                }
+            }
+        });
+        apply_popup_scale(ctx, close.layer, close.origin, scale);
+        motion.closing = Some(close);
+        ctx.data_mut(|d| d.insert_temp(key, motion));
+        ctx.request_repaint();
+    }
+}
+
 fn show_glass_popup(ctx: &egui::Context, popup: egui::Popup<'_>, add_contents: impl FnOnce(&mut Ui)) {
+    let popup_id = popup.get_id();
+    let motion_key = popup_id.with("glass-popup-motion");
     // A menu is anchored to its trigger: once the content behind it scrolls, close it
     // instead of leaving it floating over a moved page. Scrolls inside a popup with its
     // own scrollable list (channel/output pickers) keep it open.
-    if ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO) {
+    if popup.is_open() && ctx.input(|i| i.smooth_scroll_delta != egui::Vec2::ZERO) {
         let over_popup = ctx
             .pointer_hover_pos()
             .and_then(|p| ctx.layer_id_at(p))
             .is_some_and(|layer| layer.order == egui::Order::Foreground);
         if !over_popup {
             egui::Popup::close_all(ctx);
+            ctx.data_mut(|d| d.remove::<PopupMotion>(motion_key));
             return;
         }
     }
+    let align = popup.get_best_align();
     let light = theme::light();
-    popup.frame(egui::Frame::NONE).show(|ui| {
+    let mut rendered = false;
+    let shown = popup.frame(egui::Frame::NONE).show(|ui| {
+        rendered = ui.is_visible();
         crate::glass::surface(
             ui,
             ui.scope_id().with("popup-glass"),
@@ -532,6 +600,48 @@ fn show_glass_popup(ctx: &egui::Context, popup: egui::Popup<'_>, add_contents: i
             },
         );
     });
+    let Some(shown) = shown else {
+        replay_popup_close(ctx, motion_key);
+        return;
+    };
+    if !rendered {
+        // Popup sizing pass: wait for the first visible frame to start from the origin.
+        ctx.data_mut(|d| d.remove::<PopupMotion>(motion_key));
+        return;
+    }
+    let layer_id = shown.response.layer_id;
+    let origin = popup_origin(shown.response.rect, align);
+    if egui::Popup::is_id_open(ctx, popup_id) {
+        let mut motion = ctx.data_mut(|d| d.remove_temp::<PopupMotion>(motion_key)).unwrap_or_else(PopupMotion::opening);
+        if motion.closing.is_some() {
+            motion = PopupMotion::opening();
+        }
+        let moving = motion.open.step(1.0, crate::glass::Tuning::BOUNCY, popup_dt(ctx));
+        if moving {
+            ctx.request_repaint();
+        }
+        let scale = 0.88 + 0.12 * motion.open.value;
+        ctx.data_mut(|d| d.insert_temp(motion_key, motion));
+        apply_popup_scale(ctx, layer_id, origin, scale);
+    } else {
+        let shapes = ctx
+            .graphics(|g| g.get(layer_id).map(|l| l.all_entries().cloned().collect()).unwrap_or_default());
+        let from: f32 = ctx
+            .data_mut(|d| d.remove_temp::<PopupMotion>(motion_key))
+            .map_or(1.0, |m| (0.88 + 0.12 * m.open.value).clamp(0.88, 1.1));
+        let motion = PopupMotion {
+            open: crate::glass::Spring::new(from),
+            closing: Some(PopupClose {
+                shapes,
+                layer: layer_id,
+                origin,
+                scale: crate::glass::Spring::new(from),
+            }),
+        };
+        ctx.data_mut(|d| d.insert_temp(motion_key, motion));
+        apply_popup_scale(ctx, layer_id, origin, from);
+        ctx.request_repaint();
+    }
 }
 
 /// Fluid spring-animated circular indicator inside a multi-button pill (`rest_pill` -> `draw_pill`).
@@ -2501,6 +2611,111 @@ mod shelf_scroll_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn popup_menu_scales_from_its_trigger_and_animates_back_on_close() {
+        let ctx = egui::Context::default();
+        let trigger = std::cell::Cell::new(Pos2::ZERO);
+        let frame = |events: Vec<egui::Event>| -> Vec<egui::epaint::ClippedShape> {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 500.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let (rect, resp) = ui.allocate_exact_size(vec2(120.0, 26.0), Sense::click());
+                    trigger.set(rect.center());
+                    popup_menu(&resp, None, |ui| {
+                        ui.label("Origin menu");
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let _ = frame(Vec::new());
+        let anchor = trigger.get();
+        let _ = frame(vec![egui::Event::PointerMoved(anchor)]);
+        for _ in 0..8 {
+            let _ = frame(Vec::new());
+        }
+        for pressed in [true, false] {
+            let _ = frame(vec![egui::Event::PointerButton {
+                pos: anchor,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        let mut saw_animated_open = false;
+        let mut saw_open_menu = false;
+        for _ in 0..90 {
+            let shapes = frame(Vec::new());
+            let texts = collect_texts(&shapes);
+            if texts.iter().any(|t| t == "Origin menu") {
+                saw_open_menu = true;
+                if shapes.iter().any(|s| s.transform_after_tessellation != egui::emath::TSTransform::IDENTITY) {
+                    saw_animated_open = true;
+                }
+            }
+        }
+        assert!(saw_open_menu, "popup should open");
+        assert!(saw_animated_open, "popup should scale in from its trigger origin");
+        let settled = frame(Vec::new());
+        assert!(
+            settled.iter().all(|s| s.transform_after_tessellation == egui::emath::TSTransform::IDENTITY),
+            "popup should settle without a lingering transform"
+        );
+
+        let outside = pos2(520.0, 380.0);
+        let _ = frame(vec![egui::Event::PointerMoved(outside)]);
+        for pressed in [true, false] {
+            let _ = frame(vec![egui::Event::PointerButton {
+                pos: outside,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            }]);
+        }
+        let mut saw_animated_close = false;
+        for _ in 0..90 {
+            let shapes = frame(Vec::new());
+            let texts = collect_texts(&shapes);
+            let open = texts.iter().any(|t| t == "Origin menu");
+            if open && shapes.iter().any(|s| s.transform_after_tessellation != egui::emath::TSTransform::IDENTITY) {
+                saw_animated_close = true;
+            }
+        }
+        assert!(saw_animated_close, "popup should scale away on close");
+        let closed = frame(Vec::new());
+        assert!(!collect_texts(&closed).iter().any(|t| t == "Origin menu"), "menu should close");
+    }
+
+    #[test]
+    fn popup_origin_follows_alignment_and_flips_around_the_trigger() {
+        let cases = [
+            (egui::RectAlign::BOTTOM_START, Rect::from_min_max(pos2(100.0, 120.0), pos2(240.0, 260.0)), pos2(100.0, 120.0)),
+            (egui::RectAlign::BOTTOM_END, Rect::from_min_max(pos2(0.0, 120.0), pos2(140.0, 260.0)), pos2(140.0, 120.0)),
+            (egui::RectAlign::TOP_START, Rect::from_min_max(pos2(100.0, -20.0), pos2(240.0, 100.0)), pos2(100.0, 100.0)),
+            (egui::RectAlign::TOP_END, Rect::from_min_max(pos2(0.0, -20.0), pos2(140.0, 100.0)), pos2(140.0, 100.0)),
+            (egui::RectAlign::RIGHT_START, Rect::from_min_max(pos2(140.0, 100.0), pos2(280.0, 240.0)), pos2(140.0, 100.0)),
+            (egui::RectAlign::LEFT_END, Rect::from_min_max(pos2(-40.0, -20.0), pos2(100.0, 120.0)), pos2(100.0, 120.0)),
+        ];
+        for (align, popup_rect, expected) in cases {
+            assert_eq!(popup_origin(popup_rect, align), expected, "{align:?}");
+        }
+
+        let pointer = Rect::from_min_max(pos2(300.0, 300.0), pos2(300.0, 300.0));
+        assert_eq!(
+            popup_origin(Rect::from_min_max(pos2(300.0, 300.0), pos2(440.0, 440.0)), egui::RectAlign::BOTTOM_START),
+            pointer.center()
+        );
+        assert_eq!(
+            popup_origin(Rect::from_min_max(pos2(160.0, 160.0), pos2(300.0, 300.0)), egui::RectAlign::TOP_END),
+            pointer.center()
+        );
+    }
 
     #[test]
     fn square_card_play_and_more_are_separate_from_open() {

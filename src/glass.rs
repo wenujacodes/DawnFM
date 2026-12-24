@@ -472,7 +472,23 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
             let ppp = info.pixels_per_point;
             let sw = info.screen_size_px[0] as i32;
             let sh = info.screen_size_px[1] as i32;
-            let extra_px = (m.refraction.max(m.outer_refraction).max(16.0) * ppp).ceil() as i32;
+            // Popup scale animations transform `callback.rect` after tessellation. Recover that
+            // visual transform so the glass panel geometry follows the scaled callback viewport.
+            let (sx, sy) = if draw_rect.width() > 0.0 && draw_rect.height() > 0.0 {
+                let sx = info.viewport.width() / draw_rect.width();
+                let sy = info.viewport.height() / draw_rect.height();
+                if sx.is_finite() && sy.is_finite() && sx > 0.0 && sy > 0.0 { (sx, sy) } else { (1.0, 1.0) }
+            } else {
+                (1.0, 1.0)
+            };
+            let tx = info.viewport.min.x - draw_rect.min.x * sx;
+            let ty = info.viewport.min.y - draw_rect.min.y * sy;
+            let scaled_rect = Rect::from_min_max(
+                egui::pos2(rect.min.x * sx + tx, rect.min.y * sy + ty),
+                egui::pos2(rect.max.x * sx + tx, rect.max.y * sy + ty),
+            );
+            let visual_scale = ((sx + sy) * 0.5).clamp(0.01, 4.0);
+            let extra_px = (m.refraction.max(m.outer_refraction).max(16.0) * ppp * visual_scale).ceil() as i32;
             let cap_x0 = (vp.left_px - extra_px).clamp(0, sw);
             let cap_y0 = (vp.from_bottom_px - extra_px).clamp(0, sh);
             let cap_x1 = (vp.left_px + vp.width_px + extra_px).clamp(0, sw);
@@ -527,10 +543,10 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
             let vp_in_cap_x = (vp.left_px - cap_x0) as f32;
             let vp_in_cap_y = vp_top_y - cap_top_y;
 
-            let ex0 = rect.left() * ppp - cap_x0 as f32;
-            let ey0 = rect.top() * ppp - cap_top_y;
-            let ex1 = rect.right() * ppp - cap_x0 as f32;
-            let ey1 = rect.bottom() * ppp - cap_top_y;
+            let ex0 = scaled_rect.left() * ppp - cap_x0 as f32;
+            let ey0 = scaled_rect.top() * ppp - cap_top_y;
+            let ex1 = scaled_rect.right() * ppp - cap_x0 as f32;
+            let ey1 = scaled_rect.bottom() * ppp - cap_top_y;
             let center = [(ex0 + ex1) * 0.5, (ey0 + ey1) * 0.5];
             let half = [(ex1 - ex0) * 0.5, (ey1 - ey0) * 0.5];
 
@@ -547,7 +563,7 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
             gl.uniform_2_f32(u.cap_size.as_ref(), cap_w as f32, cap_h as f32);
             gl.uniform_2_f32(u.center.as_ref(), center[0], center[1]);
             gl.uniform_2_f32(u.half.as_ref(), half[0].max(0.5), half[1].max(0.5));
-            gl.uniform_2_f32(u.radius.as_ref(), rad_pt.x * ppp, rad_pt.y * ppp);
+            gl.uniform_2_f32(u.radius.as_ref(), rad_pt.x * ppp * visual_scale, rad_pt.y * ppp * visual_scale);
             gl.uniform_1_f32(u.power.as_ref(), power);
             gl.uniform_1_f32(u.ppp.as_ref(), ppp);
             gl.uniform_2_f32(u.light.as_ref(), light_dir[0], light_dir[1]);
@@ -569,29 +585,29 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
 
             gl.uniform_4_f32(
                 u.lens.as_ref(),
-                m.refraction * k.max(0.35) * presence * ppp,
-                m.depth * k * ppp,
-                m.outer_refraction * k * presence * ppp,
-                m.outer_depth * k * ppp,
+                m.refraction * k.max(0.35) * presence * ppp * visual_scale,
+                m.depth * k * ppp * visual_scale,
+                m.outer_refraction * k * presence * ppp * visual_scale,
+                m.outer_depth * k * ppp * visual_scale,
             );
             gl.uniform_4_f32(
                 u.optics.as_ref(),
                 m.dispersion,
-                m.blur * ppp * presence.sqrt(),
+                m.blur * ppp * presence.sqrt() * visual_scale,
                 m.magnify,
                 m.saturation,
             );
             gl.uniform_4_f32(
                 u.pinch.as_ref(),
-                m.pinch * k * presence * ppp,
-                m.pinch_width * k * ppp,
+                m.pinch * k * presence * ppp * visual_scale,
+                m.pinch_width * k * ppp * visual_scale,
                 face_lo,
                 face_hi,
             );
             gl.uniform_4_f32(
                 u.edge.as_ref(),
                 (m.rim * lerp(1.0, 0.72, d)).min(1.0),
-                m.rim_width * ppp.max(1.0),
+                m.rim_width * ppp.max(1.0) * visual_scale,
                 m.rim_base,
                 m.dark_edge.min(0.9),
             );
@@ -605,8 +621,8 @@ pub fn shape(ui: &egui::Ui, id: egui::Id, rect: Rect, style: Style) -> egui::Sha
             gl.uniform_4_f32(
                 u.shadow.as_ref(),
                 m.shadow * presence,
-                m.shadow_radius * ppp,
-                m.shadow_y * ppp,
+                m.shadow_radius * ppp * visual_scale,
+                m.shadow_y * ppp * visual_scale,
                 m.shadow_tint,
             );
             gl.draw_arrays(glow::TRIANGLES, 0, 3);
