@@ -400,8 +400,8 @@ impl App {
             self.request_art();
             self.refresh_lyrics(shown);
         }
-        if let Some(m) = &mut self.media {
-            m.set_playing(true);
+        if !mixing && let Some(m) = &mut self.media {
+            m.set_playback(true, at);
         }
         self.top_up();
     }
@@ -618,7 +618,7 @@ impl App {
         self.discord_sent = None;
         *self.media_cover.lock_unpoisoned() = None;
         if let Some(m) = &mut self.media {
-            m.set_playing(false);
+            m.set_playback(false, Duration::ZERO);
         }
         self.np_open = false;
     }
@@ -664,6 +664,48 @@ mod tests {
             music_video: false,
             explicit: false,
         }
+    }
+
+    #[test]
+    fn system_playhead_sends_a_seek_to_the_active_audio_engine() {
+        use crate::audio::{AudioCmd, AudioHandle};
+        use souvlaki::{MediaControlEvent, MediaPosition};
+        let mut app = App::mock_headless();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.ch.media_rx = rx;
+        let (audio, commands) = AudioHandle::dummy_with_commands();
+        app.audio = audio;
+        app.audio.status.playing.store(true, std::sync::atomic::Ordering::Relaxed);
+        app.queue.replace(vec![dummy_track("one")], 0, None);
+        let target = Duration::from_millis(120_500);
+        tx.send(MediaControlEvent::SetPosition(MediaPosition(target))).unwrap();
+        app.pump(&egui::Context::default(), 0.0);
+        assert!(matches!(commands.try_recv(), Ok(AudioCmd::Seek(at)) if at == target));
+        assert!(commands.is_empty());
+    }
+
+    #[test]
+    fn system_scrubbing_updates_paused_resume_time_and_clamps_to_track() {
+        use souvlaki::{MediaControlEvent, MediaPosition, SeekDirection};
+        let mut app = App::mock_headless();
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.ch.media_rx = rx;
+        app.queue.replace(vec![dummy_track("one")], 0, None);
+        app.resume_at = Some(Duration::ZERO);
+        let ctx = egui::Context::default();
+        let mut send = |event, seconds| {
+            tx.send(event).unwrap();
+            app.pump(&ctx, 0.0);
+            let expected = Duration::from_secs(seconds);
+            assert_eq!(app.resume_at, Some(expected));
+            assert_eq!(app.audio.status.position(), expected);
+            assert!(!app.playing());
+        };
+        send(MediaControlEvent::SetPosition(MediaPosition(Duration::from_secs(120))), 120);
+        send(MediaControlEvent::SeekBy(SeekDirection::Backward, Duration::from_secs(15)), 105);
+        send(MediaControlEvent::Seek(SeekDirection::Forward), 115);
+        send(MediaControlEvent::SetPosition(MediaPosition(Duration::from_secs(300))), 180);
+        send(MediaControlEvent::SeekBy(SeekDirection::Backward, Duration::from_secs(300)), 0);
     }
 
     #[test]

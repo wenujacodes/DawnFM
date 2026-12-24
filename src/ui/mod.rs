@@ -2334,8 +2334,15 @@ impl eframe::App for App {
         }
         // System media controls and taskbar buttons follow the player however it changed.
         let playing = self.playing() || self.buffering;
+        let position = if self.mix_hold().is_some() {
+            self.audio.status.outgoing_position()
+        } else if self.buffering && self.waiting_online.is_none() && self.pending_recover.is_none() {
+            self.last_play.0
+        } else {
+            self.audio.status.position_smooth()
+        };
         if let Some(m) = &mut self.media {
-            m.set_playing(playing);
+            m.set_playback(playing, position);
         }
         self.request_lyric_extras();
         transfer::poll(self, ctx, now);

@@ -4,7 +4,7 @@ use crate::sync::MutexExt;
 use std::collections::HashSet;
 use std::time::Duration;
 
-use souvlaki::MediaControlEvent;
+use souvlaki::{MediaControlEvent, SeekDirection};
 
 use crate::audio::{AudioCmd, AudioEvent};
 use crate::backend::{Req, Resp};
@@ -106,6 +106,9 @@ impl App {
                 MediaControlEvent::Toggle => self.toggle(),
                 MediaControlEvent::Next => self.next(),
                 MediaControlEvent::Previous => self.prev(),
+                MediaControlEvent::SetPosition(position) => self.media_seek(position.0),
+                MediaControlEvent::SeekBy(direction, step) => self.media_skip(direction, step),
+                MediaControlEvent::Seek(direction) => self.media_skip(direction, Duration::from_secs(10)),
                 _ => {}
             }
         }
@@ -149,6 +152,26 @@ impl App {
                 }
             }
         }
+    }
+
+    fn media_skip(&mut self, direction: SeekDirection, step: Duration) {
+        let position = self.audio.status.position();
+        self.media_seek(match direction {
+            SeekDirection::Forward => position.saturating_add(step),
+            SeekDirection::Backward => position.saturating_sub(step),
+        });
+    }
+
+    fn media_seek(&mut self, position: Duration) {
+        let Some(track) = self.playing_track() else { return };
+        // The outgoing track is still shown during the first half of a crossfade.
+        if self.mix_hold().is_some() {
+            return;
+        }
+        let duration = self.audio.status.duration()
+            .or_else(|| track.duration.map(|s| Duration::from_secs(s.into())))
+            .unwrap_or(Duration::from_secs(u32::MAX.into()));
+        self.apply(Action::Seek(position.min(duration).as_secs_f32()));
     }
 
     /// A search's results are on screen: the first result clicked becomes what

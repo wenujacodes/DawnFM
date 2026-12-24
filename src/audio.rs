@@ -540,11 +540,12 @@ pub struct AudioHandle {
 impl AudioHandle {
     /// Creates a headless dummy audio handle that does not touch hardware or threads.
     pub fn dummy() -> Self {
-        let (tx, _rx) = crossbeam_channel::unbounded();
-        Self {
-            tx,
-            status: Arc::new(AudioStatus::default()),
-        }
+        Self::dummy_with_commands().0
+    }
+
+    pub(crate) fn dummy_with_commands() -> (Self, crossbeam_channel::Receiver<AudioCmd>) {
+        let (tx, rx) = crossbeam_channel::unbounded();
+        (Self { tx, status: Arc::new(AudioStatus::default()) }, rx)
     }
 
     pub fn send(&self, cmd: AudioCmd) {
@@ -1093,6 +1094,8 @@ fn run(
                     player.play();
                 }
                 offset = at;
+                status.set_position(at.as_millis() as u64);
+                wake();
             }
             Ok(AudioCmd::Pause) => {
                 log::debug!("audio: pause at {:?}", offset + player.get_pos());
@@ -1183,6 +1186,7 @@ fn run(
                     log::debug!("audio: seek to {pos:?} in place");
                     offset = Duration::ZERO;
                     status.set_position(pos.as_millis() as u64);
+                    wake();
                     continue;
                 }
                 // The playing decoder was opened non-seekable for a fast start. Build a
