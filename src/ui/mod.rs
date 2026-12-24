@@ -10,6 +10,7 @@ mod dev;
 mod dialogs;
 mod disk_cache;
 mod glyphs;
+mod home_backdrop;
 mod integrations;
 mod jam;
 mod karaoke;
@@ -475,9 +476,7 @@ pub struct App {
     // visuals
     art_key: Option<String>,
     art_changed: f64,
-    /// Locked backdrop artwork key for the current Home feed so colors stay steady on Home.
-    home_backdrop_key: Option<String>,
-    home_backdrop_previous: Option<(String, f64)>,
+    home_backdrop: home_backdrop::Backdrop,
     /// Apple's page for each artist visited (their display name and hero clips).
     apple_artists: std::collections::HashMap<String, Option<crate::apple::Artwork>>,
     /// Album pages' artist photos by artist id (empty while asked for, or when none).
@@ -881,7 +880,7 @@ impl App {
             forgets_pending: 0,
             suggest_due: None,
             home: None,
-            home_loading: true,
+            home_loading: !spotify_mode || spotify_user.is_some(),
             explore: None,
             search: None,
             lists: Lists::default(),
@@ -976,8 +975,7 @@ impl App {
             smart_shuffle_round: 0,
             seek_drag: None,
             art_key: None,
-            home_backdrop_key: None,
-            home_backdrop_previous: None,
+            home_backdrop: Default::default(),
             apple_artists: Default::default(),
             artist_photos: Default::default(),
             apple_covers: Default::default(),
@@ -1073,6 +1071,7 @@ impl App {
         app.recent_searches.retain(|recent| {
             !matches!(&recent.target, Some(Target::Song(t)) if t.music_video && app.backend.known_song(t).is_none())
         });
+        app.reset_home_backdrop();
         app.request_liked(false);
         // Dev hooks: YTM_SMOKE="query" searches and plays the first song ("id:<videoId>[,<videoId>…]"
         // plays that video); YTM_SEARCH
@@ -1507,8 +1506,10 @@ impl App {
         self.live_search_due = None;
         self.home = None;
         self.home_loading = false;
+        self.reset_home_backdrop();
         self.explore = None;
-        if on && self.spotify_user.is_some() && self.spotify_library.is_none() {
+        let loads_library = matches!(self.page, Page::Library(LibTab::Playlists | LibTab::Albums | LibTab::History));
+        if on && self.spotify_user.is_some() && self.spotify_library.is_none() && !loads_library {
             self.request_library();
         }
         match &self.page {
@@ -1690,33 +1691,6 @@ impl App {
         !is_blue_hue(dom) && s >= 0.22 && v >= 0.14 && !(v > 0.85 && s < 0.30)
     }
 
-    pub(super) fn request_home_art(&mut self) {
-        if self.home_backdrop_key.is_some() {
-            return;
-        }
-        let candidates = self.home_art_candidates();
-        let mut fallback: Option<String> = None;
-        for (key, url) in &candidates {
-            if self.art_colors.contains_key(key) && self.art_blurs.contains_key(key) {
-                if self.is_vibrant_art(key) {
-                    self.home_backdrop_key = Some(key.clone());
-                    return;
-                }
-                if fallback.is_none() && self.art_colors.get(key).is_some_and(|&c| !is_blue_hue(c)) {
-                    fallback = Some(key.clone());
-                }
-                continue;
-            }
-            if !self.art_waiting.contains(key) {
-                self.art_waiting.insert(key.clone());
-                self.backend.request(crate::backend::Req::Art { key: key.clone(), url: url.clone() });
-            }
-            return;
-        }
-        if let Some(k) = fallback {
-            self.home_backdrop_key = Some(k);
-        }
-    }
 }
 
 fn is_blue_hue(c: Color32) -> bool {
@@ -2001,8 +1975,8 @@ impl App {
             Page::Album(id) => format!("album:{id}"),
             Page::Artist(id) => format!("artist:{id}"),
             _ if is_home => {
-                self.request_home_art();
-                let Some(k) = self.home_backdrop_key.clone() else {
+                self.request_home_art(ctx, now);
+                let Some(k) = self.home_backdrop.current.clone() else {
                     return;
                 };
                 k
@@ -2020,11 +1994,12 @@ impl App {
             return;
         }
 
-        let loaded_t = self.art_loaded_at.get(&key).copied().unwrap_or(now);
-        let load_fade = theme::ease_out(((now - loaded_t) / 0.65).clamp(0.0, 1.0) as f32);
-        let home_transition = self.home_backdrop_previous.as_ref().map(|(_, at)| theme::ease_out(((now - *at) / 0.65).clamp(0.0, 1.0) as f32)).unwrap_or(1.0);
-        let fade = load_fade * if is_home { theme::ease_out(home_vis) * home_transition } else { 1.0 };
-        if fade > 0.0 && fade < 1.0 {
+        let transition = |at: &f64| theme::ease_out(((now - *at) / 0.65).clamp(0.0, 1.0) as f32);
+        let home_transition = self.home_backdrop.previous.as_ref().map(|(_, at)| transition(at)).unwrap_or(1.0);
+        let load_fade = self.art_loaded_at.get(&key).map(transition).unwrap_or(1.0);
+        let visibility = if is_home { theme::ease_out(home_vis) * load_fade } else { load_fade };
+        let fade = if is_home { visibility * home_transition } else { visibility };
+        if (is_home && home_transition < 1.0) || load_fade < 1.0 {
             ctx.request_repaint_after(Duration::from_millis(16));
         }
 
@@ -2032,15 +2007,13 @@ impl App {
         let p = painter.with_clip_rect(area);
         let glow_h = (area.height() * 0.90).clamp(520.0, 840.0).min(area.height());
         if is_home && home_transition < 1.0 {
-            if let Some((previous, _)) = self.home_backdrop_previous.clone()
+            if let Some((previous, _)) = self.home_backdrop.previous.clone()
                 && let Some(tex) = self.blurred_art_tex(ctx, &previous)
             {
-                let previous_loaded = self.art_loaded_at.get(&previous).copied().unwrap_or(now);
-                let previous_fade = theme::ease_out(((now - previous_loaded) / 0.65).clamp(0.0, 1.0) as f32);
-                Self::paint_backdrop_gradient(&p, area, glow_h, &tex, previous_fade * theme::ease_out(home_vis) * (1.0 - home_transition), light_mix, true, now, false);
+                Self::paint_backdrop_gradient(&p, area, glow_h, &tex, theme::ease_out(home_vis) * (1.0 - home_transition), light_mix, true, now, false);
             }
         } else if is_home {
-            self.home_backdrop_previous = None;
+            self.home_backdrop.previous = None;
         }
         if let Some(tex) = self.blurred_art_tex(ctx, &key) {
             Self::paint_backdrop_gradient(&p, area, glow_h, &tex, fade, light_mix, is_home, now, self.playing());
@@ -2048,7 +2021,10 @@ impl App {
 
         // Smooth ambient halo softly blending across the top of the page (never blue on Home).
         if let Some(&raw_acc) = self.art_accents.get(&key) {
-            let acc = if is_home { warm_non_blue(raw_acc) } else { raw_acc };
+            let acc = if is_home {
+                let old = self.home_backdrop.previous.as_ref().and_then(|(k, _)| self.art_accents.get(k)).copied().unwrap_or(raw_acc);
+                theme::lerp_color(warm_non_blue(old), warm_non_blue(raw_acc), home_transition)
+            } else { raw_acc };
             let breath = if !is_home && self.playing() { 1.0 + 0.06 * (now as f32 * 0.8).sin() } else { 1.0 };
             let dark_warm = theme::lerp_color(acc, Color32::from_rgb(255, 224, 196), 0.16);
             let light_warm = theme::lerp_color(acc, Color32::WHITE, 0.20);
@@ -2059,7 +2035,7 @@ impl App {
             let mut halo = egui::Mesh::default();
             let dark_a = if is_home { 0.14 } else { 0.17 };
             let light_a = if is_home { 0.16 } else { 0.12 };
-            let halo_alpha = (dark_a + (light_a - dark_a) * light_mix) * fade * breath;
+            let halo_alpha = (dark_a + (light_a - dark_a) * light_mix) * visibility * breath;
             halo.colored_vertex(center, theme::with_alpha(warm_acc, halo_alpha));
             const SEGS: usize = 36;
             for i in 0..=SEGS {

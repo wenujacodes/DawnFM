@@ -107,6 +107,7 @@ pub struct SpotifyClient {
 /// The last library load, shared with everyone who asks within a moment of it, so the
 /// Home page, the request queue and a page visit don't each load it again.
 struct LibraryCache {
+    account: String,
     at: std::time::Instant,
     value: (Library, Option<Vec<Card>>),
 }
@@ -1467,26 +1468,22 @@ impl SpotifyClient {
     pub async fn library(&self) -> Result<(Library, Option<Vec<Card>>)> {
         const REUSE: std::time::Duration = std::time::Duration::from_secs(4);
         let mut cache = self.library_cache.lock().await;
-        if let Some(cached) = cache.as_ref().filter(|c| c.at.elapsed() < REUSE) {
+        let account = self.signed_in_username().await.context("Not signed in to Spotify")?;
+        if let Some(cached) = cache.as_ref().filter(|c| c.account == account && c.at.elapsed() < REUSE) {
             return Ok(cached.value.clone());
         }
-        let value = self.load_library().await?;
-        *cache = Some(LibraryCache { at: std::time::Instant::now(), value: value.clone() });
+        let value = self.load_library(&account).await?;
+        *cache = Some(LibraryCache { account, at: std::time::Instant::now(), value: value.clone() });
         Ok(value)
     }
 
-    async fn load_library(&self) -> Result<(Library, Option<Vec<Card>>)> {
-        let username = self
-            .signed_in_username()
-            .await
-            .ok_or_else(|| anyhow!("Not signed in to Spotify"))?;
-
+    async fn load_library(&self, username: &str) -> Result<(Library, Option<Vec<Card>>)> {
         // Home shares this load. Don't hold it up for optional artist details:
         // the Artists tab also requests its own full list when opened.
         let (collection_res, artists_res, rootlist_res) = tokio::join!(
             self.collection_page_all("collection"),
             tokio::time::timeout(Duration::from_secs(8), self.followed_artist_cards()),
-            self.rootlist(&username),
+            self.rootlist(username),
         );
 
         let albums_failed = collection_res.is_err();

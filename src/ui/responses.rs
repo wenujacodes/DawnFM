@@ -256,9 +256,16 @@ impl App {
     }
 
     fn on_resp(&mut self, r: Resp, ctx: &egui::Context, now: f64) {
+        // A late feed must never seed another account's Home gradient.
+        match &r {
+            Resp::Home(_) | Resp::HomeMore(_) if self.spotify_mode => return,
+            Resp::SpotifyHome { account, .. } | Resp::SpotifyLibrary { account, .. }
+                if !self.spotify_mode || self.backend.spotify_account_id().as_ref() != Some(account) => return,
+            _ => {}
+        }
         if matches!(
             &r,
-            Resp::Home(_) | Resp::Explore(_) | Resp::Search(_) | Resp::SpotifySearch(_)
+            Resp::Home(_) | Resp::SpotifyHome { .. } | Resp::Explore(_) | Resp::Search(_) | Resp::SpotifySearch(_)
                 | Resp::Collection { .. } | Resp::Artist(_) | Resp::Library(_) | Resp::History(_)
                 | Resp::Artists(_) | Resp::SpotifyArtists(_) | Resp::SpotifyLibrary { .. }
         ) {
@@ -267,7 +274,7 @@ impl App {
             self.load_failed = false;
         }
         match r {
-            Resp::Home(page) => self.on_home(page, now),
+            Resp::Home(page) | Resp::SpotifyHome { page, .. } => self.on_home(page),
             Resp::HomeMore(page) => {
                 if let Some(h) = &mut self.home {
                     h.shelves.extend(page.shelves);
@@ -743,8 +750,12 @@ impl App {
                     self.sidebar_cache = None;
                     self.liked.retain(|tid| crate::spotify::is_spotify_id(tid));
                     self.set_spotify_mode(true);
-                    if !was_signed_in || self.spotify_library.is_none() {
-                        self.backend.request(Req::SpotifyLibrary);
+                    // Restoring a saved session already started both loads in App::new.
+                    if !was_signed_in {
+                        if was_spotify_mode {
+                            self.reset_home_backdrop();
+                            self.request_library();
+                        }
                         self.load_list(crate::spotify::SPOTIFY_LIKED_ID, false, false);
                     }
                     if self.home.is_none() && !self.home_loading {
@@ -789,7 +800,7 @@ impl App {
                     }
                 }
             }
-            Resp::SpotifyLibrary { library, artists, liked } => {
+            Resp::SpotifyLibrary { library, artists, liked, .. } => {
                 self.spotify_library = Some(library);
                 if let Some(artists) = artists {
                     self.spotify_artists = Some(artists);
@@ -817,7 +828,7 @@ impl App {
     }
 
     /// The home feed, replacing the one shown.
-    fn on_home(&mut self, page: HomePage, now: f64) {
+    fn on_home(&mut self, page: HomePage) {
         let mut prefetch_urls = Vec::new();
         for shelf in page.shelves.iter().take(5) {
             match &shelf.kind {
@@ -837,10 +848,6 @@ impl App {
                 }
             }
         }
-        if !prefetch_urls.is_empty() {
-            crate::images::prefetch_thumbs(&self.backend, prefetch_urls);
-        }
-
         let mut chips = page.chips;
         // The feed marks the active mood itself; keep the bar when it doesn't send chips.
         if chips.is_empty() {
@@ -865,7 +872,13 @@ impl App {
             picks_expanded: false,
             trending: Default::default(),
         });
-        self.home_backdrop_previous = self.home_backdrop_key.take().map(|key| (key, now));
+        let candidates = self.home_art_candidates();
+        if self.spotify_mode && self.home_gradient {
+            // Visible covers and the backdrop share the image loader's in-flight requests.
+            prefetch_urls.retain(|url| !candidates.iter().any(|(_, candidate)| url == candidate));
+        }
+        crate::images::prefetch_thumbs(&self.backend, prefetch_urls);
+        self.home_backdrop.refresh(candidates);
         self.home_loading = false;
         if self.page == Page::Home {
             self.loading = false;
@@ -1022,6 +1035,7 @@ impl App {
             self.refresh();
         }
         self.home = None;
+        self.reset_home_backdrop();
         self.home_loading = true;
         self.backend.request(Req::Home(None));
         if v {

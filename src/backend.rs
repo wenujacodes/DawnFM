@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use anyhow::Context as _;
 use crossbeam_channel::Sender;
 use tokio::runtime::Runtime;
 
@@ -351,6 +352,7 @@ pub struct Channels {
 
 pub enum Resp {
     Home(ytm::HomePage),
+    SpotifyHome { account: String, page: ytm::HomePage },
     SpotifyCredits { id: String, credits: Option<crate::spotify::client::TrackCredits> },
     YtmCredits { id: String, credits: Option<ytm::SongCredits> },
     HomeMore(ytm::HomePage),
@@ -421,6 +423,7 @@ pub enum Resp {
     },
     SpotifyArtists(Vec<Card>),
     SpotifyLibrary {
+        account: String,
         library: Library,
         artists: Option<Vec<Card>>,
         liked: Vec<String>,
@@ -437,6 +440,7 @@ impl Resp {
         matches!(
             self,
             Resp::Home(_)
+                | Resp::SpotifyHome { .. }
                 | Resp::HomeMore(_)
                 | Resp::RecommendationFeedback { .. }
                 | Resp::QuickPicksMore { .. }
@@ -1330,11 +1334,15 @@ impl Backend {
                 Req::SpotifySearch(query) => Resp::SpotifySearch(self.spotify.search(&query).await?),
                 Req::SpotifyArtists => Resp::SpotifyArtists(self.spotify.followed_artist_cards().await?),
                 Req::SpotifyLibrary => {
+                    let account = self.spotify_account_id().context("Not signed in to Spotify")?;
                     let (library, artists) = self.spotify.library().await?;
                     let liked = self.spotify.liked_uris().await;
-                    Resp::SpotifyLibrary { library, artists, liked }
+                    Resp::SpotifyLibrary { account, library, artists, liked }
                 }
-                Req::SpotifyHome => Resp::Home(self.spotify.home_page().await?),
+                Req::SpotifyHome => {
+                    let account = self.spotify_account_id().context("Not signed in to Spotify")?;
+                    Resp::SpotifyHome { account, page: self.spotify.home_page().await? }
+                }
                 Req::SpotifyCredits(id) => {
                     let credits = self.spotify.track_credits(&id).await.inspect_err(|e| {
                         log::debug!("Spotify credits for {id}: {e:#}");
@@ -2611,6 +2619,10 @@ impl Backend {
 
     pub fn saved_spotify_user(&self) -> Option<String> {
         self.spotify.saved_display_name()
+    }
+
+    pub(crate) fn spotify_account_id(&self) -> Option<String> {
+        self.spotify.auth.saved_username()
     }
 }
 
