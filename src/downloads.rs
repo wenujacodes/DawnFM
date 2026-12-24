@@ -10,6 +10,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, RwLock};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 
@@ -41,9 +42,18 @@ struct Entry {
     /// The song as it was downloaded, for the Downloads page.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     song: Option<Track>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    plays_updated: Option<SystemTime>,
+    #[serde(skip)]
+    plays_attempt: Option<Instant>,
 }
 
 impl Entry {
+    fn plays_due(&self) -> bool {
+        !self.plays_attempt.is_some_and(|at| at.elapsed() < Duration::from_secs(300))
+            && !self.plays_updated.is_some_and(|at| at.elapsed().is_ok_and(|age| age < Duration::from_secs(7 * 86400)))
+    }
+
     fn track(&self) -> Option<Track> {
         let mut track = self.song.clone()?;
         fill_duration(&mut track, self.duration_ms);
@@ -372,6 +382,74 @@ pub fn path(video_id: &str) -> Option<PathBuf> {
     STATE.read_unpoisoned().index.get(video_id).map(|e| e.path.clone()).filter(|p| p.is_file())
 }
 
+/// Limit each pass to one Spotify batch and two YouTube Music albums.
+/// Reserve entries before starting network work, including when a provider is offline.
+pub(crate) fn pending_plays(songs: &[Track], spotify: bool) -> (Vec<String>, Vec<String>) {
+    let mut ids = Vec::new();
+    let mut albums = Vec::new();
+    let mut st = STATE.write_unpoisoned();
+    for song in songs {
+        let Some(entry) = st.index.get_mut(&song.id) else { continue };
+        if !entry.plays_due() {
+            continue;
+        }
+        if song.id.starts_with("spotify:track:") {
+            if !spotify || ids.len() >= 40 {
+                continue;
+            }
+            ids.push(song.id.clone());
+        } else if let Some(album) = song.album.as_ref().and_then(|a| a.id.as_ref()).filter(|id| id.starts_with("MPRE")) {
+            if !albums.contains(album) {
+                if albums.len() >= 2 {
+                    continue;
+                }
+                albums.push(album.clone());
+            }
+        } else {
+            continue;
+        }
+        entry.plays_attempt = Some(Instant::now());
+    }
+    (ids, albums)
+}
+
+fn apply_plays(index: &mut HashMap<String, Entry>, tracks: Vec<Track>) -> bool {
+    let mut changed = false;
+    for track in tracks {
+        if let Some(plays) = track.plays.filter(|&n| n > 0)
+            && let Some(entry) = index.get_mut(&track.id)
+            && entry.plays_attempt.is_some()
+            && let Some(song) = &mut entry.song
+        {
+            song.plays = Some(plays);
+            entry.plays_updated = Some(SystemTime::now());
+            entry.plays_attempt = None;
+            changed = true;
+        }
+    }
+    changed
+}
+
+pub(crate) fn save_plays(tracks: Vec<Track>) -> anyhow::Result<()> {
+    let _save = SAVE.lock_unpoisoned();
+    let (file, mut index) = {
+        let st = STATE.read_unpoisoned();
+        (st.file.clone(), st.index.clone())
+    };
+    if apply_plays(&mut index, tracks) {
+        write_companion(&file, &serde_json::to_vec(&index)?)?;
+        let mut st = STATE.write_unpoisoned();
+        for (id, updated) in index {
+            if let Some(entry) = st.index.get_mut(&id)
+                && entry.plays_updated != updated.plays_updated
+            {
+                *entry = updated;
+            }
+        }
+    }
+    Ok(())
+}
+
 /// The downloaded songs still on disk, newest first.
 pub fn list() -> Vec<Track> {
     let st = STATE.read_unpoisoned();
@@ -543,7 +621,8 @@ pub fn save(t: &Track, audio: &[u8], duration_ms: u64, loudness_db: Option<f32>,
     }
     index_cover(&mut st.covers, t);
     let saved_file = std::fs::metadata(&path).ok().and_then(|m| Some((m.len(), m.modified().ok()?)));
-    st.index.insert(t.id.clone(), Entry { path: path.clone(), saved_file, duration_ms, loudness_db, stands_for, song });
+    let plays_updated = t.plays.filter(|&n| n > 0).map(|_| SystemTime::now());
+    st.index.insert(t.id.clone(), Entry { path: path.clone(), saved_file, duration_ms, loudness_db, stands_for, song, plays_updated, plays_attempt: None });
     if let Ok(json) = serde_json::to_vec(&st.index) {
         let _ = std::fs::write(&st.file, json);
     }
@@ -631,10 +710,36 @@ mod tests {
     }
 
     #[test]
+    fn play_counts_survive_reload_and_failed_or_unrelated_lookups() {
+        let mut index: HashMap<String, Entry> = serde_json::from_str(
+            r#"{"one":{"path":"song.m4a","duration_ms":1000,"loudness_db":null}}"#,
+        ).unwrap();
+        let entry = index.get_mut("one").unwrap();
+        entry.song = Some(test_track("one"));
+        assert!(entry.plays_due());
+        entry.plays_attempt = Some(Instant::now());
+        assert!(!entry.plays_due());
+        let mut result = test_track("one");
+        result.plays = Some(180_358_674);
+        assert!(apply_plays(&mut index, vec![result.clone()]));
+        let mut index: HashMap<String, Entry> = serde_json::from_slice(&serde_json::to_vec(&index).unwrap()).unwrap();
+        let entry = index.get_mut("one").unwrap();
+        assert!(!entry.plays_due());
+        entry.plays_updated = Some(SystemTime::now() - Duration::from_secs(8 * 86400));
+        assert!(entry.plays_due());
+        entry.plays_attempt = Some(Instant::now());
+        result.id = "other".into();
+        result.plays = Some(123);
+        assert!(!apply_plays(&mut index, vec![result, test_track("one")]));
+        assert_eq!(index["one"].track().unwrap().plays, Some(180_358_674));
+        assert_eq!(index.len(), 1);
+    }
+
+    #[test]
     fn old_downloads_fill_only_missing_duration_and_leave_unknown_plays_hidden() {
         let mut entry = Entry {
             path: "song.m4a".into(), saved_file: None, duration_ms: 165_900, loudness_db: None,
-            stands_for: None, song: Some(test_track("one")),
+            stands_for: None, song: Some(test_track("one")), plays_updated: None, plays_attempt: None,
         };
         let track = entry.track().unwrap();
         assert_eq!(track.duration, Some(165));

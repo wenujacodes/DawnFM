@@ -1935,6 +1935,31 @@ impl Backend {
         })
     }
 
+    pub(crate) fn refresh_download_plays(&self, songs: &[Track], spotify: bool) {
+        let (ids, albums) = crate::downloads::pending_plays(songs, spotify);
+        if ids.is_empty() && albums.is_empty() {
+            return;
+        }
+        let this = self.clone();
+        self.spawn(async move {
+            let mut tracks = Vec::new();
+            if !ids.is_empty() && let Ok(batch) = this.spotify.hydrate_tracks_with_plays(&ids).await {
+                tracks.extend(batch);
+            }
+            for id in albums {
+                if let Ok(album) = ytm::album(&this.api, &id).await {
+                    tracks.extend(album.tracks);
+                }
+            }
+            if !tracks.is_empty() {
+                match tokio::task::spawn_blocking(move || crate::downloads::save_plays(tracks)).await {
+                    Ok(Ok(())) => (this.wake)(),
+                    _ => log::warn!("Could not save download play counts"),
+                }
+            }
+        });
+    }
+
     /// Download a tagged AAC file at the selected quality.
     async fn download(&self, t: &Track, for_video: Option<String>, job: &crate::downloads::DownloadJob) -> anyhow::Result<PathBuf> {
         let quality = *self.download_quality.lock_unpoisoned();

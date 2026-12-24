@@ -3462,6 +3462,17 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
 fn downloads(app: &mut App, ui: &mut Ui, now: f64) {
     page_title(ui, "Downloads");
     let songs = crate::downloads::list();
+    let spotify = app.spotify_user.is_some();
+    let interval = std::time::Duration::from_secs(30);
+    if app.downloads_checked.is_none_or(|(at, count, signed_in)| {
+        at.elapsed() >= interval || count != songs.len() || signed_in != spotify
+    }) {
+        app.downloads_checked = Some((std::time::Instant::now(), songs.len(), spotify));
+        app.backend.refresh_download_plays(&songs, spotify);
+    }
+    if !songs.is_empty() {
+        ui.ctx().request_repaint_after(interval);
+    }
     let batches = crate::downloads::active_batches();
     let singles = crate::downloads::active_singles();
     let has_active = !batches.is_empty() || !singles.is_empty();

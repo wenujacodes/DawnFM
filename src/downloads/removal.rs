@@ -209,6 +209,7 @@ mod tests {
             }
             st.index.insert(id.into(), Entry {
                 path, saved_file: None, duration_ms: 1000, loudness_db: None, stands_for: None, song: Some(song),
+                plays_updated: None, plays_attempt: None,
             });
         }
         fs::write(&st.file, serde_json::to_vec(&st.index).unwrap()).unwrap();
