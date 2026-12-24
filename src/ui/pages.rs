@@ -4568,21 +4568,15 @@ fn shortcut_binding_pill(
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 28.0), Sense::click());
     let resp = named(resp, &format!("Edit {} shortcut", id.label()))
         .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .on_hover_text(if capturing { "Press keys to bind, or Esc to cancel" } else { "Click to change shortcut" });
+        .on_hover_text(if capturing { "Press Esc to cancel" } else { "Click to change shortcut" });
     let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered() || capturing, 0.12);
-    let accent = app_accent(ui);
     if capturing {
-        ui.painter().rect_stroke(
-            rect.expand(1.5),
-            9.5,
-            egui::Stroke::new(1.5, theme::with_alpha(accent, 0.45)),
-            egui::StrokeKind::Outside,
-        );
+        let matte_red = Color32::from_rgb(0xD4, 0x5D, 0x5D);
         ui.painter().rect(
             rect,
             8.0,
-            theme::with_alpha(accent, 0.16),
-            egui::Stroke::new(1.5, accent),
+            theme::with_alpha(matte_red, 0.12),
+            egui::Stroke::new(1.5, matte_red),
             egui::StrokeKind::Inside,
         );
         ui.painter().galley(rect.center() - text.size() * 0.5, text, fg);
@@ -4672,9 +4666,9 @@ fn shortcut_rows(app: &mut App, ui: &mut Ui) {
         };
         let pill_text = if is_capturing {
             if held.is_empty() {
-                "Recording… (press keys, Esc cancels)".to_owned()
+                "Recording (Esc cancels)".to_owned()
             } else {
-                format!("Recording: {held}…")
+                format!("Recording: {held}")
             }
         } else {
             binding.map(Shortcuts::format_binding).unwrap_or_else(|| "Not set".to_owned())
