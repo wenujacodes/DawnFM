@@ -1689,65 +1689,30 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
     ui.add_space(26.0);
 }
 
-/// Paints a smooth rounded diagonal gradient rectangle without corner clipping artifacts.
-fn paint_rounded_gradient(painter: &egui::Painter, rect: Rect, radius: f32, c1: Color32, c2: Color32) {
-    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
-    let sample = |p: egui::Pos2| -> Color32 {
-        let tx = ((p.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0);
-        let ty = ((p.y - rect.top()) / rect.height().max(1.0)).clamp(0.0, 1.0);
-        theme::lerp_color(c1, c2, (tx * 0.65 + ty * 0.35).clamp(0.0, 1.0))
-    };
-    let mut mesh = egui::Mesh::default();
-    let center = rect.center();
-    mesh.vertices.push(egui::epaint::Vertex { pos: center, uv: egui::epaint::WHITE_UV, color: sample(center) });
-
-    let corners = [
-        (pos2(rect.right() - r, rect.bottom() - r), 0.0f32, std::f32::consts::FRAC_PI_2),
-        (pos2(rect.left() + r, rect.bottom() - r), std::f32::consts::FRAC_PI_2, std::f32::consts::PI),
-        (pos2(rect.left() + r, rect.top() + r), std::f32::consts::PI, 3.0 * std::f32::consts::FRAC_PI_2),
-        (pos2(rect.right() - r, rect.top() + r), 3.0 * std::f32::consts::FRAC_PI_2, std::f32::consts::TAU),
-    ];
-    const SEG: usize = 6;
-    for (cc, a0, a1) in corners {
-        for s in 0..=SEG {
-            let a = egui::lerp(a0..=a1, s as f32 / SEG as f32);
-            let p = pos2(cc.x + r * a.cos(), cc.y + r * a.sin());
-            mesh.vertices.push(egui::epaint::Vertex { pos: p, uv: egui::epaint::WHITE_UV, color: sample(p) });
-        }
-    }
-    let rim_count = mesh.vertices.len() as u32 - 1;
-    for i in 1..rim_count {
-        mesh.indices.extend_from_slice(&[0, i, i + 1]);
-    }
-    mesh.indices.extend_from_slice(&[0, rim_count, 1]);
-    painter.add(egui::Shape::mesh(mesh));
-}
-
-/// Search landing: responsive grid of vibrant category cards matching Apple Music.
+/// Search landing: responsive grid of matte category tiles.
 fn browse_categories(app: &mut App, ui: &mut Ui) {
     struct Cat {
         title: &'static str,
         query: Option<&'static str>,
-        c1: Color32,
-        c2: Color32,
+        fill: Color32,
         glyph: char,
     }
     const CATS: &[Cat] = &[
-        Cat { title: "Charts", query: None, c1: Color32::from_rgb(0x4f, 0x5d, 0x1e), c2: Color32::from_rgb(0x9b, 0xa8, 0x2b), glyph: icon::CROWN },
-        Cat { title: "Pop", query: Some("Pop hits"), c1: Color32::from_rgb(0xd8, 0x1b, 0x60), c2: Color32::from_rgb(0xff, 0x5c, 0x8d), glyph: icon::MUSIC },
-        Cat { title: "Hip-Hop/Rap", query: Some("Hip-Hop Rap"), c1: Color32::from_rgb(0x1e, 0x74, 0xd2), c2: Color32::from_rgb(0x4f, 0xac, 0xfe), glyph: icon::HEADPHONES },
-        Cat { title: "Alternative", query: Some("Alternative rock"), c1: Color32::from_rgb(0xb2, 0xbf, 0x10), c2: Color32::from_rgb(0xde, 0xe8, 0x2a), glyph: icon::RADIO },
-        Cat { title: "K-Pop", query: Some("K-Pop"), c1: Color32::from_rgb(0xe8, 0x43, 0x76), c2: Color32::from_rgb(0xff, 0x75, 0x9b), glyph: icon::SPARKLES },
-        Cat { title: "J-Rock", query: Some("J-Rock"), c1: Color32::from_rgb(0xdf, 0x5e, 0x1b), c2: Color32::from_rgb(0xff, 0x90, 0x45), glyph: icon::DISC_3 },
-        Cat { title: "Rock", query: Some("Rock classics"), c1: Color32::from_rgb(0x9a, 0x18, 0x29), c2: Color32::from_rgb(0xe0, 0x31, 0x49), glyph: icon::MUSIC },
-        Cat { title: "R&B/Soul", query: Some("R&B Soul"), c1: Color32::from_rgb(0x5a, 0x32, 0xb8), c2: Color32::from_rgb(0x95, 0x61, 0xf2), glyph: icon::HEART },
-        Cat { title: "Electronic", query: Some("Electronic dance"), c1: Color32::from_rgb(0x0b, 0x84, 0x77), c2: Color32::from_rgb(0x28, 0xc7, 0xb0), glyph: icon::RADIO },
-        Cat { title: "Indie", query: Some("Indie music"), c1: Color32::from_rgb(0x2d, 0x7a, 0x3e), c2: Color32::from_rgb(0x4c, 0xaf, 0x64), glyph: icon::DISC_3 },
-        Cat { title: "Chill", query: Some("Chill lo-fi"), c1: Color32::from_rgb(0xd4, 0x5d, 0x26), c2: Color32::from_rgb(0x3a, 0xa8, 0xd8), glyph: icon::HEADPHONES },
-        Cat { title: "Workout", query: Some("Workout energy"), c1: Color32::from_rgb(0xd9, 0x1e, 0x3b), c2: Color32::from_rgb(0xff, 0x52, 0x52), glyph: icon::SPARKLES },
-        Cat { title: "Focus", query: Some("Focus instrumental"), c1: Color32::from_rgb(0x1b, 0x4b, 0x7a), c2: Color32::from_rgb(0x3b, 0x82, 0xb6), glyph: icon::HEADPHONES },
-        Cat { title: "Jazz", query: Some("Jazz"), c1: Color32::from_rgb(0x8c, 0x5a, 0x1c), c2: Color32::from_rgb(0xc9, 0x91, 0x3b), glyph: icon::MUSIC },
-        Cat { title: "Classical", query: Some("Classical music"), c1: Color32::from_rgb(0x3c, 0x42, 0x62), c2: Color32::from_rgb(0x6c, 0x75, 0xa0), glyph: icon::MUSIC },
+        Cat { title: "Charts", query: None, fill: Color32::from_rgb(119, 133, 58), glyph: icon::CROWN },
+        Cat { title: "Pop", query: Some("Pop hits"), fill: Color32::from_rgb(211, 65, 112), glyph: icon::MUSIC },
+        Cat { title: "Hip-Hop/Rap", query: Some("Hip-Hop Rap"), fill: Color32::from_rgb(61, 130, 196), glyph: icon::HEADPHONES },
+        Cat { title: "Alternative", query: Some("Alternative rock"), fill: Color32::from_rgb(193, 203, 68), glyph: icon::RADIO },
+        Cat { title: "K-Pop", query: Some("K-Pop"), fill: Color32::from_rgb(218, 91, 135), glyph: icon::SPARKLES },
+        Cat { title: "J-Rock", query: Some("J-Rock"), fill: Color32::from_rgb(212, 112, 53), glyph: icon::DISC_3 },
+        Cat { title: "Rock", query: Some("Rock classics"), fill: Color32::from_rgb(181, 55, 71), glyph: icon::MUSIC },
+        Cat { title: "R&B/Soul", query: Some("R&B Soul"), fill: Color32::from_rgb(125, 88, 191), glyph: icon::HEART },
+        Cat { title: "Electronic", query: Some("Electronic dance"), fill: Color32::from_rgb(38, 147, 133), glyph: icon::RADIO },
+        Cat { title: "Indie", query: Some("Indie music"), fill: Color32::from_rgb(70, 141, 91), glyph: icon::DISC_3 },
+        Cat { title: "Chill", query: Some("Chill lo-fi"), fill: Color32::from_rgb(85, 143, 168), glyph: icon::HEADPHONES },
+        Cat { title: "Workout", query: Some("Workout energy"), fill: Color32::from_rgb(215, 69, 78), glyph: icon::SPARKLES },
+        Cat { title: "Focus", query: Some("Focus instrumental"), fill: Color32::from_rgb(54, 101, 144), glyph: icon::HEADPHONES },
+        Cat { title: "Jazz", query: Some("Jazz"), fill: Color32::from_rgb(167, 117, 50), glyph: icon::MUSIC },
+        Cat { title: "Classical", query: Some("Classical music"), fill: Color32::from_rgb(86, 95, 133), glyph: icon::MUSIC },
     ];
 
     ui.label(RichText::new("Browse Categories").font(theme::bold(20.0)).color(theme::text()));
@@ -1768,11 +1733,8 @@ fn browse_categories(app: &mut App, ui: &mut Ui) {
                 let draw_r = press.rect;
                 let h = press.hover;
 
-                paint_rounded_gradient(ui.painter(), draw_r, 11.0, cat.c1, cat.c2);
-                if h > 0.01 {
-                    ui.painter().rect_filled(draw_r, 11.0, Color32::from_white_alpha((24.0 * h) as u8));
-                }
-                ui.painter().rect_stroke(draw_r, 11.0, egui::Stroke::new(1.0, Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
+                let fill = theme::lerp_color(cat.fill, Color32::WHITE, 0.06 * h);
+                ui.painter().rect_filled(draw_r, 11.0, fill);
 
                 // Subtle decorative watermark glyph on the right side
                 let wm_pos = pos2(draw_r.right() - 28.0, draw_r.center().y - 4.0);
