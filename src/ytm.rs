@@ -97,7 +97,7 @@ pub async fn home_more(api: &Api, token: &str, auth: bool) -> anyhow::Result<Hom
 fn home_feedback(contents: &Value, epoch: u64) -> HashMap<String, RecommendationMenu> {
     let mut feedback = HashMap::<String, RecommendationMenu>::new();
     for section in arr(contents) {
-        for item in arr(&section["musicCarouselShelfRenderer"]["contents"]) {
+        for item in arr(&section["musicCarouselShelfRenderer"]["contents"]).iter().filter(|i| !is_video(i)) {
             let row = &item["musicResponsiveListItemRenderer"];
             let card = &item["musicTwoRowItemRenderer"];
             let renderer = if row.is_null() { card } else { row };
@@ -174,13 +174,24 @@ impl Filter {
 
 async fn search_as(api: &Api, query: &str, filter: Filter, auth: bool) -> anyhow::Result<Vec<Value>> {
     let v = api.call("search", json!({ "query": query, "params": filter.params() }), auth).await?;
+    Ok(search_items(&v).cloned().collect())
+}
+
+fn search_items(v: &Value) -> impl Iterator<Item = &Value> {
     let sections = &v["contents"]["tabbedSearchResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["sectionListRenderer"]["contents"];
-    Ok(arr(sections).iter().flat_map(|s| arr(&s["musicShelfRenderer"]["contents"]).iter().cloned()).collect())
+    arr(sections).iter().flat_map(|s| arr(&s["musicShelfRenderer"]["contents"]))
+}
+
+fn song_item(i: &Value) -> Option<Track> {
+    if is_video(i) {
+        return None;
+    }
+    list_item(&i["musicResponsiveListItemRenderer"])
 }
 
 /// `auth`: as the signed-in account, which adds the query to its search history.
 pub async fn search_songs(api: &Api, query: &str, auth: bool) -> anyhow::Result<Vec<Track>> {
-    Ok(search_as(api, query, Filter::Songs, auth).await?.iter().filter_map(|i| list_item(&i["musicResponsiveListItemRenderer"])).collect())
+    Ok(search_as(api, query, Filter::Songs, auth).await?.iter().filter_map(song_item).collect())
 }
 
 /// Song or video rows, searched as the signed-in account: signed-out searches miss
@@ -346,17 +357,31 @@ pub async fn paired_song(api: &Api, video_id: &str) -> anyhow::Result<Option<Tra
 }
 
 fn parse_paired_song(v: &Value, video_id: &str) -> Option<Track> {
-    let panel = &v["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0]
-        ["tabRenderer"]["content"]["musicQueueRenderer"]["content"]["playlistPanelRenderer"];
-    arr(&panel["contents"])
+    arr(&watch_panel(v)["contents"])
         .iter()
         .map(|i| &i["playlistPanelVideoWrapperRenderer"])
         .filter(|w| w["primaryRenderer"]["playlistPanelVideoRenderer"]["videoId"] == video_id)
-        .flat_map(|w| arr(&w["counterpart"]))
-        .map(|c| &c["counterpartRenderer"]["playlistPanelVideoRenderer"])
-        .find(|r| video_type(&[&r["navigationEndpoint"]]) == Some("MUSIC_VIDEO_TYPE_ATV"))
-        .and_then(panel_item)
+        .find_map(counterpart_song)
 }
+
+fn counterpart_song(wrapper: &Value) -> Option<Track> {
+    arr(&wrapper["counterpart"])
+        .iter()
+        .map(|c| &c["counterpartRenderer"]["playlistPanelVideoRenderer"])
+        .filter(|r| video_type(&[&r["navigationEndpoint"]]) == Some("MUSIC_VIDEO_TYPE_ATV"))
+        .find_map(panel_item)
+}
+
+/// The metadata read by `list_item`, omitting menus and tracking data. Keep
+/// playlist entry IDs for edits and the video's type for matching.
+const TRACK_FIELDS: &str = concat!(
+    "musicResponsiveListItemRenderer(flexColumns/musicResponsiveListItemFlexColumnRenderer/text/runs(",
+    "text,navigationEndpoint/browseEndpoint(browseId,browseEndpointContextSupportedConfigs),",
+    "navigationEndpoint/watchEndpoint(videoId,watchEndpointMusicSupportedConfigs)),",
+    "thumbnail/musicThumbnailRenderer/thumbnail/thumbnails,badges/musicInlineBadgeRenderer/icon/iconType,playlistItemData,",
+    "overlay/musicItemThumbnailOverlayRenderer/content/musicPlayButtonRenderer/playNavigationEndpoint/watchEndpoint/watchEndpointMusicSupportedConfigs,",
+    "fixedColumns,musicItemRendererDisplayPolicy,navigationEndpoint,index)"
+);
 
 /// The song version of a music video, by a signed-out search (a signed-in one would
 /// land in the account's search history). Only a sure match counts: [`same_song`].
@@ -366,8 +391,10 @@ pub async fn searched_song(api: &Api, video: &Track) -> anyhow::Result<Option<Tr
         Some(a) => format!("{title} {}", a.name),
         None => return Ok(None),
     };
-    let hits = search_songs(api, &query, false).await?;
-    Ok(hits.into_iter().take(5).find(|h| same_song(video, h)))
+    let fields = format!("contents/tabbedSearchResultsRenderer/tabs/tabRenderer/content/sectionListRenderer/contents/musicShelfRenderer/contents/{TRACK_FIELDS}");
+    let body = json!({ "query": query, "params": Filter::Songs.params() });
+    let v = api.call_fields("search", body, false, &fields).await?;
+    Ok(search_items(&v).filter_map(song_item).take(5).find(|h| same_song(video, h)))
 }
 
 // ------------------------------------------------------------- lyrics
@@ -484,6 +511,7 @@ fn same_song(video: &Track, hit: &Track) -> bool {
         _ => false,
     };
     !hit.music_video
+        && hit.id != video.id
         && !base.is_empty()
         && base == base_title(&hit.title)
         // The whole title: "Song | Acoustic Version" says what the cut-off part is.
@@ -782,13 +810,11 @@ fn parse_album(v: &Value, id: &str) -> Option<(Collection, Vec<usize>)> {
 /// A playlist (including mixes and Liked Music), with up to `limit` tracks (`None`: all of them).
 pub async fn playlist(api: &Api, id: &str, auth: bool, limit: Option<usize>) -> anyhow::Result<Collection> {
     let (mut pl, mut token, limit) = playlist_start(api, id, auth, limit).await?;
+    let mut seen = std::collections::HashSet::new();
     while pl.tracks.len() < limit {
-        let Some(t) = token.take() else { break };
+        let Some(t) = token.take().filter(|t| seen.insert(t.clone())) else { break };
         let v = api.call("browse", json!({ "continuation": t }), auth).await?;
         let (more, ids, dates, next) = playlist_continuation_with_dates(&v);
-        if more.is_empty() {
-            break;
-        }
         let take = (limit - pl.tracks.len()).min(more.len());
         for tr in more.iter().take(take) {
             if let Some(d) = dates.get(&tr.id) {
@@ -807,7 +833,11 @@ pub async fn playlist(api: &Api, id: &str, auth: bool, limit: Option<usize>) -> 
 /// A playlist's first page (about 100 songs), the next page's token, and how many
 /// songs to stop at: `limit` (`None`: all), or fewer when the header says so.
 pub async fn playlist_start(api: &Api, id: &str, auth: bool, limit: Option<usize>) -> anyhow::Result<(Collection, Option<String>, usize)> {
-    let result = api.call("browse", json!({ "browseId": format!("VL{id}") }), auth).await;
+    let fields = format!(
+        "responseContext/serviceTrackingParams,contents/twoColumnBrowseResultsRenderer(tabs,secondaryContents/sectionListRenderer/contents(\
+         musicPlaylistShelfRenderer(contents({TRACK_FIELDS},continuationItemRenderer),continuations),musicShelfRenderer))"
+    );
+    let result = api.call_fields("browse", json!({ "browseId": format!("VL{id}") }), auth, &fields).await;
     let v = match result {
         Ok(v) => v,
         Err(error) if id.starts_with("RD") => {
@@ -891,7 +921,8 @@ fn parse_playlist(v: &Value, id: &str) -> Option<(Collection, Option<String>, Op
         .find(|t| ["song", "track", "episode", "video"].iter().any(|w| t.contains(w)))
         .and_then(|t| t.split_whitespace().next()?.replace(',', "").parse::<u64>().ok());
     let sub: Vec<String> = owners.first().map(|o| o.name.clone()).into_iter().collect();
-    let count = count.or(Some(tracks.len() as u64));
+    // A page containing only disabled rows can still have a playable continuation.
+    let count = count.or_else(|| token.is_none().then_some(tracks.len() as u64));
     let thumb = &h["thumbnail"];
     let thumb = if thumb["musicThumbnailRenderer"].is_null() { &thumb["croppedSquareThumbnailRenderer"] } else { &thumb["musicThumbnailRenderer"] };
     Some((
@@ -1170,7 +1201,8 @@ fn watch_panel(v: &Value) -> &Value {
 async fn extend_radio(api: &Api, panel: &Value, auth: bool, limit: usize) -> anyhow::Result<Vec<Track>> {
     let (mut items, mut token) = panel_page(panel);
     let mut seen = std::collections::HashSet::new();
-    while radio_tracks(&items).count() < limit {
+    // Do not keep asking an endless video-only mix for more uploads.
+    while items.len() < limit.saturating_mul(3) && radio_tracks(&items).count() < limit {
         let Some(t) = token.take().filter(|t| seen.insert(t.clone())) else { break };
         let body = json!({ "continuation": t, "enablePersistentPlaylistPanel": true, "isAudioOnly": true });
         let v = api.call("next", body, auth).await?;
@@ -1184,10 +1216,11 @@ async fn extend_radio(api: &Api, panel: &Value, auth: bool, limit: usize) -> any
     Ok(radio_tracks(&items).cloned().collect())
 }
 
-/// A radio's songs, without its videos (`is_video`); all of it when it's videos only.
+/// Prefer a radio's songs. An all-video radio can still contribute official
+/// videos whose song matches the backend can verify.
 fn radio_tracks(items: &[(Track, bool)]) -> impl Iterator<Item = &Track> {
     let songs = items.iter().any(|(_, video)| !video);
-    items.iter().filter(move |(_, video)| !songs || !video).map(|(t, _)| t)
+    items.iter().filter(move |(track, video)| !video || (!songs && track.music_video)).map(|(t, _)| t)
 }
 
 /// The queue YouTube Music keeps for the account across devices: what the phone (or
@@ -1211,9 +1244,7 @@ fn parse_server_queue(v: &Value) -> Option<ServerQueue> {
     let queue = &v["contents"]["singleColumnMusicWatchNextResultsRenderer"]["tabbedRenderer"]["watchNextTabbedResultsRenderer"]["tabs"][0]["tabRenderer"]["content"]["musicQueueRenderer"];
     let (mut tracks, mut index) = (Vec::new(), None);
     for i in arr(&queue["content"]["playlistPanelRenderer"]["contents"]) {
-        let wrapped = &i["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]["playlistPanelVideoRenderer"];
-        let r = if wrapped.is_null() { &i["playlistPanelVideoRenderer"] } else { wrapped };
-        let Some(t) = panel_item(r) else { continue };
+        let Some((r, t)) = panel_entry(i) else { continue };
         if r["selected"].as_bool() == Some(true) {
             index = Some(tracks.len());
         }
@@ -1223,14 +1254,26 @@ fn parse_server_queue(v: &Value) -> Option<ServerQueue> {
     Some(ServerQueue { index: index?, tracks, watched_at })
 }
 
+/// Keep the primary row's position and selection even when YouTube includes the
+/// actual song in the wrapper. There's no need to ask for the same pair again.
+fn panel_entry(item: &Value) -> Option<(&Value, Track)> {
+    let wrapper = &item["playlistPanelVideoWrapperRenderer"];
+    let wrapped = &wrapper["primaryRenderer"]["playlistPanelVideoRenderer"];
+    let r = if wrapped.is_null() { &item["playlistPanelVideoRenderer"] } else { wrapped };
+    if is_video(r) && let Some(song) = counterpart_song(wrapper) {
+        return Some((r, song));
+    }
+    Some((r, panel_item(r)?))
+}
+
 /// A radio page's tracks, each with whether it's a video (`is_video`).
 fn panel_page(panel: &Value) -> (Vec<(Track, bool)>, Option<String>) {
     let tracks = arr(&panel["contents"])
         .iter()
         .filter_map(|i| {
-            let wrapped = &i["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]["playlistPanelVideoRenderer"];
-            let r = if wrapped.is_null() { &i["playlistPanelVideoRenderer"] } else { wrapped };
-            Some((panel_item(r)?, is_video(r)))
+            let (r, track) = panel_entry(i)?;
+            let video = r["videoId"] == track.id && is_video(r);
+            Some((track, video))
         })
         .collect();
     let next = &panel["continuations"][0];
@@ -1840,6 +1883,9 @@ fn two_row(r: &Value) -> Option<Card> {
     let target = if let Some(playlist) = nav["watchPlaylistEndpoint"]["playlistId"].as_str() {
         Target::Playlist(playlist.to_owned())
     } else if let Some(video_id) = nav["watchEndpoint"]["videoId"].as_str() {
+        if video_id.is_empty() || unavailable(r) || video_kind(&[nav, &r["thumbnailOverlay"], &r["overlay"]]) {
+            return None;
+        }
         Target::Song(Track {
             id: video_id.to_owned(),
             title: title.clone(),
@@ -1849,7 +1895,7 @@ fn two_row(r: &Value) -> Option<Card> {
             thumbs: thumbs.clone(),
             track_nr: None,
             plays: None,
-            music_video: music_video(&[nav]),
+            music_video: false,
             explicit: is_explicit(&r["subtitleBadges"]) || is_explicit(&r["badges"]),
         })
     } else if let Some(playlist) = nav["watchEndpoint"]["playlistId"].as_str() {
@@ -1893,14 +1939,21 @@ fn list_card(r: &Value) -> Option<Card> {
     Some(Card { title, subtitle, thumbs: thumbs(&r["thumbnail"]["musicThumbnailRenderer"]), target, round, links: artist_links(detail) })
 }
 
-/// A song row (playlists, search, history, album tracks, Quick picks).
-/// Music videos and other uploaded videos (not songs). Feeds, charts and radios drop them;
-/// your own playlists, likes and history keep what you put there.
+/// Music videos and other uploaded videos. A playlist card's overlay can refer
+/// to its first track, so only inspect the item's own playback endpoints.
 fn is_video(item: &Value) -> bool {
-    // Only where the item itself plays: a playlist card can hold its first video's type too.
     let (two, row) = (&item["musicTwoRowItemRenderer"], &item["musicResponsiveListItemRenderer"]);
-    let own = [&two["navigationEndpoint"], &row["overlay"], &row["flexColumns"][0], &item["navigationEndpoint"]];
-    matches!(video_type(&own), Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC" | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"))
+    video_kind(&[&two["navigationEndpoint"], &row["overlay"], &row["flexColumns"][0], &row["navigationEndpoint"], &item["navigationEndpoint"]])
+}
+
+fn video_kind(parts: &[&Value]) -> bool {
+    matches!(video_type(parts), Some("MUSIC_VIDEO_TYPE_OMV" | "MUSIC_VIDEO_TYPE_UGC" | "MUSIC_VIDEO_TYPE_OFFICIAL_SOURCE_MUSIC"))
+}
+
+/// YouTube sometimes supplies a video ID and title even for a disabled row.
+fn unavailable(r: &Value) -> bool {
+    r["isPlayable"] == false || r["isUnavailable"] == true
+        || r["musicItemRendererDisplayPolicy"] == "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT"
 }
 
 /// The first `musicVideoType` under these parts of an item.
@@ -1927,12 +1980,16 @@ fn is_explicit(badges: &Value) -> bool {
 }
 
 fn list_item(r: &Value) -> Option<Track> {
+    if unavailable(r) {
+        return None;
+    }
     let cols = arr(&r["flexColumns"]);
     let col = |i: usize| cols.get(i).map(|c| &c["musicResponsiveListItemFlexColumnRenderer"]["text"]);
     let title = text(col(0)?)?;
     let id = r["playlistItemData"]["videoId"]
         .as_str()
-        .or_else(|| runs(col(0)?).find_map(|run| run["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str()))?
+        .or_else(|| runs(col(0)?).find_map(|run| run["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str()))
+        .filter(|id| !id.is_empty())?
         .to_owned();
     // The second column starts with the artists ("A & B", linked or not), then on
     // search rows " • Album • 3:22"; the rest hold plays, album and so on.
@@ -1985,14 +2042,17 @@ fn list_item(r: &Value) -> Option<Track> {
         duration = Some(d);
     }
     let track_nr = text(&r["index"]).and_then(|n| n.parse().ok());
-    let music_video = music_video(&[&r["overlay"], &r["flexColumns"][0]]);
+    let music_video = music_video(&[&r["overlay"], &r["flexColumns"][0], &r["navigationEndpoint"]]);
     let explicit = is_explicit(&r["badges"]);
     Some(Track { id, title, artists, album, duration, thumbs: thumbs(&r["thumbnail"]["musicThumbnailRenderer"]), track_nr, plays, music_video, explicit })
 }
 
 /// A song in a radio / up-next panel.
 fn panel_item(r: &Value) -> Option<Track> {
-    let id = r["videoId"].as_str()?.to_owned();
+    if unavailable(r) {
+        return None;
+    }
+    let id = r["videoId"].as_str().filter(|id| !id.is_empty())?.to_owned();
     let title = text(&r["title"])?;
     let byline = &r["longBylineText"];
     let mut artists = artist_links(byline);
@@ -2268,6 +2328,40 @@ mod tests {
         assert_eq!(names(&t), ["mei ehara"]);
         assert_eq!(t.plays, Some(37_000));
         assert_eq!(t.album.as_ref().map(|a| a.name.as_str()), Some("Sway"));
+    }
+
+    #[test]
+    fn home_filters_video_rows_and_cards_without_hiding_their_playlist() {
+        let carousel = |items: Vec<Value>| json!({"musicCarouselShelfRenderer": {
+            "header": {"musicCarouselShelfBasicHeaderRenderer": {"title": {"runs": [{"text": "Quick picks"}]}}},
+            "contents": items
+        }});
+        let mut video = album_row("nlR0MkrRklg", "Santa Tell Me", "MUSIC_VIDEO_TYPE_OMV");
+        let mut disabled = album_row("disabled", "Unavailable", "MUSIC_VIDEO_TYPE_ATV");
+        disabled["musicResponsiveListItemRenderer"]["musicItemRendererDisplayPolicy"] = json!("MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT");
+        let song = album_row("song", "Song", "MUSIC_VIDEO_TYPE_ATV");
+        let rows = carousel(vec![video.clone(), disabled.clone(), song]);
+        let ShelfKind::Songs { tracks, .. } = shelf(&rows).unwrap().kind else { panic!() };
+        assert_eq!(tracks.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["song"]);
+        assert!(shelf(&carousel(vec![disabled, video.clone()])).is_none());
+
+        let r = &mut video["musicResponsiveListItemRenderer"];
+        let nav = r["flexColumns"][0]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"][0]["navigationEndpoint"].take();
+        r["navigationEndpoint"] = nav.clone();
+        assert!(shelf(&carousel(vec![video])).is_none());
+        let card = |nav: Value| json!({"musicTwoRowItemRenderer": {
+            "title": {"runs": [{"text": "Title"}]}, "navigationEndpoint": nav
+        }});
+        let mut playlist = card(json!({"watchPlaylistEndpoint": {"playlistId": "RDtest"}}));
+        playlist["musicTwoRowItemRenderer"]["thumbnailOverlay"] = nav.clone();
+        let mut blocked = card(json!({"watchEndpoint": {"videoId": "blocked"}}));
+        blocked["musicTwoRowItemRenderer"]["isPlayable"] = json!(false);
+        let mut overlay = card(json!({"watchEndpoint": {"videoId": "overlay-video"}}));
+        overlay["musicTwoRowItemRenderer"]["thumbnailOverlay"] = nav.clone();
+        let cards = carousel(vec![card(nav), blocked, overlay, playlist]);
+        let ShelfKind::Cards(cards) = shelf(&cards).unwrap().kind else { panic!() };
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].target, Target::Playlist("RDtest".into()));
     }
 
     #[test]
@@ -2655,7 +2749,7 @@ mod tests {
     }
 
     fn video(title: &str, artists: &[&str], secs: u32) -> Track {
-        Track { music_video: true, ..song(title, artists, secs) }
+        Track { id: format!("video:{title}"), music_video: true, ..song(title, artists, secs) }
     }
 
     #[test]
@@ -2673,6 +2767,11 @@ mod tests {
 
     #[test]
     fn the_song_of_a_music_video_is_found_by_a_sure_match_only() {
+        assert!(!same_song(&video("Santa Tell Me", &["Ariana Grande"], 340), &song("Santa Tell Me", &["Ariana Grande"], 205)));
+        assert!(!same_song(
+            &video("All I Want for Christmas Is You (Make My Wish Come True Edition)", &["Mariah Carey"], 243),
+            &song("All I Want for Christmas Is You", &["Mariah Carey"], 242)
+        ));
         // Pairs YouTube Music itself makes for Premium (November 2026).
         assert!(same_song(&video("Never Gonna Give You Up", &["Rick Astley"], 214), &song("Never Gonna Give You Up", &["Rick Astley"], 214)));
         assert!(same_song(&video("Kisi Nazar Ko Tera Intezar", &["Asha Bhosle"], 452), &song("Kisi Nazar Ko Tera Intezar", &["Asha Bhosle", "Bhupinder Singh"], 404)));
@@ -2745,6 +2844,13 @@ mod tests {
         ]}}}}}}]}}}}});
         let found = parse_paired_song(&v, "dQw4w9WgXcQ").unwrap();
         assert_eq!((found.id.as_str(), found.duration, found.music_video), ("lYBUbBu4W08", Some(214), false));
+        let (rows, _) = panel_page(watch_panel(&v));
+        assert_eq!(rows[1], (found, false));
+        let mut selected = wrap(item("video", "Video", "MUSIC_VIDEO_TYPE_OMV"), item("song", "Song", "MUSIC_VIDEO_TYPE_ATV"));
+        selected["playlistPanelVideoWrapperRenderer"]["primaryRenderer"]["playlistPanelVideoRenderer"]["selected"] = json!(true);
+        let (primary, matched) = panel_entry(&selected).unwrap();
+        assert_eq!(primary["selected"], true);
+        assert_eq!(matched.id, "song");
         // A song's counterpart is its video: no song version of a song.
         assert_eq!(parse_paired_song(&v, "raBobo3GZYA"), None);
         // Not in the queue (or a free account's queue, which has no pairs).
@@ -2752,12 +2858,12 @@ mod tests {
     }
 
     #[test]
-    fn a_radio_is_its_songs_or_its_videos_when_it_has_only_those() {
+    fn a_radio_prefers_songs_and_only_falls_back_to_matchable_videos() {
         let t = |id: &str| Track { id: id.into(), title: id.into(), artists: Vec::new(), album: None, duration: None, thumbs: Vec::new(), track_nr: None, plays: None, music_video: false, explicit: false };
         let ids = |items: &[(Track, bool)]| radio_tracks(items).map(|t| t.id.clone()).collect::<Vec<_>>();
         assert_eq!(ids(&[(t("a"), false), (t("v"), true), (t("b"), false)]), ["a", "b"]);
-        // A music video's radio: music videos only, kept rather than nothing.
-        assert_eq!(ids(&[(t("v1"), true), (t("v2"), true)]), ["v1", "v2"]);
+        let official = Track { music_video: true, ..t("official") };
+        assert_eq!(ids(&[(t("upload"), true), (official, true)]), ["official"]);
         assert!(ids(&[]).is_empty());
     }
 

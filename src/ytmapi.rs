@@ -307,13 +307,20 @@ impl Api {
     /// there is one; otherwise anonymously as the visitor.
     pub async fn call(&self, endpoint: &str, body: Value, auth: bool) -> anyhow::Result<Value> {
         let account = if auth { self.account() } else { None };
-        self.call_with_account(endpoint, body, account.as_deref()).await
+        self.call_with_account(endpoint, body, account.as_deref(), None).await
+    }
+
+    /// A metadata read that only needs part of the response. Retry without
+    /// the field mask if the service stops recognizing one of the fields.
+    pub(crate) async fn call_fields(&self, endpoint: &str, body: Value, auth: bool, fields: &str) -> anyhow::Result<Value> {
+        let account = if auth { self.account() } else { None };
+        self.call_with_account(endpoint, body, account.as_deref(), Some(fields)).await
     }
 
     /// Like `call`, but a signed-in account is required.
     pub async fn call_signed_in(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
         let account = self.account().ok_or_else(|| anyhow::anyhow!("sign in first"))?;
-        self.call_with_account(endpoint, body, Some(&account)).await
+        self.call_with_account(endpoint, body, Some(&account), None).await
     }
 
     pub(crate) async fn call_signed_in_at(&self, epoch: u64, endpoint: &str, body: Value) -> anyhow::Result<Value> {
@@ -322,21 +329,24 @@ impl Api {
             anyhow::ensure!(self.epoch() == epoch, "Your YouTube Music account changed");
             slot.clone().ok_or_else(|| anyhow::anyhow!("sign in first"))?
         };
-        self.call_with_account(endpoint, body, Some(&account)).await
+        self.call_with_account(endpoint, body, Some(&account), None).await
     }
 
     /// Like `call_signed_in`, as the Google account's own channel whichever channel the
     /// app acts as.
     pub async fn call_as_google_account(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
         let account = self.account().ok_or_else(|| anyhow::anyhow!("sign in first"))?;
-        self.call_with_account(endpoint, body, Some(&account.on_channel(None))).await
+        self.call_with_account(endpoint, body, Some(&account.on_channel(None)), None).await
     }
 
-    async fn call_with_account(&self, endpoint: &str, body: Value, account: Option<&Session>) -> anyhow::Result<Value> {
-        match self.call_once(endpoint, &body, account, false).await {
+    async fn call_with_account(&self, endpoint: &str, body: Value, account: Option<&Session>, fields: Option<&str>) -> anyhow::Result<Value> {
+        match self.call_once(endpoint, &body, account, false, fields).await {
+            Err(e) if fields.is_some() && e.downcast_ref::<ApiError>().is_some_and(|e| e.status == 400) => {
+                self.call_once(endpoint, &body, account, false, None).await
+            }
             Err(e) if retry_metadata(endpoint, &e) => {
                 tokio::time::sleep(Duration::from_millis(500 + now_ms() % 300)).await;
-                self.call_once(endpoint, &body, account, false).await
+                self.call_once(endpoint, &body, account, false, fields).await
             }
             Err(e) if account.is_none() && is_retryable(&e) => self.retry_anonymous(endpoint, &body, e).await,
             Err(e) if account.is_some() && is_refused(&e) => self.retry_signed_in(endpoint, &body, account, e).await,
@@ -370,7 +380,7 @@ impl Api {
             let fresh = stale || i == 2;
             log::debug!("{endpoint}: {last:#}; trying again{}", if fresh { " with a fresh visitor ID" } else { "" });
             tokio::time::sleep(Duration::from_millis(wait + now_ms() % 300)).await;
-            match self.call_once(endpoint, body, None, fresh).await {
+            match self.call_once(endpoint, body, None, fresh, None).await {
                 Err(e) if is_retryable(&e) => last = e,
                 r => return r,
             }
@@ -387,7 +397,7 @@ impl Api {
         for wait in [700, 2_000, 4_000] {
             log::debug!("{endpoint}: {last:#}; trying again");
             tokio::time::sleep(Duration::from_millis(wait + now_ms() % 300)).await;
-            match self.call_once(endpoint, body, account, false).await {
+            match self.call_once(endpoint, body, account, false, None).await {
                 Err(e) if is_refused(&e) => last = e,
                 r => return r,
             }
@@ -395,7 +405,7 @@ impl Api {
         Err(last)
     }
 
-    async fn call_once(&self, endpoint: &str, body: &Value, account: Option<&Session>, fresh: bool) -> anyhow::Result<Value> {
+    async fn call_once(&self, endpoint: &str, body: &Value, account: Option<&Session>, fresh: bool, fields: Option<&str>) -> anyhow::Result<Value> {
         let mut web = self.web(fresh).await;
         if account.is_some() {
             self.wait_if_paused().await;
@@ -438,6 +448,9 @@ impl Api {
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", &web.version)
             .timeout(Duration::from_secs(if endpoint == "browse" { 25 } else { 15 }));
+        if let Some(fields) = fields {
+            req = req.query(&[("fields", fields)]);
+        }
         if !web.visitor_data.is_empty() {
             req = req.header("X-Goog-Visitor-Id", &web.visitor_data);
         }

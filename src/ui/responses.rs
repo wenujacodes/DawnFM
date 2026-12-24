@@ -436,6 +436,13 @@ impl App {
                 self.library = Some(l);
                 self.loading = false;
             }
+            Resp::LikedIds(mut ids) => {
+                if self.logged_in && !self.lists.known(super::LIKED_MUSIC) {
+                    self.lists.edits.correct_liked_ids(&mut ids);
+                    self.liked.retain(|id| crate::spotify::is_spotify_id(id));
+                    self.liked.extend(ids);
+                }
+            }
             Resp::History(h) => {
                 if matches!(self.page, Page::Library(LibTab::Artists)) {
                     for a in super::pages::played_artists(&h).into_iter().take(super::pages::HISTORY_ARTISTS_LIMIT) {
@@ -575,6 +582,10 @@ impl App {
                     && *p == target
                 {
                     let shuffled = *shuffled;
+                    self.play_pending = None;
+                    if tracks.is_empty() {
+                        return;
+                    }
                     self.queue_source = Some(target);
                     self.play_list_filling(tracks, 0, None, shuffled);
                 }

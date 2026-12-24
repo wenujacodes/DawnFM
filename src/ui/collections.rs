@@ -46,7 +46,11 @@ impl App {
     /// hearts everywhere. `changed`: load it again even if a load is under way.
     pub(super) fn request_liked(&mut self, changed: bool) {
         if self.logged_in {
-            self.load_list(LIKED_MUSIC, false, changed);
+            if !self.lists.known(LIKED_MUSIC) && self.page_list() != Some(LIKED_MUSIC) {
+                self.backend.request(Req::LikedIds);
+            } else {
+                self.load_list(LIKED_MUSIC, false, changed);
+            }
         }
         if self.spotify_user.is_some() {
             self.load_list(crate::spotify::SPOTIFY_LIKED_ID, false, changed);
@@ -115,7 +119,9 @@ impl App {
         if id == LIKED_MUSIC
             && let Some(o) = self.lists.get(LIKED_MUSIC)
         {
-            self.liked.retain(|tid| crate::spotify::is_spotify_id(tid));
+            if !more {
+                self.liked.retain(|tid| crate::spotify::is_spotify_id(tid));
+            }
             self.liked.extend(o.c.tracks.iter().map(|t| t.id.clone()));
             log::debug!("hearts: {} liked (from Liked Music's first page or whole copy)", self.liked.len());
         } else if id == crate::spotify::SPOTIFY_LIKED_ID
@@ -162,6 +168,10 @@ impl App {
             self.load_done(&id, done);
         }
         if !more {
+            if id == LIKED_MUSIC && let Some(o) = self.lists.get(LIKED_MUSIC) {
+                self.liked.retain(|tid| crate::spotify::is_spotify_id(tid));
+                self.liked.extend(o.c.tracks.iter().map(|t| t.id.clone()));
+            }
             self.apply_saved_playlist_order(&id);
             self.finish_pending_download(&id);
         }

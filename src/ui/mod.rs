@@ -1068,6 +1068,10 @@ impl App {
             mouse_last_moved: 0.0,
             mouse_hidden: false,
         };
+        // Old search results can still point directly at unmatched videos.
+        app.recent_searches.retain(|recent| {
+            !matches!(&recent.target, Some(Target::Song(t)) if t.music_video && app.backend.known_song(t).is_none())
+        });
         app.request_liked(false);
         // Dev hooks: YTM_SMOKE="query" searches and plays the first song ("id:<videoId>[,<videoId>…]"
         // plays that video); YTM_SEARCH

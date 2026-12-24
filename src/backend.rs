@@ -19,6 +19,8 @@ use crate::model::{self, Card, ShelfKind, Target, Thumb, Track, sized};
 use crate::stream::{self, Shared};
 use crate::{hires, innertube, jsc, webmusic, ytdlp, ytm, ytmapi};
 
+mod listings;
+
 #[derive(Clone, Default, Debug)]
 pub struct PlayExtra {
     pub song_of: Option<Track>,
@@ -47,6 +49,8 @@ pub enum Req {
     /// rather than all of it at the end.
     Playlist { id: String, load: u64, stream: bool },
     Library,
+    /// Populate hearts on sign-in without looking up song versions for the whole library.
+    LikedIds,
     History,
     /// The artists the account follows.
     Artists,
@@ -141,6 +145,7 @@ impl Req {
             Req::Artist(_) => "Loading artist",
             Req::Playlist { .. } => "Loading playlist",
             Req::Library => "Loading library",
+            Req::LikedIds => "Loading favourites",
             Req::History => "Loading history",
             Req::Artists => "Loading artists",
             Req::Account => "Account",
@@ -190,7 +195,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::WaitOnline { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::LyricsExtras { .. } | Req::SmartShuffle { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::LikedIds | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::WaitOnline { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::LyricsExtras { .. } | Req::SmartShuffle { .. })
     }
 }
 
@@ -360,6 +365,7 @@ pub enum Resp {
     Artist(ArtistPage),
     ArtistPhoto { id: String, thumbs: Vec<Thumb> },
     Library(Library),
+    LikedIds(std::collections::HashSet<String>),
     History(Vec<Track>),
     /// The artists the account follows.
     Artists(Vec<Card>),
@@ -434,6 +440,7 @@ impl Resp {
                 | Resp::QuickPicksMore { .. }
                 | Resp::Suggest { .. }
                 | Resp::Library(_)
+                | Resp::LikedIds(_)
                 | Resp::History(_)
                 | Resp::Artists(_)
                 | Resp::Account { .. }
@@ -710,10 +717,9 @@ pub struct Backend {
     failed_sources: Arc<std::sync::Mutex<FailedSources>>,
     /// Recently probed, non-expired YouTube stream URLs so rapid seeks/re-opens avoid extra `/player` calls.
     resolved_cache: Arc<std::sync::Mutex<ResolvedUrlCache>>,
-    /// Song versions of music videos looked up this session (`None`: there's none), by
-    /// video and whether the account has Premium (which gets YouTube's own pairs). One
-    /// cell each, so a prefetch and the play of the same video share a lookup.
-    songs: Arc<std::sync::Mutex<std::collections::HashMap<String, SongCell>>>,
+    /// Song versions (`None`: no match), by video, account epoch and Premium
+    /// status. Listings, prefetch and playback share each lookup.
+    songs: Arc<std::sync::Mutex<std::collections::HashMap<(String, u64, bool), SongCell>>>,
     /// Native Spotify client (Login5 + spclient protobuf APIs).
     spotify: Arc<crate::spotify::SpotifyClient>,
     /// Matched YouTube Music stream tracks for `spotify:track:...` URIs.
@@ -945,7 +951,7 @@ impl Backend {
         let me = self.is_logged_in();
         let (what, quiet) = (req.name(), req.quiet());
         let res: anyhow::Result<Option<Resp>> = async {
-            Ok(Some(match req {
+            let mut response = match req {
                 Req::Home(params) => Resp::Home(self.home(params.as_deref(), me).await?),
                 Req::HomeMore(token) => Resp::HomeMore(ytm::home_more(api, &token, me).await?),
                 Req::MoreQuickPicks(seed) => {
@@ -977,7 +983,7 @@ impl Backend {
                 Req::Playlist { id, load, stream: true } if crate::spotify::is_spotify_id(&id) => {
                     self.stream_spotify_playlist(id, load).await?
                 }
-                Req::Playlist { id, load, stream: true } => self.stream_playlist(id, load, me).await?,
+                Req::Playlist { id, load, stream: true } => return self.stream_playlist(id, load, me).await.map(Some),
                 Req::Artist(id) if crate::spotify::is_spotify_id(&id) => Resp::Artist(self.spotify.artist_page(&id).await?),
                 Req::Artist(id) => Resp::Artist(ytm::artist(api, &id).await?),
                 // The artist page's header picture, cropped square where it's drawn.
@@ -994,6 +1000,10 @@ impl Backend {
                     Resp::ArtistPhoto { thumbs, id }
                 }
                 Req::Library => self.library().await?,
+                Req::LikedIds => {
+                    let liked = ytm::playlist(api, "LM", true, None).await?;
+                    Resp::LikedIds(liked.tracks.into_iter().map(|t| t.id).collect())
+                }
                 Req::History => Resp::History(ytm::history(api).await?),
                 Req::Artists => Resp::Artists(ytm::library_artists(api).await?),
                 Req::Account => {
@@ -1329,7 +1339,22 @@ impl Backend {
                     Resp::YtmCredits { id, credits }
                 }
                 Req::SpotifyExplore => Resp::Explore(self.spotify.explore_page().await?),
-            }))
+            };
+            // Home and song searches already exclude videos in the parser.
+            // Other lists can contain a mix of songs and official videos.
+            match &mut response {
+                Resp::Collection { c, .. } if !crate::spotify::is_spotify_id(&c.id) => self.check_collection(c).await,
+                Resp::Artist(a) => self.check_tracks(&mut a.top).await,
+                Resp::History(tracks) | Resp::Radio { tracks, .. } | Resp::PlayQueue { tracks, .. }
+                | Resp::QuickPicksMore { tracks, .. } => self.check_tracks(tracks).await,
+                Resp::ServerQueue(q) => {
+                    if !self.check_queue(q).await {
+                        return Ok(None);
+                    }
+                }
+                _ => {}
+            }
+            Ok(Some(response))
         }
         .await;
         res.unwrap_or_else(|e| {
@@ -1832,9 +1857,6 @@ impl Backend {
         }
     }
 
-    /// Resolve a stream URL and start downloading it into a new buffer (just its start,
-    /// for a prefetch, until playback opens it).
-    /// A downloaded song opens from its file.
     /// The matching song version of the music video `listed`, when `song_of` asks for one:
     /// from this session's lookups, YouTube's own pair (Premium), or a sure search match.
     /// Keep timeouts and lookup failures distinct from a completed search with no match.
@@ -1845,14 +1867,18 @@ impl Backend {
         let Some(video) = song_of.filter(|t| t.id == listed && t.music_video) else {
             return Ok(None);
         };
-        if crate::downloads::path(listed).is_some() {
-            return Ok(None);
-        }
-        // Its song version downloaded from Now playing: from the file, no lookup (offline too).
-        if let Some(song) = crate::downloads::song_for(listed) {
+        if let Some(song) = self.known_song(video) {
             return Ok(Some(song));
         }
-        let start = std::time::Instant::now();
+        // A playback timeout leaves the lookup running for a retry. List
+        // checks call match_video directly, so cancelling one stops its I/O.
+        let (this, video) = (self.clone(), video.clone());
+        let lookup = tokio::spawn(async move { this.match_video(&video).await });
+        Self::await_song(listed, wait, lookup).await
+    }
+
+    async fn match_video(&self, video: &Track) -> anyhow::Result<Option<Track>> {
+        let epoch = self.api.epoch();
         // Premium gets YouTube's own pair; a search needs the video's length to be sure.
         // The check counts toward the wait (the first one after launch asks YouTube): not
         // back in time, this lookup searches. It finishes anyway, for the next song.
@@ -1860,8 +1886,7 @@ impl Backend {
             Some(session) => {
                 let this = self.clone();
                 let check = tokio::spawn(async move { this.is_premium(&session).await });
-                let check_wait = wait.min(std::time::Duration::from_secs(2));
-                tokio::time::timeout(check_wait, check).await.is_ok_and(|p| p.unwrap_or(false))
+                tokio::time::timeout(std::time::Duration::from_secs(2), check).await.is_ok_and(|p| p.unwrap_or(false))
             }
             None => false,
         };
@@ -1870,34 +1895,32 @@ impl Backend {
         }
         let cell = {
             let mut songs = self.songs.lock_unpoisoned();
-            let key = format!("{listed} {premium}");
+            let key = (video.id.clone(), epoch, premium);
             match songs.get(&key) {
                 Some(cell) => cell.clone(),
                 None => {
                     if songs.len() >= 1000 {
-                        // Keeps the lookups still running.
-                        songs.retain(|_, c| !c.initialized());
+                        // Evict in small batches so browsing a long playlist doesn't
+                        // lose all the matches still needed for playback at once.
+                        let mut remove = 100;
+                        songs.retain(|_, c| {
+                            if remove > 0 && (c.initialized() || Arc::strong_count(c) == 1) {
+                                remove -= 1;
+                                false
+                            } else {
+                                true
+                            }
+                        });
                     }
                     songs.entry(key).or_default().clone()
                 }
             }
         };
-        // Its own task: when the wait runs out the lookup still finishes, so the next play
-        // of this video finds the song in the cell.
-        let (this, video) = (self.clone(), video.clone());
-        let lookup = tokio::spawn(async move {
-            cell.get_or_try_init(|| async {
-                let found = this.look_up_song(&video, premium).await?;
-                match &found {
-                    Some(s) => log::info!("song version of {} \"{}\": {} \"{}\"", video.id, video.title, s.id, s.title),
-                    None => log::info!("song version of {} \"{}\": none found", video.id, video.title),
-                }
-                anyhow::Ok(found)
-            })
-            .await
-            .cloned()
-        });
-        Self::await_song(listed, wait.saturating_sub(start.elapsed()), lookup).await
+        cell.get_or_try_init(|| async {
+            let found = self.look_up_song(video, premium).await?;
+            log::debug!("song version of {}: {}", video.id, found.as_ref().map_or("none found", |t| &t.id));
+            anyhow::Ok(found)
+        }).await.cloned()
     }
 
     async fn await_song(
@@ -2511,26 +2534,6 @@ impl Backend {
         .await;
         // Even when all were refused: the app stops waiting on them and shows them as they are.
         Ok(Resp::LikedMany { video_ids: done, failed, like })
-    }
-
-    /// Send a playlist's first page right away, then each next page as it arrives
-    /// (YouTube takes about half a second per page of 100). The last one is returned.
-    async fn stream_playlist(&self, id: String, load: u64, me: bool) -> anyhow::Result<Resp> {
-        let (c, mut token, limit) = ytm::playlist_start(&self.api, &id, me, None).await?;
-        let mut have = c.tracks.len();
-        let mut resp = Resp::Collection { load, c, more: token.is_some() && have < limit };
-        while let Some(t) = token.take().filter(|_| have < limit) {
-            let _ = self.tx.send(resp);
-            self.wake();
-            // Failing here, the page keeps what came.
-            let (mut tracks, mut set_ids, next) = ytm::playlist_more(&self.api, &t, me).await?;
-            tracks.truncate(limit - have);
-            set_ids.truncate(limit - have);
-            have += tracks.len();
-            token = next.filter(|_| !tracks.is_empty());
-            resp = Resp::CollectionMore { id: id.clone(), load, more: token.is_some() && have < limit, tracks, set_ids };
-        }
-        Ok(resp)
     }
 
     async fn stream_spotify_playlist(&self, id: String, load: u64) -> anyhow::Result<Resp> {

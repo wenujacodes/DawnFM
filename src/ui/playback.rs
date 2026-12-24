@@ -19,6 +19,36 @@ use super::{App, MixFrom, PlayingAs, Session, jam, lyric_prefs};
 /// becomes the louder of the two at 65% of the mix. That's when the player follows it.
 const MIX_SWITCH: f32 = 0.65;
 
+impl Session {
+    /// Older queues may include videos that were never matched. Restore the
+    /// actual song when available, and never apply a seek to a different row.
+    fn restore_songs(&mut self, backend: &backend::Backend) {
+        let mut position = 0;
+        let mut selected = false;
+        let mut row = 0;
+        self.queue.retain_mut(|track| {
+            let i = row;
+            row += 1;
+            if track.music_video {
+                let playing = (i == self.index).then(|| self.playing_as.take()).flatten();
+                let Some(song) = playing.filter(|s| !s.music_video).or_else(|| backend.known_song(track)) else {
+                    return false;
+                };
+                *track = song;
+            }
+            position += usize::from(i < self.index);
+            selected |= i == self.index;
+            true
+        });
+        self.index = position.min(self.queue.len().saturating_sub(1));
+        if !selected {
+            self.position_ms = 0;
+            self.duration_ms = 0;
+            self.playing_as = None;
+        }
+    }
+}
+
 impl App {
     pub fn current(&self) -> Option<&Track> {
         self.queue.current()
@@ -213,7 +243,11 @@ impl App {
 
     /// Put last session's queue back, paused at the saved position, without loading audio.
     pub(super) fn restore_session(&mut self, json: &str) {
-        let Ok(s) = serde_json::from_str::<Session>(json) else { return };
+        let Ok(mut s) = serde_json::from_str::<Session>(json) else { return };
+        if s.index >= s.queue.len() {
+            return;
+        }
+        s.restore_songs(&self.backend);
         let Some(track) = s.queue.get(s.index).cloned() else { return };
         self.queue.adopt(s.queue, s.index);
         let shown = s.playing_as.clone().unwrap_or_else(|| track.clone());
@@ -274,7 +308,14 @@ impl App {
         let from = self.queue.index? - index;
         let queue = queue.iter().enumerate()
             .filter(|(i, _)| *i <= index || !self.queue.is_recommendation(from + i))
-            .map(|(_, track)| track.clone())
+            // Save matches with the queue so a cold start needs no searches.
+            .map(|(i, track)| {
+                if i == index && self.playing_as().is_some() {
+                    track.clone()
+                } else {
+                    self.backend.known_song(track).unwrap_or_else(|| track.clone())
+                }
+            })
             .collect();
         serde_json::to_string(&Session {
             queue,
@@ -673,6 +714,27 @@ mod tests {
             music_video: false,
             explicit: false,
         }
+    }
+
+    #[test]
+    fn restoring_skips_unmatched_videos_and_keeps_the_right_playhead() {
+        let app = App::mock_headless();
+        let video = |id| Track { music_video: true, ..dummy_track(id) };
+        let mut saved = super::Session {
+            queue: vec![video("unmatched"), video("paired"), dummy_track("next")],
+            index: 1,
+            position_ms: 7500,
+            duration_ms: 180000,
+            listened_at: 42,
+            playing_as: Some(dummy_track("audio")),
+        };
+        saved.restore_songs(&app.backend);
+        assert_eq!(saved.queue, [dummy_track("audio"), dummy_track("next")]);
+        assert_eq!((saved.index, saved.position_ms), (0, 7500));
+        saved.queue[0] = video("no-song");
+        saved.restore_songs(&app.backend);
+        assert_eq!(saved.queue, [dummy_track("next")]);
+        assert_eq!((saved.index, saved.position_ms), (0, 0));
     }
 
     #[test]

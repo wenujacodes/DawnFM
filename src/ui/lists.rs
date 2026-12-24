@@ -244,6 +244,9 @@ impl Lists {
                 }
                 o.c.tracks.extend(tracks.iter().cloned());
                 o.c.set_ids.extend(set_ids);
+                if !more && !crate::spotify::is_spotify_id(id) {
+                    o.c.finish_filtering();
+                }
                 log::debug!("list {id}: load {load} page, {sent} sent, {} added, {} total, more={more}", tracks.len(), o.c.tracks.len());
                 true
             }
@@ -383,6 +386,20 @@ impl RecentEdits {
     fn prune(&mut self) {
         self.likes.retain(|_, (_, _, age)| age.live(LIKE_UNANSWERED));
         self.removals.retain(|_, (_, age)| age.live(REMOVAL_UNANSWERED));
+    }
+
+    /// A background read can race a heart click, just like a full playlist reload.
+    pub(super) fn correct_liked_ids(&mut self, ids: &mut HashSet<String>) {
+        self.prune();
+        for (id, (liked, _, _)) in &self.likes {
+            if !crate::spotify::is_spotify_id(id) {
+                if *liked {
+                    ids.insert(id.clone());
+                } else {
+                    ids.remove(id);
+                }
+            }
+        }
     }
 
     /// Whether a song row YouTube Music sent still stands: not taken out of that
@@ -664,6 +681,9 @@ mod tests {
         edits.like("y", true, Some(track("y")));
         edits.like("z", false, None);
         edits.confirm_likes(&["x".to_owned(), "y".to_owned()], &["z".to_owned()]);
+        let mut hearts = ["x".to_owned(), "z".to_owned(), "w".to_owned()].into_iter().collect();
+        edits.correct_liked_ids(&mut hearts);
+        assert_eq!(hearts, ["y".to_owned(), "z".to_owned(), "w".to_owned()].into_iter().collect());
         let mut lm = collection("LM", &["x", "z", "w"]);
         edits.correct_collection(&mut lm);
         // x unliked; y liked but not listed yet; z's unlike was refused, so it stays.

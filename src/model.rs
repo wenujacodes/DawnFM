@@ -45,8 +45,8 @@ pub struct Track {
     pub track_nr: Option<u16>,
     /// Play count, as YouTube Music shows it on artist pages and in search.
     pub plays: Option<u64>,
-    /// An official music video (not the song), which plays its song version instead
-    /// when one is found and that's switched on.
+    /// Official music video. Keep its ID for playlist edits and likes, and only
+    /// offer playback when a matching song is available.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub music_video: bool,
     /// Explicit content advisory badge (`[E]`).
