@@ -922,7 +922,7 @@ fn cover_xfade(ui: &Ui, site: egui::Id, rect: Rect, radius: f32, url: &str, uv: 
     dissolve(ui, site, url, uv, ready, &mut |u, uv, a| paint_remote(ui, u, rect, radius, uv, tint.gamma_multiply(a)));
 }
 
-/// Album/playlist/artist/song card with hover zoom, scrim and a play button.
+/// Album/playlist/artist/song card with hover zoom and playback controls.
 pub fn card(ui: &mut Ui, c: &Card, width: f32, liked: bool, pinned: Option<bool>, acts: &mut Vec<Action>) {
     card_with_feedback(ui, c, width, liked, pinned, None, acts);
 }
@@ -934,23 +934,20 @@ pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool,
         return;
     }
     let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-    // contains_pointer, not hovered: the play button on top takes the hover, and the
-    // card must stay "hovered" while the pointer is on it or the button would vanish.
-    let h = crate::glass::spring_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer(), crate::glass::Tuning::SMOOTH).clamp(0.0, 1.0);
+    // Keep the controls visible while moving from the cover into its menu.
+    let more_id = resp.id.with(("more", c.target.id()));
+    let menu_open = !c.round && ui.ctx().read_response(more_id).is_some_and(|r| egui::Popup::menu(&r).is_open());
+    let h = crate::glass::spring_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer() || menu_open, crate::glass::Tuning::SMOOTH).clamp(0.0, 1.0);
     let img = Rect::from_min_size(rect.min, Vec2::splat(width));
     let radius = if c.round { width / 2.0 } else { theme::card_radius().min(width / 2.0) };
     paint_cover(ui, img, &c.thumbs, radius, 1.0 + 0.06 * h * theme::hover_k());
-    // Play button rises into the corner on hover; on the playing item it stays up
-    // and shows pause.
     let active = active_state(ui, &c.target);
-    let h = if active.is_some() { 1.0 } else { h };
-    let mut play_hit = false;
-    if h > 0.01 {
-        let center = img.right_bottom() + vec2(-26.0, -26.0 + 6.0 * (1.0 - h));
+    let playing = active == Some(true);
+    let mut menu_anchor = resp.clone();
+    let mut control = |id, x, h: f32, label: &str, more: bool| {
+        let center = pos2(x, img.bottom() - 26.0 + 6.0 * (1.0 - h));
         let prect = Rect::from_center_size(center, Vec2::splat(36.0));
-        let p = ui.interact(prect, resp.id.with("play"), Sense::click());
-        let playing = active == Some(true);
-        let p = named(p, &format!("{} {}", if playing { "Pause" } else { "Play" }, c.title)).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let p = named(ui.interact(prect, id, Sense::click()), &format!("{label} {}", c.title)).on_hover_cursor(egui::CursorIcon::PointingHand);
         let press = crate::glass::press(ui, &p, prect, 1.0);
         let ph = press.hover;
         let button_rect = Rect::from_center_size(press.rect.center(), press.rect.size() + Vec2::splat(3.0 * ph));
@@ -960,16 +957,28 @@ pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool,
         if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
             let mut style = crate::glass::Style::clear(crate::glass::Corner::Capsule, Some(tint), theme::mix_f32(0.88, 0.10), h);
             press.apply(&mut style);
-            crate::glass::paint(ui, resp.id.with("card-hover-play-blur"), button_rect, style);
+            crate::glass::paint(ui, p.id.with("blur"), button_rect, style);
         } else {
             let radius = button_rect.width() * 0.5;
             ui.painter().circle_filled(button_rect.center() + vec2(0.0, 1.5), radius, Color32::from_black_alpha((36.0 * h) as u8));
             ui.painter().circle_filled(button_rect.center(), radius, tint.gamma_multiply(h));
         }
         let glyph_col = theme::with_alpha(symbol, h);
-        play_pause_glyph(ui, press.rect.center(), 8.5 * press.scale, glyph_col, playing);
-        play_hit = p.clicked();
-    }
+        if more {
+            paint_more_dots(ui.painter(), press.rect.center(), 6.8 * press.scale, 2.0 * press.scale, glyph_col);
+        } else {
+            play_pause_glyph(ui, press.rect.center(), 8.5 * press.scale, glyph_col, playing);
+        }
+        if p.secondary_clicked() {
+            menu_anchor |= p.clone();
+        }
+        p
+    };
+    // Keep Play visible on the active item. Round artist portraits retain their single button.
+    let play_h = if active.is_some() { 1.0 } else { h };
+    let play_x = if c.round { img.right() - 26.0 } else { img.left() + 26.0 };
+    let play_hit = play_h > 0.01 && control(resp.id.with("play"), play_x, play_h, if playing { "Pause" } else { "Play" }, false).clicked();
+    let more = (!c.round && (h > 0.01 || menu_open)).then(|| control(more_id, img.right() - 26.0, h, "More options for", true));
     let tcolor = theme::text();
     let align = if c.round { egui::Align::Center } else { egui::Align::LEFT };
     let title = galley_wrapped_align(ui, &c.title, theme::semibold(14.5), tcolor, width, 2, align);
@@ -990,11 +999,14 @@ pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool,
             linked_text(ui, pos2(rect.left(), sub_y), &sub_text, &c.links, theme::regular(13.0), theme::text_dim(), width, acts);
         }
     }
-    // Right-click anywhere on the tile opens its menu.
-    context_menu(&resp, |ui| {
+    let mut menu = |ui: &mut Ui| {
         card_menu_contents(ui, c, liked, pinned, acts);
         recommendation_menu(ui, c.target.id(), feedback, acts);
-    });
+    };
+    if let Some(button) = &more {
+        popup_menu(button, None, &mut menu);
+    }
+    context_menu(&menu_anchor, menu);
 
     if play_hit {
         match &c.target {
@@ -1002,7 +1014,7 @@ pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool,
             Target::Song(t) => acts.push(Action::Radio(t.clone())),
             t => acts.push(Action::PlayCollection(t.clone(), false)),
         }
-    } else if resp.clicked() {
+    } else if resp.clicked() && !more.is_some_and(|button| button.clicked()) {
         acts.push(Action::Open(c.target.clone()));
     }
 }
@@ -2489,6 +2501,48 @@ mod shelf_scroll_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn square_card_play_and_more_are_separate_from_open() {
+        let item = Card {
+            title: "Album".into(), subtitle: String::new(), target: Target::Album("album".into()),
+            thumbs: vec![], links: vec![], round: false,
+        };
+        for (x, button) in [(26.0, egui::PointerButton::Primary), (134.0, egui::PointerButton::Primary),
+                            (80.0, egui::PointerButton::Primary), (80.0, egui::PointerButton::Secondary)] {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx, "");
+            let mut actions = Vec::new();
+            let mut frame = |events| {
+                let mut origin = Pos2::ZERO;
+                let mut output = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 600.0))),
+                    events, ..Default::default()
+                }, |ui| {
+                    origin = ui.next_widget_position();
+                    card(ui, &item, 160.0, false, Some(false), &mut actions);
+                });
+                output.textures_delta.clear();
+                origin
+            };
+            let pos = frame(vec![]) + vec2(x, 134.0);
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for _ in 0..8 { frame(vec![]); }
+            for pressed in [true, false] {
+                frame(vec![egui::Event::PointerButton { pos, button, pressed, modifiers: egui::Modifiers::NONE }]);
+            }
+            if x == 26.0 {
+                assert!(matches!(actions.as_slice(), [Action::PlayCollection(Target::Album(_), false)]));
+            } else if x == 80.0 && button == egui::PointerButton::Primary {
+                assert!(matches!(actions.as_slice(), [Action::Open(Target::Album(_))]));
+            } else {
+                frame(vec![egui::Event::PointerMoved(pos2(300.0, 200.0))]);
+                for _ in 0..20 { frame(vec![]); }
+                assert!(egui::Popup::is_any_open(&ctx));
+                assert!(actions.is_empty());
+            }
+        }
+    }
 
     #[test]
     fn resetting_a_cover_slot_drops_the_old_cover_even_if_the_new_one_is_loading() {
