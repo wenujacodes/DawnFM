@@ -1,4 +1,4 @@
-//! Window icon helpers backed by the bundled app icon (`assets/icon/icon.ico`).
+//! Window icons and the macOS Dock icon.
 
 const CLASSIC_ICO: &[u8] = include_bytes!("../assets/icon/icon.ico");
 
@@ -20,6 +20,11 @@ pub fn rgba(size: u32) -> Option<image::RgbaImage> {
 }
 
 pub fn icon_data() -> Option<egui::IconData> {
+    // eframe also sets the running app's Dock icon. Keep the macOS canvas
+    // margins so launching the app doesn't enlarge its Finder icon.
+    #[cfg(target_os = "macos")]
+    let img = image::load_from_memory(include_bytes!("../assets/icon/AppIcon.iconset/icon_256x256.png")).ok()?.into_rgba8();
+    #[cfg(not(target_os = "macos"))]
     let img = rgba(256)?;
     Some(egui::IconData { width: img.width(), height: img.height(), rgba: img.into_raw() })
 }
@@ -105,6 +110,21 @@ mod tests {
         for size in [16, 24, 32, 56, 256] {
             let img = rgba(size).unwrap_or_else(|| panic!("classic icon doesn't decode at {size}"));
             assert_eq!(img.dimensions(), (size, size));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn dock_icon_keeps_the_macos_margin() {
+        let icon = icon_data().unwrap();
+        assert_eq!((icon.width, icon.height), (256, 256));
+        let img = image::RgbaImage::from_raw(icon.width, icon.height, icon.rgba).unwrap();
+        for horizontal in [true, false] {
+            let solid = (0..256).filter(|&i| {
+                let (x, y) = if horizontal { (i, 128) } else { (128, i) };
+                img.get_pixel(x, y)[3] > 127
+            }).count();
+            assert!((210..=225).contains(&solid), "art spans {solid} of 256 px");
         }
     }
 
