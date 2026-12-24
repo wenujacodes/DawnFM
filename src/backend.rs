@@ -1090,7 +1090,11 @@ impl Backend {
                     let PlayExtra { song_of, song, track } = *extra;
                     match self.start_playback(&video_id, song_of.as_ref(), song, track.as_ref(), generation, at, report).await {
                         Ok(()) => return Ok(None),
-                        Err(e) => Resp::PlayError { generation, msg: format!("{e:#}"), offline: !crate::proxy::online().await },
+                        Err(e) => Resp::PlayError {
+                            generation,
+                            msg: network_message(&e).map(str::to_owned).unwrap_or_else(|| format!("{e:#}")),
+                            offline: !crate::proxy::online().await,
+                        },
                     }
                 }
                 Req::WaitOnline { generation } => {
@@ -1280,7 +1284,10 @@ impl Backend {
         .await;
         res.unwrap_or_else(|e| {
             log::warn!("{what} failed: {e:#}");
-            (!quiet).then(|| Resp::Error(format!("{what} failed: {e}")))
+            (!quiet).then(|| {
+                let reason = network_message(&e).map(str::to_owned).unwrap_or_else(|| e.to_string());
+                Resp::Error(format!("{what} failed: {reason}"))
+            })
         })
     }
 
@@ -1691,7 +1698,17 @@ impl Backend {
                     if let Some(src) = active_source.filter(|_| !offline) {
                         backend_fail.quarantine_source(&fail_id, src);
                     }
-                    let _ = tx.send(Resp::PlayError { generation, msg: format!("decode: {e}"), offline });
+                    // Opening the decoder also waits on the first stream blocks.
+                    // A failed download here says nothing about the audio format.
+                    let msg = if shared.error().is_some() {
+                        "The audio stream was interrupted. Please try again."
+                    } else if e.to_string().starts_with("seek:") {
+                        "Couldn't resume at this position. Try playing from the start."
+                    } else {
+                        "Dawn FM couldn't read the audio format."
+                    };
+                    log::debug!("audio startup failed: {e:#}");
+                    let _ = tx.send(Resp::PlayError { generation, msg: msg.into(), offline });
                     wake();
                 }
             }
@@ -2692,11 +2709,40 @@ fn needs_account(e: &anyhow::Error) -> bool {
     msg.contains("LOGIN_REQUIRED") || msg.contains("Premium")
 }
 
+fn transport_failure(r: &reqwest::Error) -> bool {
+    r.is_timeout() || r.is_connect() || r.is_body() || (r.is_request() && r.status().is_none())
+}
+
+/// Used for raw response reads, before parsing JSON or protobuf. A truncated
+/// response can be reported as a decode error even for `Response::bytes()`.
+pub(crate) fn transient_http(r: &reqwest::Error) -> bool {
+    transport_failure(r) || r.is_decode() || matches!(r.status().map(|s| s.as_u16()), Some(408 | 500 | 502 | 503 | 504))
+}
+
+fn network_message(e: &anyhow::Error) -> Option<&'static str> {
+    if e.downcast_ref::<ytmapi::ApiError>().is_some_and(|a| matches!(a.status, 408 | 500 | 502 | 503 | 504)) {
+        return Some("YouTube Music is temporarily unavailable. Please try again.");
+    }
+    if e.downcast_ref::<serde_json::Error>().is_some_and(|e| e.is_eof()) {
+        return Some("The response was interrupted. Please try again.");
+    }
+    let r = e.chain().find_map(|cause| cause.downcast_ref::<reqwest::Error>())?;
+    if r.is_timeout() || r.status().is_some_and(|s| s.as_u16() == 408) {
+        Some("The request timed out. Please try again.")
+    } else if r.is_connect() {
+        Some("Couldn't connect to the music service. Check your connection.")
+    } else if r.is_decode() || r.is_body() {
+        Some("The music service sent an incomplete or unreadable response. Please try again.")
+    } else if transient_http(r) {
+        Some("The music service is temporarily unavailable. Please try again.")
+    } else {
+        None
+    }
+}
+
 /// True when `e` (or a wrapped cause) is an HTTP transport/timeout failure where a fresh client helps.
 fn is_transport_error(e: &anyhow::Error) -> bool {
-    e.chain().any(|cause| {
-        cause.downcast_ref::<reqwest::Error>().is_some_and(|r| r.is_timeout() || r.is_connect() || (r.is_request() && r.status().is_none()))
-    })
+    e.chain().any(|cause| cause.downcast_ref::<reqwest::Error>().is_some_and(transport_failure))
 }
 
 fn is_connect_error(e: &anyhow::Error) -> bool {
@@ -2818,6 +2864,28 @@ mod explore_tests {
         assert_eq!(Quality::default(), Quality::Normal);
         assert!(!Quality::DOWNLOAD_OPTIONS.iter().any(|(q, _)| *q == Quality::Auto));
         assert!(Quality::DOWNLOAD_OPTIONS.iter().any(|(q, _)| *q == Quality::Normal));
+    }
+
+    #[tokio::test]
+    async fn slow_response_body_is_a_timeout_not_an_audio_error() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            socket.read(&mut request).await.unwrap();
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nx").await.unwrap();
+            std::future::pending::<()>().await;
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let response = client.get(url).timeout(std::time::Duration::from_secs(1)).send().await.unwrap();
+        let error = response.bytes().await.unwrap_err();
+        server.abort();
+        assert!(transient_http(&error));
+        let wrapped = anyhow::Error::new(error).context("Loading playlist");
+        assert!(network_message(&wrapped).unwrap().contains("timed out"));
+        assert!(network_message(&anyhow::anyhow!("decode: end of stream")).is_none());
     }
 
     #[tokio::test]

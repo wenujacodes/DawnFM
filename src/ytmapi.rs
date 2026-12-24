@@ -307,17 +307,13 @@ impl Api {
     /// there is one; otherwise anonymously as the visitor.
     pub async fn call(&self, endpoint: &str, body: Value, auth: bool) -> anyhow::Result<Value> {
         let account = if auth { self.account() } else { None };
-        match self.call_once(endpoint, &body, account.as_deref(), false).await {
-            Err(e) if account.is_none() && is_retryable(&e) => self.retry_anonymous(endpoint, &body, e).await,
-            Err(e) if account.is_some() && is_refused(&e) => self.retry_signed_in(endpoint, &body, account.as_deref(), e).await,
-            r => r,
-        }
+        self.call_with_account(endpoint, body, account.as_deref()).await
     }
 
     /// Like `call`, but a signed-in account is required.
     pub async fn call_signed_in(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
         let account = self.account().ok_or_else(|| anyhow::anyhow!("sign in first"))?;
-        self.call_as(endpoint, body, &account).await
+        self.call_with_account(endpoint, body, Some(&account)).await
     }
 
     pub(crate) async fn call_signed_in_at(&self, epoch: u64, endpoint: &str, body: Value) -> anyhow::Result<Value> {
@@ -326,19 +322,24 @@ impl Api {
             anyhow::ensure!(self.epoch() == epoch, "Your YouTube Music account changed");
             slot.clone().ok_or_else(|| anyhow::anyhow!("sign in first"))?
         };
-        self.call_as(endpoint, body, &account).await
+        self.call_with_account(endpoint, body, Some(&account)).await
     }
 
     /// Like `call_signed_in`, as the Google account's own channel whichever channel the
     /// app acts as.
     pub async fn call_as_google_account(&self, endpoint: &str, body: Value) -> anyhow::Result<Value> {
         let account = self.account().ok_or_else(|| anyhow::anyhow!("sign in first"))?;
-        self.call_as(endpoint, body, &account.on_channel(None)).await
+        self.call_with_account(endpoint, body, Some(&account.on_channel(None))).await
     }
 
-    async fn call_as(&self, endpoint: &str, body: Value, account: &Session) -> anyhow::Result<Value> {
-        match self.call_once(endpoint, &body, Some(account), false).await {
-            Err(e) if is_refused(&e) => self.retry_signed_in(endpoint, &body, Some(account), e).await,
+    async fn call_with_account(&self, endpoint: &str, body: Value, account: Option<&Session>) -> anyhow::Result<Value> {
+        match self.call_once(endpoint, &body, account, false).await {
+            Err(e) if retry_metadata(endpoint, &e) => {
+                tokio::time::sleep(Duration::from_millis(500 + now_ms() % 300)).await;
+                self.call_once(endpoint, &body, account, false).await
+            }
+            Err(e) if account.is_none() && is_retryable(&e) => self.retry_anonymous(endpoint, &body, e).await,
+            Err(e) if account.is_some() && is_refused(&e) => self.retry_signed_in(endpoint, &body, account, e).await,
             r => r,
         }
     }
@@ -436,7 +437,7 @@ impl Api {
             .header("Referer", ORIGIN)
             .header("X-YouTube-Client-Name", "67")
             .header("X-YouTube-Client-Version", &web.version)
-            .timeout(Duration::from_secs(15));
+            .timeout(Duration::from_secs(if endpoint == "browse" { 25 } else { 15 }));
         if !web.visitor_data.is_empty() {
             req = req.header("X-Goog-Visitor-Id", &web.visitor_data);
         }
@@ -559,6 +560,14 @@ impl std::fmt::Display for ApiError {
 
 impl std::error::Error for ApiError {}
 
+fn retry_metadata(endpoint: &str, e: &anyhow::Error) -> bool {
+    matches!(endpoint, "browse" | "search" | "next") && (
+        e.downcast_ref::<reqwest::Error>().is_some_and(crate::backend::transient_http)
+        || e.downcast_ref::<ApiError>().is_some_and(|a| matches!(a.status, 408 | 500 | 502 | 503 | 504))
+        || e.downcast_ref::<serde_json::Error>().is_some_and(|e| e.is_eof())
+    )
+}
+
 fn is_retryable(e: &anyhow::Error) -> bool {
     match e.downcast_ref::<ApiError>() {
         Some(a) => a.status == 400 || a.status == 403 || a.status == 429 || a.status >= 500,
@@ -658,6 +667,18 @@ fn utc_offset_minutes() -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retry_only_transient_catalog_reads() {
+        let unavailable = anyhow::Error::new(ApiError { status: 503, msg: String::new() });
+        let truncated = anyhow::Error::new(serde_json::from_str::<Value>("{").unwrap_err());
+        for error in [unavailable, truncated] {
+            assert!(retry_metadata("browse", &error));
+            assert!(!retry_metadata("browse/edit_playlist", &error));
+            assert!(!retry_metadata("like/like", &error));
+        }
+        assert!(!retry_metadata("search", &anyhow::Error::new(ApiError { status: 403, msg: "Permission denied".into() })));
+    }
 
     #[test]
     fn stray_refusals_dont_pause_everything() {

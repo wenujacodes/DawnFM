@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
-    time::{SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -24,6 +24,31 @@ use super::auth::{
 use super::proto::{ProtoReader, canonical_uri, encode, gid_uri, hex_lower, unzigzag, uri_id};
 
 const SPCLIENT_BASE: &str = "https://spclient.wg.spotify.com/";
+
+fn metadata_read(method: &Method, url: &str) -> bool {
+    *method == Method::GET || (*method == Method::POST && matches!(
+        url.strip_prefix(SPCLIENT_BASE),
+        Some("extended-metadata/v0/extended-metadata" | "collection/v2/paging")
+    ))
+}
+
+// A timeout can happen after the headers arrive, while reqwest reads the body.
+// Retry the whole read once. Never replay a write after an ambiguous failure.
+async fn response_bytes(req: reqwest::RequestBuilder, read: bool) -> reqwest::Result<Vec<u8>> {
+    async fn once(req: reqwest::RequestBuilder) -> reqwest::Result<Vec<u8>> {
+        Ok(req.send().await?.error_for_status()?.bytes().await?.to_vec())
+    }
+    let req = if read { req.timeout(Duration::from_secs(25)) } else { req };
+    if read && let Some(first) = req.try_clone() {
+        match once(first).await {
+            Err(e) if crate::backend::transient_http(&e) => {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            result => return result,
+        }
+    }
+    once(req).await
+}
 pub const SPOTIFY_LIKED_ID: &str = "spotify:collection:tracks";
 const LIKED_SONGS_COVER: &str = "https://misc.scdn.co/liked-songs/liked-songs-640.png";
 
@@ -1429,28 +1454,13 @@ impl SpotifyClient {
             .await
             .ok_or_else(|| anyhow!("Not signed in to Spotify"))?;
 
-        let t_lib = std::time::Instant::now();
+        // Home shares this load. Don't hold it up for optional artist details:
+        // the Artists tab also requests its own full list when opened.
         let (collection_res, artists_res, rootlist_res) = tokio::join!(
-            async {
-                let t = std::time::Instant::now();
-                let r = self.collection_page_all("collection").await;
-                eprintln!("LIB timing: collection {:?}", t.elapsed());
-                r
-            },
-            async {
-                let t = std::time::Instant::now();
-                let r = self.followed_artist_cards().await;
-                eprintln!("LIB timing: artists {:?}", t.elapsed());
-                r
-            },
-            async {
-                let t = std::time::Instant::now();
-                let r = self.rootlist(&username).await;
-                eprintln!("LIB timing: rootlist {:?}", t.elapsed());
-                r
-            },
+            self.collection_page_all("collection"),
+            tokio::time::timeout(Duration::from_secs(8), self.followed_artist_cards()),
+            self.rootlist(&username),
         );
-        eprintln!("LIB timing: join {:?}", t_lib.elapsed());
 
         let albums_failed = collection_res.is_err();
         let mut track_uris = Vec::new();
@@ -1487,11 +1497,10 @@ impl SpotifyClient {
             }
         };
 
-        self.fill_missing_playlist_covers(&mut playlists).await;
-        eprintln!("LIB timing: covers {:?}", t_lib.elapsed());
-
-        let albums_res = self.hydrate_albums(&album_uris).await;
-        eprintln!("LIB timing: albums {:?}", t_lib.elapsed());
+        let (_, albums_res) = tokio::join!(
+            tokio::time::timeout(Duration::from_secs(6), self.fill_missing_playlist_covers(&mut playlists)),
+            self.hydrate_albums(&album_uris),
+        );
 
         let mut all_playlists = Vec::with_capacity(playlists.len() + 1);
         all_playlists.push(Card {
@@ -1509,8 +1518,7 @@ impl SpotifyClient {
         all_playlists.append(&mut playlists);
 
         let albums = albums_res.unwrap_or_default();
-        let artists = artists_res.inspect_err(|e| log::warn!("spotify followed artists failed: {e:#}")).ok();
-        eprintln!("LIB timing: done {:?}", t_lib.elapsed());
+        let artists = artists_res.ok().and_then(Result::ok);
         log::info!(
             "spotify library loaded: {} liked songs, {} playlists, {} albums, {} artists",
             track_uris.len(),
@@ -1576,14 +1584,16 @@ impl SpotifyClient {
         if need.is_empty() {
             return;
         }
-        let futs = need.iter().map(|&(idx, ref uri)| async move {
+        let futs: Vec<_> = need.iter().map(|&(idx, ref uri)| async move {
             let thumbs = match self.playlist_page(uri, 0, 8).await {
                 Ok((col, _)) => col.thumbs,
                 Err(_) => Vec::new(),
             };
             (idx, thumbs)
-        });
-        for (idx, thumbs) in join_all(futs).await {
+        }).collect();
+        // Apply each result as it arrives, so one timeout doesn't discard other covers.
+        let mut covers = stream::iter(futs).buffer_unordered(4);
+        while let Some((idx, thumbs)) = covers.next().await {
             if !thumbs.is_empty() {
                 playlists[idx].thumbs = thumbs;
             }
@@ -1990,30 +2000,23 @@ impl SpotifyClient {
         if uris.is_empty() {
             return Ok(Vec::new());
         }
-        // A 40-artist batch takes long enough over this endpoint to hit the 15 s request
-        // timeout, which used to strand the whole library behind the artist names. Ask in
-        // small batches, a few at a time, and keep whichever batches answer.
+        // Keep successful batches even if a slow artist lookup runs out of time.
         const BATCH: usize = 8;
-        const AT_ONCE: usize = 12;
+        const AT_ONCE: usize = 4;
         let mut by_uri: HashMap<String, Card> = HashMap::new();
-        for group in uris.chunks(BATCH * AT_ONCE) {
-            let batches = join_all(group.chunks(BATCH).map(|chunk| async move {
-                let queries: Vec<(&str, i32)> = chunk.iter().map(|u| (u.as_str(), EXT_ARTIST_V4)).collect();
-                (chunk, self.extended_metadata(&queries).await)
-            }))
-            .await;
-            for (chunk, meta) in batches {
-                match meta {
-                    Ok(meta) => {
-                        if let Some(map) = meta.get(&EXT_ARTIST_V4) {
-                            for (uri, raw) in map {
-                                if let Ok(card) = parse_artist_card(uri, raw) {
-                                    by_uri.insert(uri.clone(), card);
-                                }
-                            }
-                        }
+        let queries: Vec<_> = uris.chunks(BATCH).map(|chunk| async move {
+            let queries: Vec<_> = chunk.iter().map(|u| (u.as_str(), EXT_ARTIST_V4)).collect();
+            self.extended_metadata(&queries).await
+        }).collect();
+        let mut batches = stream::iter(queries).buffer_unordered(AT_ONCE);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(35);
+        while let Ok(Some(result)) = tokio::time::timeout_at(deadline, batches.next()).await {
+            let Ok(meta) = result else { continue };
+            if let Some(map) = meta.get(&EXT_ARTIST_V4) {
+                for (uri, raw) in map {
+                    if let Ok(card) = parse_artist_card(uri, raw) {
+                        by_uri.insert(uri.clone(), card);
                     }
-                    Err(e) => log::warn!("spotify artist metadata for {} artists: {e:#}", chunk.len()),
                 }
             }
         }
@@ -2169,7 +2172,8 @@ impl SpotifyClient {
     }
 
     async fn web_get_json(&self, url: &str) -> Result<Value> {
-        Ok(self.web_request(Method::GET, url).await?.send().await?.error_for_status()?.json().await?)
+        let bytes = response_bytes(self.web_request(Method::GET, url).await?, true).await?;
+        Ok(serde_json::from_slice(&bytes)?)
     }
 
     async fn web_post(&self, path: &str, body: Value) -> Result<reqwest::Response> {
@@ -2371,24 +2375,14 @@ impl SpotifyClient {
             if let Some((ref bytes, ctype)) = body {
                 req = req.header("Content-Type", ctype).body(bytes.clone());
             }
-            let resp = req
-                .send()
-                .await
-                .with_context(|| format!("Spotify request failed: {url}"))?;
-            let status = resp.status();
-            let raw = resp.bytes().await?.to_vec();
-            if status.as_u16() == 401 && attempt == 0 {
-                self.auth.invalidate_access_token().await;
-                continue;
+            match response_bytes(req, metadata_read(&method, url)).await {
+                Ok(raw) => return Ok(raw),
+                Err(e) => match e.status().map(|s| s.as_u16()) {
+                    Some(401) if attempt == 0 => self.auth.invalidate_access_token().await,
+                    Some(403) if attempt == 0 => self.auth.invalidate_client_token().await,
+                    _ => return Err(e.without_url().into()),
+                },
             }
-            if status.as_u16() == 403 && attempt == 0 {
-                self.auth.invalidate_client_token().await;
-                continue;
-            }
-            if !status.is_success() {
-                bail!("Spotify HTTP {status}");
-            }
-            return Ok(raw);
         }
         bail!("Spotify authentication retry exhausted")
     }
@@ -3138,6 +3132,41 @@ fn social_order(label: &str) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn retries_are_limited_to_reads() {
+        assert!(metadata_read(&Method::GET, "https://api.spotify.com/v1/me"));
+        for path in ["extended-metadata/v0/extended-metadata", "collection/v2/paging"] {
+            assert!(metadata_read(&Method::POST, &format!("{SPCLIENT_BASE}{path}")));
+        }
+        for path in ["collection/v2/write", "me/playlists", "playlists/1/tracks"] {
+            assert!(!metadata_read(&Method::POST, &format!("{SPCLIENT_BASE}{path}")));
+        }
+    }
+
+    #[tokio::test]
+    async fn interrupted_metadata_body_retries_once_but_writes_do_not() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for (method, body) in [("GET", "x"), ("GET", "ok"), ("POST", "x"), ("GET", "x"), ("GET", "x")] {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    headers.push(socket.read_u8().await.unwrap());
+                }
+                assert!(headers.starts_with(method.as_bytes()));
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{body}").as_bytes()).await.unwrap();
+            }
+        });
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        assert_eq!(response_bytes(client.get(&url), true).await.unwrap(), b"ok");
+        assert!(response_bytes(client.post(&url), false).await.is_err());
+        let error = response_bytes(client.get(&url), true).await.unwrap_err();
+        assert!(error.is_decode() || error.is_body());
+        tokio::time::timeout(Duration::from_secs(2), server).await.unwrap().unwrap();
+    }
 
     #[test]
     fn spotify_home_orders_personalized_shelves_and_keeps_playlist_art() {

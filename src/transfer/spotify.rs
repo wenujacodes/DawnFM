@@ -199,8 +199,8 @@ impl Client {
     pub async fn connect(sp_dc: Option<&str>, data_dir: &Path) -> Result<Self> {
         let http = crate::proxy::apply(reqwest::Client::builder())
             .user_agent(UA)
-            .connect_timeout(std::time::Duration::from_secs(5))
-            .timeout(std::time::Duration::from_secs(20))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(25))
             .build()?;
 
         let (device_id, client_version, bundle) = web_page_info(&http).await?;
@@ -233,9 +233,13 @@ impl Client {
                 .send()
                 .await;
             tries += 1;
-            match resp.and_then(|r| r.error_for_status()) {
-                Ok(r) => return Ok(r.json().await?),
-                Err(e) if tries < 3 && e.status().is_none_or(|s| s.is_server_error() || s.as_u16() == 429) => {
+            let result = match resp.and_then(|r| r.error_for_status()) {
+                Ok(r) => r.json().await,
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(value) => return Ok(value),
+                Err(e) if tries < 3 && (crate::backend::transient_http(&e) || e.status().is_some_and(|s| s.is_server_error() || s.as_u16() == 429)) => {
                     tokio::time::sleep(std::time::Duration::from_millis(500 * tries)).await;
                 }
                 Err(e) => return Err(e).with_context(|| format!("Spotify's {operation} query failed")),
