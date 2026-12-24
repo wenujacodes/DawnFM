@@ -450,19 +450,26 @@ impl App {
         self.audio.set_crossfade(if self.crossfade || self.automix { self.crossfade_secs } else { 0 });
     }
 
-    /// Fetch whatever plays after the current track so skipping is instant.
-    pub(super) fn prefetch_next(&self) {
-        if let Some(t) = self.queue.upcoming() {
-            self.prefetch_hi_res_cover(t);
-            self.backend.request(Req::Prefetch {
-                video_id: t.id.clone(),
-                extra: Box::new(crate::backend::PrefetchExtra {
-                    song_of: self.song_of(t),
-                    track: Some(t.clone()),
-                }),
-            });
-            self.backend.request(Req::Lyrics(Box::new(t.clone())));
+    /// Leave a prepared stream alone while playback is taking ownership of it.
+    pub(super) fn prefetch_next(&mut self) {
+        if self.buffering {
+            return;
         }
+        let next = self.queue.upcoming().filter(|t| {
+            self.current_id() != Some(t.id.as_str()) && !self.audio.status.starved()
+        });
+        let target = next.map(|t| (self.generation, t.id.as_str(), self.streaming_quality));
+        if self.prefetch_target.as_ref().map(|(g, id, q)| (*g, id.as_str(), *q)) == target {
+            return;
+        }
+        if next.is_some() && !self.playing() {
+            if self.prefetch_target.take().is_some() {
+                self.backend.prefetch_next(None, self.generation, self.streaming_quality);
+            }
+            return;
+        }
+        self.backend.prefetch_next(next, self.generation, self.streaming_quality);
+        self.prefetch_target = target.map(|(g, id, q)| (g, id.to_owned(), q));
     }
 
     pub(super) fn next(&mut self) {
@@ -572,6 +579,8 @@ impl App {
 
     /// Stop active playback and clear the current queue, track metadata, and Now Playing state.
     pub(in crate::ui) fn clear_playback(&mut self, ctx: &egui::Context) {
+        self.backend.prefetch_next(None, self.generation, self.streaming_quality);
+        self.prefetch_target = None;
         self.audio.send(AudioCmd::Stop);
         self.generation += 1;
         self.audio.status.wanted_gen.store(self.generation, Ordering::Relaxed);
@@ -664,6 +673,34 @@ mod tests {
             music_video: false,
             explicit: false,
         }
+    }
+
+    #[test]
+    fn prefetch_follows_play_next_reordering_removal_and_repeat() {
+        use crate::ui::{Action, Repeat};
+        let mut app = App::mock_headless();
+        app.audio.status.playing.store(true, std::sync::atomic::Ordering::Relaxed);
+        app.queue.repeat = Repeat::Off;
+        app.queue.replace(vec![dummy_track("one"), dummy_track("two")], 0, None);
+        let check = |app: &mut App, expected: Option<&str>| {
+            app.prefetch_next();
+            assert_eq!(app.prefetch_target.as_ref().map(|(_, id, _)| id.as_str()), expected);
+            assert_eq!(app.current_id(), Some("one"));
+        };
+        check(&mut app, Some("two"));
+        app.apply(Action::PlayNext(dummy_track("three")));
+        check(&mut app, Some("three"));
+        app.queue.move_track(2, 1);
+        check(&mut app, Some("two"));
+        app.queue.remove(1);
+        check(&mut app, Some("three"));
+        app.queue.repeat = Repeat::One;
+        check(&mut app, None);
+        app.queue.repeat = Repeat::Off;
+        app.queue.remove(1);
+        check(&mut app, None);
+        app.queue.enqueue(dummy_track("four"));
+        check(&mut app, Some("four"));
     }
 
     #[test]

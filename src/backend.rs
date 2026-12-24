@@ -26,12 +26,6 @@ pub struct PlayExtra {
     pub track: Option<Track>,
 }
 
-#[derive(Clone, Default, Debug)]
-pub struct PrefetchExtra {
-    pub song_of: Option<Track>,
-    pub track: Option<Track>,
-}
-
 pub enum Req {
     /// Home feed, optionally filtered by a mood chip's params.
     Home(Option<String>),
@@ -93,8 +87,6 @@ pub enum Req {
     Play { video_id: String, generation: u64, at: std::time::Duration, report: bool, extra: Box<PlayExtra> },
     /// Answer with `Resp::Online` once the connection is back, for the play that needs it.
     WaitOnline { generation: u64 },
-    /// Resolve and download a track ahead of time so skipping to it is instant.
-    Prefetch { video_id: String, extra: Box<PrefetchExtra> },
     Like { video_id: String, like: bool },
     /// Several likes (or unlikes) one after another, for a selection.
     LikeMany { video_ids: Vec<String>, like: bool },
@@ -170,7 +162,6 @@ impl Req {
             Req::PlayMix(_) => "Loading mix",
             Req::Play { .. } => "Playback",
             Req::WaitOnline { .. } => "Waiting for the connection",
-            Req::Prefetch { .. } => "Prefetch",
             Req::Like { .. } | Req::LikeMany { .. } => "Update favourites",
             Req::CreatePlaylist { .. } => "Create playlist",
             Req::EditPlaylist { .. } => "Edit playlist",
@@ -199,7 +190,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::Prefetch { .. } | Req::WaitOnline { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::LyricsExtras { .. } | Req::SmartShuffle { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::WaitOnline { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::LyricsExtras { .. } | Req::SmartShuffle { .. })
     }
 }
 
@@ -612,6 +603,68 @@ impl Quality {
 
 /// A video ID, the quality requested for it, and its stream buffer.
 type StreamSlot = Arc<std::sync::Mutex<Option<(String, Quality, Arc<Shared>)>>>;
+
+#[derive(Clone, Copy, PartialEq)]
+enum ResolveMode {
+    Playback,
+    Prefetch,
+    Download,
+}
+
+#[derive(Default)]
+struct Prefetch {
+    revision: u64,
+    listed: Option<String>,
+    task: Option<tokio::task::AbortHandle>,
+    ready: Option<(String, Quality, Arc<Shared>)>,
+    decoder: Option<Box<stream::TrackDecoder>>,
+}
+
+impl Prefetch {
+    fn reset(&mut self) {
+        self.revision += 1;
+        self.listed = None;
+        if let Some(task) = self.task.take() {
+            task.abort();
+        }
+        if let Some((_, _, stream)) = self.ready.take() {
+            stream.cancel();
+        }
+        self.decoder = None;
+    }
+
+    fn reusable(&self, listed: &str, quality: Quality) -> bool {
+        self.listed.as_deref() == Some(listed)
+            && self.ready.as_ref().is_some_and(|(_, q, s)| *q == quality && !s.is_cancelled() && s.error().is_none())
+    }
+
+    fn publish(&mut self, revision: u64, id: String, quality: Quality, stream: Arc<Shared>) {
+        // Aborting a task can't stop a synchronous section already in progress.
+        if self.revision == revision {
+            self.ready = Some((id, quality, stream));
+        } else {
+            stream.cancel();
+        }
+    }
+
+    fn take(&mut self, id: &str, quality: Quality, from_start: bool) -> Option<(Arc<Shared>, Option<Box<stream::TrackDecoder>>)> {
+        let ready = self.ready.take().and_then(|(name, q, stream)| {
+            if name != id || q != quality || stream.error().is_some() || stream.is_cancelled() {
+                stream.cancel();
+                return None;
+            }
+            let decoder = self.decoder.take().filter(|_| from_start);
+            if decoder.is_some() {
+                stream.activate_preview();
+            } else {
+                stream.fetch_ahead();
+            }
+            Some((stream, decoder))
+        });
+        self.reset();
+        ready
+    }
+}
 type SongCell = Arc<tokio::sync::OnceCell<Option<Track>>>;
 
 /// Allow time for the account check, Premium pairing and a fallback search.
@@ -635,7 +688,7 @@ pub struct Backend {
     lyrics: Arc<lyrics::Client>,
     translate: Arc<crate::translate::Client>,
     /// The upcoming track, resolved and downloading ahead of time.
-    prefetched: StreamSlot,
+    prefetched: Arc<std::sync::Mutex<Prefetch>>,
     /// The stream most recently started, kept so a replay of a fully downloaded song
     /// (repeat one, restart) doesn't download it again.
     current: StreamSlot,
@@ -1103,11 +1156,6 @@ impl Backend {
                     }
                     Resp::Online { generation }
                 }
-                Req::Prefetch { video_id, extra } => {
-                    let PrefetchExtra { song_of, track } = *extra;
-                    self.prefetch(video_id, song_of, track).await?;
-                    return Ok(None);
-                }
                 Req::Like { video_id, like } if crate::spotify::is_spotify_id(&video_id) => {
                     self.spotify.set_saved(&video_id, like).await?;
                     Resp::Liked { video_id, like }
@@ -1408,54 +1456,74 @@ impl Backend {
         }))
     }
 
-    /// Open the next song's stream ahead of time, once the playing one has downloaded.
-    /// `song_of`: the music video it stands for, whose matching song version is required.
-    /// `track`: the song as listed, for a hi-res source's search.
-    async fn prefetch(&self, video_id: String, song_of: Option<Track>, track: Option<Track>) -> anyhow::Result<()> {
-        // For the play it was asked during: a skip in the meantime makes it moot.
-        let generation = self.audio.status.wanted_gen.load(Ordering::Relaxed);
-        // Looked up now, so the play doesn't wait for it.
-        let song = self.song_version(&video_id, song_of.as_ref(), PREFETCH_SONG_WAIT).await?;
-        if song_of.is_some() && song.is_none() {
-            log::debug!("prefetch skipped: no song version found for music video {video_id}");
+    pub(crate) fn prefetch_next(&self, next: Option<&Track>, generation: u64, quality: Quality) {
+        let mut slot = self.prefetched.lock_unpoisoned();
+        if next.is_some_and(|t| slot.reusable(&t.id, quality)) {
+            return;
+        }
+        slot.reset();
+        let Some(track) = next.cloned() else { return };
+        slot.listed = Some(track.id.clone());
+        let revision = slot.revision;
+        let this = self.clone();
+        slot.task = Some(self.rt.spawn(async move {
+            if let Err(e) = this.prefetch(track, generation, quality, revision).await {
+                log::debug!("prefetch skipped: {e:#}");
+            }
+        }).abort_handle());
+    }
+
+    async fn prefetch(&self, track: Track, generation: u64, quality: Quality, revision: u64) -> anyhow::Result<()> {
+        let playing = self.current.lock_unpoisoned().as_ref().map(|(_, _, s)| s.clone());
+        let Some(playing) = playing else { return Ok(()) };
+        // Coalesce quick queue edits. Even metadata lookups wait for the current audio.
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        playing.finished().await;
+        let wanted = || self.audio.status.wanted_gen.load(Ordering::Relaxed) == generation
+            && !self.audio.status.starved() && playing.buffered_to_end();
+        if !wanted() {
             return Ok(());
         }
-        let meta = song.clone().or_else(|| song_of.clone()).or(track);
-        let video_id = song.map_or(video_id, |s| s.id);
-        // Let the playing song finish downloading first: it gets the whole bandwidth.
-        let playing = self.current.lock_unpoisoned().as_ref().map(|(_, _, s)| s.clone());
-        if let Some(s) = playing {
-            s.finished().await;
+        let song = self.song_version(&track.id, track.music_video.then_some(&track), PREFETCH_SONG_WAIT).await?;
+        if track.music_video && song.is_none() {
+            return Ok(());
         }
-        let quality = *self.streaming_quality.lock_unpoisoned();
-        if self.audio.status.wanted_gen.load(Ordering::Relaxed) != generation
-            || self.prefetched.lock_unpoisoned().as_ref().is_some_and(|(id, q, _)| *id == video_id && *q == quality)
+        let meta = song.as_ref().unwrap_or(&track);
+        let video_id = &meta.id;
+        // Atmos addons can download and decode an entire DASH presentation on lookup.
+        if quality.prefers_high() && self.atmos.load(Ordering::Relaxed)
+            && !self.hires.read_unpoisoned().is_empty() && crate::downloads::path(video_id).is_none()
         {
             return Ok(());
         }
-        log::debug!("prefetch {video_id}");
-        let wanted = || self.audio.status.wanted_gen.load(Ordering::Relaxed) == generation;
-        let shared = loop {
-            match self.open_stream_with_source(&video_id, true, meta.as_ref(), quality).await {
-                Ok((shared, _)) => break shared,
-                Err(e) if crate::proxy::online().await => return Err(e),
-                Err(e) => {
-                    log::debug!("prefetch {video_id}: {e:#}; waiting for the connection");
-                    if !crate::proxy::wait_online(wanted).await {
+        while wanted() {
+            match self.open_stream_with_source(video_id, true, Some(meta), quality).await {
+                Ok((shared, _)) => {
+                    if !wanted() {
+                        shared.cancel();
                         return Ok(());
                     }
+                    self.prefetched.lock_unpoisoned().publish(revision, video_id.clone(), quality, shared.clone());
+                    // A skip can already take the stream. Never make it wait on
+                    // optional decoder preparation, lyrics or artwork.
+                    if shared.head_ready().await && wanted() {
+                        let decoder = tokio::task::spawn_blocking(move || stream::preview_decoder(shared)).await?;
+                        if let Ok(decoder) = decoder {
+                            let mut slot = self.prefetched.lock_unpoisoned();
+                            if slot.revision == revision {
+                                slot.decoder = Some(Box::new(decoder));
+                            }
+                        }
+                        if wanted() {
+                            self.handle_lyrics(meta).await;
+                        }
+                    }
+                    return Ok(());
                 }
+                Err(e) if crate::proxy::online().await => return Err(e),
+                Err(_) if !crate::proxy::wait_online(wanted).await => break,
+                Err(_) => {}
             }
-        };
-        if !wanted() {
-            shared.cancel();
-            return Ok(());
-        }
-        // The playing song is all here, so the next one can come in whole too: a drop
-        // in the connection then isn't heard until that one ends.
-        shared.fetch_ahead();
-        if let Some((_, _, old)) = self.prefetched.lock_unpoisoned().replace((video_id, quality, shared)) {
-            old.cancel();
         }
         Ok(())
     }
@@ -1584,23 +1652,19 @@ impl Backend {
         }
         let video_id = song.as_ref().map_or(listed, |s| s.id.as_str()).to_owned();
         let quality = *self.streaming_quality.lock_unpoisoned();
-        let prefetched = self.prefetched.lock_unpoisoned().take();
         // A reverted song must not replay its buffered hi-res copy: it re-resolves to YouTube.
         let reverted = self.reverted.lock_unpoisoned().contains(&video_id);
         let replay = self.current.lock_unpoisoned().take().filter(|(id, q, s)| !reverted && *id == video_id && *q == quality && s.is_complete()).map(|(_, _, s)| s);
-        let ready = match prefetched {
-            Some((id, q, s)) if id == video_id && q == quality && s.error().is_none() => Some(s),
-            // Replaying the current song keeps the next one's prefetch.
-            other if replay.is_some() => {
-                *self.prefetched.lock_unpoisoned() = other;
-                replay
-            }
-            // Playback went elsewhere: that prefetch is moot.
-            other => {
-                if let Some((_, _, s)) = other {
-                    s.cancel();
-                }
-                None
+        let (ready, prepared) = {
+            let mut slot = self.prefetched.lock_unpoisoned();
+            if replay.is_some() {
+                // Replaying a completed track leaves the next song's buffer intact.
+                (replay, None)
+            } else if reverted {
+                slot.reset();
+                (None, None)
+            } else {
+                slot.take(&video_id, quality, at.is_zero()).map_or((None, None), |(s, decoder)| (Some(s), decoder))
             }
         };
         let (shared, active_source) = match ready {
@@ -1648,6 +1712,9 @@ impl Backend {
         tokio::task::spawn_blocking(move || {
             let still_wanted = || audio.status.wanted_gen.load(Ordering::Relaxed) == generation;
             let open = || -> anyhow::Result<crate::audio::TrackDecoder> {
+                if let Some(decoder) = prepared {
+                    return Ok(*decoder);
+                }
                 if !seek {
                     shared.wait_for_startup(still_wanted)?;
                 }
@@ -1868,7 +1935,8 @@ impl Backend {
         if let Some(shared) = tokio::task::spawn_blocking(move || crate::downloads::open(&id)).await? {
             return Ok((shared, None));
         }
-        let (source, s) = self.resolve(video_id, false, track, quality).await?;
+        let mode = if prefetch { ResolveMode::Prefetch } else { ResolveMode::Playback };
+        let (source, s) = self.resolve(video_id, mode, track, quality).await?;
         // Atmos arrives already decoded: a complete buffer, no download to run.
         if let Some(data) = s.data {
             return Ok((Shared::from_bytes_with_format(data, s.duration_ms, s.loudness_db, s.format, s.info), Some(source)));
@@ -1980,7 +2048,7 @@ impl Backend {
     /// Download a tagged AAC file at the selected quality.
     async fn download(&self, t: &Track, for_video: Option<String>, job: &crate::downloads::DownloadJob) -> anyhow::Result<PathBuf> {
         let quality = *self.download_quality.lock_unpoisoned();
-        let (source, s) = self.resolve(&t.id, true, Some(t), quality).await?;
+        let (source, s) = self.resolve(&t.id, ResolveMode::Download, Some(t), quality).await?;
         let refresh = self.refresher(source, &t.id, &s, Some(t.clone()));
         log::info!("download {}: {} bytes from {source:?}", t.id, s.size);
         let shared = Shared::new(s.size, s.duration_ms, s.loudness_db, s.format.clone(), s.info, false);
@@ -2014,7 +2082,8 @@ impl Backend {
 
     /// Downloads stay AAC for tagging. Auto and High can use the higher quality
     /// sources, while Low and Normal select from the standard streaming formats.
-    async fn resolve(&self, video_id: &str, download: bool, track: Option<&Track>, quality: Quality) -> anyhow::Result<(Source, ResolvedStream)> {
+    async fn resolve(&self, video_id: &str, mode: ResolveMode, track: Option<&Track>, quality: Quality) -> anyhow::Result<(Source, ResolvedStream)> {
+        let download = mode == ResolveMode::Download;
         let raw_id = video_id;
         // The listener's addons answer for the songs they have; when they miss or failed, YouTube plays.
         let reverted = self.reverted.lock_unpoisoned().contains(raw_id) || self.is_source_quarantined(raw_id, Source::HiRes);
@@ -2024,7 +2093,7 @@ impl Backend {
             && !hires.is_empty()
         {
             let started = std::time::Instant::now();
-            match tokio::time::timeout(HIRES_WAIT, self.from_hires(&hires, track)).await {
+            match tokio::time::timeout(HIRES_WAIT, self.from_hires(&hires, track, mode == ResolveMode::Prefetch)).await {
                 Ok(Some(s)) => {
                     if let Some(info) = s.info.as_ref() {
                         log::info!("{raw_id}: {} audio from {}", info.badge(), info.source);
@@ -2200,7 +2269,7 @@ impl Backend {
                 let track = track.ok_or_else(|| anyhow::anyhow!("no song to look up"))?;
                 let sources = self.hires.read_unpoisoned().clone();
                 anyhow::ensure!(!sources.is_empty(), "no hi-res source is set");
-                self.from_hires(&sources, track).await.ok_or_else(|| anyhow::anyhow!("no hi-res source has a copy"))?
+                self.from_hires(&sources, track, false).await.ok_or_else(|| anyhow::anyhow!("no hi-res source has a copy"))?
             }
         })
     }
@@ -2208,13 +2277,13 @@ impl Backend {
     /// The first of the listener's addons that holds `track`. Every source is asked at
     /// once, so the fastest copy wins and a slow one doesn't hold the others up. `None`:
     /// none of them has it, which is a miss rather than a fault.
-    async fn from_hires(&self, sources: &[Arc<hires::Client>], track: &Track) -> Option<ResolvedStream> {
+    async fn from_hires(&self, sources: &[Arc<hires::Client>], track: &Track, prefetch: bool) -> Option<ResolvedStream> {
         let atmos = self.atmos.load(Ordering::Relaxed);
         let mut tasks = tokio::task::JoinSet::new();
         for client in sources {
             let (http, track, client) = (self.http(), track.clone(), client.clone());
             tasks.spawn(async move {
-                let found = client.find(&http, &track, atmos).await;
+                let found = client.find(&http, &track, atmos, prefetch).await;
                 (client, found)
             });
         }
@@ -2857,6 +2926,54 @@ mod explore_tests {
         assert!(!saved_playlist_visible(&item("SE", "Auto playlist • 0 episodes")));
         assert!(saved_playlist_visible(&item("SE", "Auto playlist • 2 episodes")));
         assert!(saved_playlist_visible(&item("PLcustom", "Playlist")));
+    }
+
+    #[test]
+    fn prepared_decoder_continues_past_the_prefetched_head() {
+        // Silent MPEG-1 Layer III frames, 128 kbps at 44.1 kHz.
+        let mut frame = [0u8; 417];
+        frame[..4].copy_from_slice(&[0xff, 0xfb, 0x90, 0]);
+        let data = frame.repeat(1400);
+        let format = stream::Format::File { hint: "mp3", mime: Some("audio/mpeg".into()) };
+        let shared = Shared::new(data.len() as u64, 36571, None, format, None, true);
+        let mut blocks = data.chunks(stream::BLOCK as usize).enumerate();
+        for (i, block) in blocks.by_ref().take(stream::HEAD_BLOCKS) {
+            shared.put(i, bytes::Bytes::copy_from_slice(block));
+        }
+        let mut slot = Prefetch::default();
+        slot.publish(slot.revision, "next".into(), Quality::Normal, shared.clone());
+        slot.decoder = Some(Box::new(stream::preview_decoder(shared.clone()).unwrap()));
+        assert_eq!(shared.limit(), stream::HEAD_BLOCKS);
+        let (_, decoder) = slot.take("next", Quality::Normal, true).unwrap();
+        assert_eq!(shared.limit(), shared.block_count());
+        for (i, block) in blocks {
+            shared.put(i, bytes::Bytes::copy_from_slice(block));
+        }
+        assert_eq!(decoder.unwrap().count(), 1400 * 1152 * 2);
+    }
+
+    #[test]
+    fn queue_replacement_rejects_late_streams_and_releases_only_the_chosen_one() {
+        let mut slot = Prefetch::default();
+        let stream = || Shared::new(stream::BLOCK * 20, 60_000, None, stream::Format::Aac, None, true);
+        let (old, late, next) = (stream(), stream(), stream());
+        let first = slot.revision;
+        slot.publish(first, "old".into(), Quality::Normal, old.clone());
+        slot.reset();
+        assert!(old.is_cancelled());
+        slot.listed = Some("listed".into());
+        slot.publish(slot.revision, "next".into(), Quality::Normal, next.clone());
+        slot.publish(first, "late".into(), Quality::Normal, late.clone());
+        assert!(late.is_cancelled());
+        assert!(slot.reusable("listed", Quality::Normal));
+        assert!(!slot.reusable("listed", Quality::High));
+        assert!(!slot.reusable("another", Quality::Normal));
+        assert_eq!(next.limit(), stream::HEAD_BLOCKS);
+        let (playing, _) = slot.take("next", Quality::Normal, true).unwrap();
+        assert!(Arc::ptr_eq(&playing, &next));
+        assert_eq!(playing.limit(), 20);
+        slot.reset();
+        assert!(!playing.is_cancelled());
     }
 
     #[test]

@@ -97,6 +97,8 @@ struct Inner {
     /// Each open reader's id and the block it last read (windowed files keep only
     /// what's near these).
     wants: Vec<(u64, usize)>,
+    /// This reader may inspect the buffered header, but never drive the download.
+    preview_reader: Option<u64>,
     windowed: bool,
     /// Blocks fetched at least once, and how many: the download counts as finished
     /// once each was, even if a windowed file has dropped some since.
@@ -154,6 +156,7 @@ impl Shared {
                 cancelled: false,
                 limit,
                 wants: Vec::new(),
+                preview_reader: None,
                 windowed: total > WINDOWED_FROM,
                 ever: vec![false; n],
                 fetched: 0,
@@ -256,6 +259,54 @@ impl Shared {
         let _ = self.done.subscribe().wait_for(|d| *d).await;
     }
 
+    /// A windowed stream may have downloaded every block once, then sought back
+    /// into a region that needs to be fetched again.
+    pub(crate) fn buffered_to_end(&self) -> bool {
+        let inner = self.inner.lock_unpoisoned();
+        let first = inner.wants.iter().map(|&(_, block)| block).min().unwrap_or(0);
+        inner.error.is_none() && inner.blocks.get(first..).is_some_and(|tail| tail.iter().all(Option::is_some))
+    }
+
+    pub(crate) async fn head_ready(&self) -> bool {
+        loop {
+            let changed = self.changed.notified();
+            {
+                let inner = self.inner.lock_unpoisoned();
+                if inner.cancelled || inner.error.is_some() {
+                    return false;
+                }
+                if inner.blocks.iter().take(HEAD_BLOCKS).all(Option::is_some) {
+                    return true;
+                }
+            }
+            changed.await;
+        }
+    }
+
+    pub(crate) fn activate_preview(&self) {
+        let mut inner = self.inner.lock_unpoisoned();
+        inner.preview_reader = None;
+        inner.limit = inner.blocks.len();
+        self.changed.notify_waiters();
+    }
+
+    // Don't start a whole-file transfer for a speculative, head-only request.
+    async fn allow_whole(&self) -> bool {
+        loop {
+            let changed = self.changed.notified();
+            {
+                let inner = self.inner.lock_unpoisoned();
+                if inner.cancelled {
+                    return false;
+                }
+                if inner.limit > HEAD_BLOCKS || inner.limit == inner.blocks.len() {
+                    return true;
+                }
+            }
+            changed.await;
+        }
+    }
+
     /// Why the download stopped early, if it failed.
     pub fn error(&self) -> Option<String> {
         self.inner.lock_unpoisoned().error.clone()
@@ -331,6 +382,9 @@ impl Shared {
     pub fn put(&self, idx: usize, data: Bytes) {
         let mut inner = self.inner.lock_unpoisoned();
         inner.blocks[idx] = Some(data);
+        if idx < HEAD_BLOCKS {
+            self.changed.notify_waiters();
+        }
         inner.in_flight[idx] = false;
         inner.partial[idx] = Vec::new();
         if !std::mem::replace(&mut inner.ever[idx], true) {
@@ -379,6 +433,7 @@ impl Shared {
         FAIL_FROM.store(usize::MAX, std::sync::atomic::Ordering::Relaxed);
         self.inner.lock_unpoisoned().error = Some(err);
         self.ready.notify_all();
+        self.changed.notify_waiters();
     }
 
     fn range(&self, idx: usize) -> (u64, u64) {
@@ -425,7 +480,9 @@ async fn download_with(http: reqwest::Client, url: String, ua: String, shared: A
     // Addon servers may ignore ranges and answer 200 with the whole file: then one
     // sequential download fills the buffer, rather than every worker pulling the file.
     if ranging == Ranging::Header && !ranges_supported(&http, &url, &ua).await {
-        download_whole(&http, url, ua, shared, online).await;
+        if shared.allow_whole().await {
+            download_whole(&http, url, ua, shared, online).await;
+        }
         return;
     }
     let slot = Arc::new(UrlSlot { url: tokio::sync::Mutex::new((url, 0)), refresh });
@@ -469,7 +526,7 @@ async fn download_with(http: reqwest::Client, url: String, ua: String, shared: A
                     } else {
                         match ranging {
                             Ranging::Query => fetch(&client, &format!("{url}&range={a}-{b}"), &ua, b - a + 1, &sink).await,
-                            Ranging::Header => fetch_range(&client, &url, &ua, a, b, shared.total, &sink).await,
+                            Ranging::Header => fetch_range(&client, &url, &ua, a, b, &shared, &sink).await,
                         }
                     };
                     match res {
@@ -599,7 +656,7 @@ async fn fetch(http: &reqwest::Client, url: &str, ua: &str, expect: u64, sink: &
 
 /// A block from a server that takes standard `Range` headers. A 200 (the server ignored
 /// the range) still yields this block out of the whole body, once it's all in.
-async fn fetch_range(http: &reqwest::Client, url: &str, ua: &str, a: u64, b: u64, total: u64, sink: &(dyn Fn(&[u8]) + Sync)) -> anyhow::Result<()> {
+async fn fetch_range(http: &reqwest::Client, url: &str, ua: &str, a: u64, b: u64, shared: &Shared, sink: &(dyn Fn(&[u8]) + Sync)) -> anyhow::Result<()> {
     let stalled = || anyhow::anyhow!("no data for {} s", STALL.as_secs());
     let mut resp = tokio::time::timeout(
         STALL,
@@ -614,7 +671,14 @@ async fn fetch_range(http: &reqwest::Client, url: &str, ua: &str, a: u64, b: u64
     .and_then(reqwest::Response::error_for_status)
     .map_err(reqwest::Error::without_url)?;
     let partial = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
-    let expect = if partial { b - a + 1 } else { total };
+    if !partial && shared.limit() <= HEAD_BLOCKS && shared.block_count() > HEAD_BLOCKS {
+        // The probe succeeded but this request lost range support. Drop the
+        // response before reading it and retry only once playback takes over.
+        drop(resp);
+        shared.allow_whole().await;
+        anyhow::bail!("range ignored during prefetch");
+    }
+    let expect = if partial { b - a + 1 } else { shared.total };
     let mut buf = bytes::BytesMut::with_capacity(if partial { 0 } else { expect as usize });
     let mut got = 0u64;
     while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.map_err(|_| stalled())?.map_err(reqwest::Error::without_url)? {
@@ -727,12 +791,20 @@ pub struct StreamReader {
 
 impl StreamReader {
     pub fn new(shared: Arc<Shared>) -> Self {
+        Self::open(shared, false)
+    }
+
+    fn open(shared: Arc<Shared>, preview: bool) -> Self {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         {
             let mut inner = shared.inner.lock_unpoisoned();
             inner.readers += 1;
-            inner.limit = inner.blocks.len();
+            if preview {
+                inner.preview_reader = Some(id);
+            } else {
+                inner.limit = inner.blocks.len();
+            }
             inner.wants.push((id, 0));
         }
         shared.changed.notify_waiters();
@@ -745,7 +817,9 @@ impl Drop for StreamReader {
         let mut inner = self.shared.inner.lock_unpoisoned();
         inner.readers -= 1;
         inner.wants.retain(|&(id, _)| id != self.id);
-        if inner.readers == 0 {
+        if inner.preview_reader == Some(self.id) {
+            inner.preview_reader = None;
+        } else if inner.readers == 0 {
             // Stops the workers once their current request finishes.
             inner.cancelled = true;
         }
@@ -760,6 +834,9 @@ impl Read for StreamReader {
         }
         let idx = (self.pos / BLOCK) as usize;
         let mut inner = self.shared.inner.lock_unpoisoned();
+        if inner.preview_reader == Some(self.id) && inner.blocks[idx].is_none() {
+            return Err(io::Error::new(io::ErrorKind::WouldBlock, "outside prefetched audio"));
+        }
         inner.want = idx;
         if idx != self.block {
             self.block = idx;
@@ -813,16 +890,24 @@ impl Seek for StreamReader {
 /// download). Opus ones are always seekable: WebM's index is at the start. Raw PCM
 /// (decoded in-process, e.g. Dolby Atmos) plays straight from the buffer.
 pub fn decoder(shared: Arc<Shared>, seekable: bool) -> anyhow::Result<TrackDecoder> {
+    open_decoder(shared, seekable, false)
+}
+
+pub(crate) fn preview_decoder(shared: Arc<Shared>) -> anyhow::Result<TrackDecoder> {
+    open_decoder(shared, false, true)
+}
+
+fn open_decoder(shared: Arc<Shared>, seekable: bool, preview: bool) -> anyhow::Result<TrackDecoder> {
     let size = shared.total;
     match shared.format {
         Format::Opus => {
             let duration_ms = shared.duration_ms;
-            Ok(TrackDecoder::Opus(Box::new(crate::opus::OpusSource::new(StreamReader::new(shared), size, duration_ms)?)))
+            Ok(TrackDecoder::Opus(Box::new(crate::opus::OpusSource::new(StreamReader::open(shared, preview), size, duration_ms)?)))
         }
         Format::Pcm { rate, channels } => Ok(TrackDecoder::Pcm(PcmSource::new(shared, rate, channels))),
         Format::Aac => {
             let builder = rodio::Decoder::builder()
-                .with_data(StreamReader::new(shared.clone()))
+                .with_data(StreamReader::open(shared.clone(), preview))
                 .with_byte_len(size)
                 .with_seekable(seekable)
                 .with_mime_type("audio/mp4")
@@ -832,7 +917,7 @@ pub fn decoder(shared: Arc<Shared>, seekable: bool) -> anyhow::Result<TrackDecod
         Format::File { hint, ref mime } => {
             let mime = mime.clone();
             let builder = rodio::Decoder::builder()
-                .with_data(StreamReader::new(shared))
+                .with_data(StreamReader::open(shared, preview))
                 .with_byte_len(size)
                 .with_seekable(seekable)
                 .with_hint(hint);
@@ -1014,6 +1099,72 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(30), download_with(http, url, "test".into(), shared.clone(), None, Ranging::Query, offline)).await.unwrap();
         assert_eq!(shared.error(), None);
         assert!(shared.bytes() == Some(data), "the bytes differ");
+    }
+
+    #[tokio::test]
+    async fn prefetch_stops_after_the_head_then_reuses_it_on_play() {
+        let data = vec![0; (BLOCK * 15) as usize];
+        let url = flaky_server(data.clone(), 0).await;
+        let shared = Shared::new(data.len() as u64, 60_000, None, Format::Aac, None, true);
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let task = tokio::spawn(download(http, url, "test".into(), shared.clone(), None, Ranging::Query));
+        assert!(tokio::time::timeout(Duration::from_secs(5), shared.head_ready()).await.unwrap());
+        assert_eq!(shared.fetched_count(), HEAD_BLOCKS);
+        assert!(!shared.buffered_to_end());
+        let mut preview = StreamReader::open(shared.clone(), true);
+        preview.seek(SeekFrom::Start(HEAD_BLOCKS as u64 * BLOCK)).unwrap();
+        assert_eq!(preview.read(&mut [0]).unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert!(matches!(shared.claim(), Claim::Wait));
+        shared.activate_preview();
+        tokio::time::timeout(Duration::from_secs(5), task).await.unwrap().unwrap();
+        assert!(shared.buffered_to_end());
+        assert_eq!(shared.bytes().unwrap(), data);
+        preview.read_exact(&mut [0]).unwrap();
+    }
+
+    #[tokio::test]
+    async fn whole_file_prefetch_waits_for_play_or_cancellation() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/audio", listener.local_addr().unwrap());
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        for play in [true, false] {
+            let s = Shared::new(20 * BLOCK, 0, None, Format::Aac, None, true);
+            let task = tokio::spawn(download(http.clone(), url.clone(), "test".into(), s.clone(), None, Ranging::Header));
+            let accept = || tokio::time::timeout(Duration::from_secs(3), listener.accept());
+            let (mut probe, _) = accept().await.unwrap().unwrap();
+            let mut headers = Vec::new();
+            while !headers.ends_with(b"\r\n\r\n") {
+                headers.push(probe.read_u8().await.unwrap());
+            }
+            assert!(std::str::from_utf8(&headers).unwrap().contains("range: bytes=0-0"));
+            probe.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").await.unwrap();
+            assert!(tokio::time::timeout(Duration::from_millis(50), listener.accept()).await.is_err());
+            if play {
+                s.fetch_ahead();
+                let (mut socket, _) = accept().await.unwrap().unwrap();
+                headers.clear();
+                while !headers.ends_with(b"\r\n\r\n") {
+                    headers.push(socket.read_u8().await.unwrap());
+                }
+                socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", s.total).as_bytes()).await.unwrap();
+                socket.write_all(&vec![0; s.total as usize]).await.unwrap();
+            } else {
+                s.cancel();
+            }
+            tokio::time::timeout(Duration::from_secs(3), task).await.unwrap().unwrap();
+            assert_eq!(s.is_complete(), play);
+        }
+    }
+
+    #[test]
+    fn failed_preview_leaves_the_stream_available_for_normal_playback() {
+        let s = Shared::new(20 * BLOCK, 0, None, Format::Aac, None, true);
+        drop(StreamReader::open(s.clone(), true));
+        assert!(!s.is_cancelled());
+        assert_eq!(s.limit(), HEAD_BLOCKS);
+        let _reader = StreamReader::new(s.clone());
+        assert_eq!(s.limit(), 20);
     }
 
     #[test]

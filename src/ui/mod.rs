@@ -441,6 +441,7 @@ pub struct App {
     // playback
     pub queue: Queue,
     generation: u64,
+    prefetch_target: Option<(u64, String, crate::backend::Quality)>,
     buffering: bool,
     /// Unplayable songs skipped in a row; a run of them stops playback instead of
     /// racing through the queue.
@@ -915,6 +916,7 @@ impl App {
                 _ => Repeat::Off,
             }),
             generation: 0,
+            prefetch_target: None,
             buffering: false,
             skip_streak: 0,
             recoveries: 0,
@@ -2358,6 +2360,8 @@ impl eframe::App for App {
         }
         jam::tick(self);
         jam::dev_script(self, ctx, now);
+        // Includes queue edits, repeat changes and late playlist pages.
+        self.prefetch_next();
         if self.page_changed < 0.0 {
             self.page_changed = now;
         }

@@ -122,7 +122,7 @@ impl Client {
     /// The addon's copy of `track`, already probed for its size. `None`: a miss (which is
     /// not a fault), so the caller plays it from YouTube. `atmos`: prefer a Dolby Atmos
     /// rendition when the addon offers one, but still accept lossless/hi-res copies.
-    pub async fn find(&self, http: &reqwest::Client, track: &crate::model::Track, atmos: bool) -> anyhow::Result<Option<Stream>> {
+    pub async fn find(&self, http: &reqwest::Client, track: &crate::model::Track, atmos: bool, prefetch: bool) -> anyhow::Result<Option<Stream>> {
         let manifest = self.manifest(http).await?;
         let artist = track.artists.first().map(|a| a.name.clone()).unwrap_or_else(|| track.artist_line());
         let title = track.title.clone();
@@ -152,7 +152,7 @@ impl Client {
                     // candidates that are actually Atmos; otherwise request normally so
                     // lossless/hi-res copies resolve.
                     let stream_atmos = prefer_atmos && candidate.atmos;
-                    match self.stream(http, &manifest, &candidate, stream_atmos).await {
+                    match self.stream(http, &manifest, &candidate, stream_atmos, prefetch).await {
                         Ok(Some(s)) => return Ok(Some(s)),
                         Ok(None) => {}
                         Err(e) => {
@@ -210,7 +210,7 @@ impl Client {
         Ok(found)
     }
 
-    async fn stream(&self, http: &reqwest::Client, manifest: &Manifest, candidate: &Candidate, atmos: bool) -> anyhow::Result<Option<Stream>> {
+    async fn stream(&self, http: &reqwest::Client, manifest: &Manifest, candidate: &Candidate, atmos: bool, prefetch: bool) -> anyhow::Result<Option<Stream>> {
         let mut params = manifest.defaults.clone();
         params.push(("quality".to_owned(), manifest.quality.clone()));
         if atmos {
@@ -235,6 +235,10 @@ impl Client {
         let container = json.get("container").and_then(Value::as_str).or(json.get("containerFormat").and_then(Value::as_str)).unwrap_or("");
         let mime = json.get("mimeType").and_then(Value::as_str).unwrap_or("");
         if is_manifest(transport) {
+            // An addon can return a manifest even for a normal file request.
+            if prefetch {
+                return Ok(None);
+            }
             // Dolby Atmos arrives as a DASH E-AC-3 rendition, not a file: fetch and
             // decode it whole, so it plays (and seeks) like any other stream.
             let dash = matches!(transport.trim().to_ascii_lowercase().as_str(), "dash" | "mpd" | "application/dash+xml");
