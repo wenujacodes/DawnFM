@@ -1907,13 +1907,13 @@ impl App {
         }
 
         // Only tint background for Artist and Album pages matching that page's artwork
-        let page_dom = match &self.page {
-            Page::Album(id) => self.art_colors.get(&format!("album:{id}")).copied(),
-            Page::Artist(id) => self.art_colors.get(&format!("artist:{id}")).copied(),
-            _ => None,
+        let key = match &self.page {
+            Page::Album(id) => format!("album:{id}"),
+            Page::Artist(id) => format!("artist:{id}"),
+            _ => return base_default,
         };
 
-        let Some(dom) = page_dom else {
+        let Some(&dom) = self.art_colors.get(&key) else {
             return base_default;
         };
 
@@ -1941,11 +1941,15 @@ impl App {
             let dark_s = (0.38 + 0.44 * s).clamp(0.38, 0.80);
             let dark_v = (0.19 + 0.08 * s).clamp(0.19, 0.27);
             let (dr, dg, db) = hsv_to_rgb(h_deg / 360.0, dark_s, dark_v);
-            Color32::from_rgb(
+            let tint = Color32::from_rgb(
                 (dr * 255.0).round() as u8,
                 (dg * 255.0).round() as u8,
                 (db * 255.0).round() as u8,
-            )
+            );
+            // Let the glow carry the color on very dark covers, fading into
+            // near-black below the artwork instead of a solid saturated fill.
+            let strength = self.art_lumas.get(&key).map_or(1.0, |&(luma, _)| (luma / 0.24).clamp(0.0, 1.0));
+            theme::lerp_color(base_default, tint, strength)
         }
     }
 

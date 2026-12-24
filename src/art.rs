@@ -14,7 +14,7 @@ pub struct Art {
     pub rgba: Vec<u8>,
     /// Most vivid colour, lifted for use on dark backgrounds (progress bar, highlights).
     pub accent: Color32,
-    /// Most used colour across the artwork, managed so it is neither too dark nor too white.
+    /// Most used colour, or a visible accent when shadows dominate the artwork.
     pub dominant: Color32,
     /// Mean relative luminance (`0.0..=1.0`) of the blurred backdrop (`rgba`).
     pub luma: f32,
@@ -121,6 +121,8 @@ fn palette(img: &image::RgbImage) -> (Color32, Color32) {
     // 1. Vivid accent color for UI highlights, buttons, and progress bar
     let mut best_score = 0.0f32;
     let mut best_color = [200.0, 60.0, 80.0];
+    let mut visible_score = 0.0;
+    let mut visible_color = None;
 
     for bin in &bins {
         if bin.count == 0 {
@@ -149,6 +151,14 @@ fn palette(img: &image::RgbImage) -> (Color32, Color32) {
         let luma_factor = 1.0 - (l - 0.52).abs() * 0.7;
 
         let score = presence.powf(0.7) * sat_factor * luma_factor;
+        // Relative saturation alone can rank almost-black pixels above the
+        // visible artwork. Also measure the absolute spread between channels
+        // and require more than a handful of stray pixels.
+        let chroma = max - min;
+        if presence >= 0.004 && chroma >= 0.08 && score * chroma > visible_score {
+            visible_score = score * chroma;
+            visible_color = Some([r, g, b]);
+        }
         if score > best_score {
             best_score = score;
             best_color = [bin.sum[0] / count_f, bin.sum[1] / count_f, bin.sum[2] / count_f];
@@ -157,7 +167,6 @@ fn palette(img: &image::RgbImage) -> (Color32, Color32) {
 
     let avg = [sum[0] / total_pixels, sum[1] / total_pixels, sum[2] / total_pixels];
     let accent_raw = if best_score > 0.01 { best_color } else { avg };
-    let accent = lift(accent_raw);
 
     // 2. Most used color across the artwork (highest bin pixel count)
     let mut max_count = 0;
@@ -170,13 +179,19 @@ fn palette(img: &image::RgbImage) -> (Color32, Color32) {
         }
     }
 
-    // Manage dominant color: don't make it too dark or too white, keeping the artwork's hue/tint.
-    // If most_used is near-grayscale/black (sat < 0.15) but the artwork has a genuinely vivid accent, prefer accent_raw
+    // A faint cast in the shadows isn't a reliable hue for a whole page.
+    // For a dark monochrome sleeve, keep the base neutral.
     let (most_r, most_g, most_b) = (most_used[0] / 255.0, most_used[1] / 255.0, most_used[2] / 255.0);
     let most_max = most_r.max(most_g).max(most_b);
     let most_min = most_r.min(most_g).min(most_b);
     let most_sat = if most_max > 0.0 { (most_max - most_min) / most_max } else { 0.0 };
+    if most_max < 0.08 || (most_max < 0.16 && most_max - most_min < 0.08) {
+        let [r, g, b] = visible_color.unwrap_or([most_max; 3]).map(|c| c * 255.0);
+        let dominant = Color32::from_rgb(r.round() as u8, g.round() as u8, b.round() as u8);
+        return (lift([r, g, b]), dominant);
+    }
 
+    let accent = lift(accent_raw);
     let (acc_r, acc_g, acc_b) = (accent_raw[0] / 255.0, accent_raw[1] / 255.0, accent_raw[2] / 255.0);
     let acc_max = acc_r.max(acc_g).max(acc_b);
     let acc_min = acc_r.min(acc_g).min(acc_b);
@@ -244,6 +259,25 @@ pub fn idle() -> Art {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shadow_cast_does_not_overpower_visible_cover_colors() {
+        let mut cover = image::RgbImage::from_pixel(64, 64, image::Rgb([7, 13, 12]));
+        cover.put_pixel(0, 0, image::Rgb([0, 255, 0]));
+        let (_, dark) = palette(&cover);
+        assert_eq!(dark, Color32::from_gray(13));
+
+        for (i, p) in cover.pixels_mut().skip(1).take(1500).enumerate() {
+            *p = if i < 1100 { image::Rgb([23, 17, 13]) } else { image::Rgb([169, 62, 21]) };
+        }
+        let (accent, dominant) = palette(&cover);
+        assert_eq!(dominant, Color32::from_rgb(169, 62, 21));
+        assert!(accent.r() > accent.g() && accent.g() > accent.b());
+
+        let teal = image::RgbImage::from_pixel(64, 64, image::Rgb([4, 56, 49]));
+        let (_, dominant) = palette(&teal);
+        assert!(dominant.g() > dominant.b() && dominant.b() > dominant.r());
+    }
 
     #[test]
     fn backdrop_lumas_distinguish_bright_white_and_dark_covers() {
