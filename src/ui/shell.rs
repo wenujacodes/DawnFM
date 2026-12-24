@@ -1085,89 +1085,66 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
     let center_cx = (left_boundary + right_boundary) / 2.0;
     let center_box = Rect::from_center_size(pos2(center_cx, cy), vec2(center_w, 42.0));
 
-    // Cover art (left edge of center_box)
-    let cover_size = 36.0;
-    let cover_rect = Rect::from_center_size(pos2(center_box.left() + cover_size / 2.0, center_box.center().y - 1.5), Vec2::splat(cover_size));
-    match &track {
-        Some(t) => {
-            widgets::paint_cover_xfade(ui, egui::Id::unique("player-bar-art"), cover_rect, &t.thumbs, 6.0, 1.0);
-            let ar = ui.interact(cover_rect, ui.scope_id().with("bar-art"), Sense::click());
-            let ar = named(ar, "Open now playing").on_hover_cursor(egui::CursorIcon::PointingHand);
-            let ah = if ar.hovered() { 1.0 } else { 0.0 };
-            if ah > 0.0 {
-                ui.painter().rect_filled(cover_rect, 6.0, theme::glass(0.16 * ah));
-                ui.painter().rect_filled(cover_rect, 6.0, theme::shade(0.3 * ah));
-                glyphs::draw(ui, cover_rect.center(), 14.0, glyphs::MAXIMIZE_2, theme::with_alpha(Color32::WHITE, ah));
-            }
-            if ar.clicked() {
-                app.actions.push(Action::OpenNowPlaying(true));
-            }
-        }
-        None => {
-            ui.painter().rect_filled(cover_rect, 6.0, theme::glass(0.08));
-            paint_mark(ui, cover_rect.shrink(6.0));
-        }
-    }
-
     // Options button (...) at the right edge of center_box
     let opt_size = 22.0;
     let r_opt = Rect::from_center_size(pos2(center_box.right() - opt_size / 2.0, center_box.center().y - 1.5), Vec2::splat(opt_size));
     if let Some(t) = &track {
+        let cover_size = 36.0;
+        let cover_rect = Rect::from_center_size(pos2(center_box.left() + cover_size / 2.0, center_box.center().y - 1.5), Vec2::splat(cover_size));
+        widgets::paint_cover_xfade(ui, egui::Id::unique("player-bar-art"), cover_rect, &t.thumbs, 6.0, 1.0);
+        let ar = ui.interact(cover_rect, ui.scope_id().with("bar-art"), Sense::click());
+        let ar = named(ar, "Open now playing").on_hover_cursor(egui::CursorIcon::PointingHand);
+        if ar.hovered() {
+            ui.painter().rect_filled(cover_rect, 6.0, theme::glass(0.16));
+            ui.painter().rect_filled(cover_rect, 6.0, theme::shade(0.3));
+            glyphs::draw(ui, cover_rect.center(), 14.0, glyphs::MAXIMIZE_2, Color32::WHITE);
+        }
+        if ar.clicked() {
+            app.actions.push(Action::OpenNowPlaying(true));
+        }
         super::nowplaying::options_menu(app, ui, r_opt, t, false, Some(&ink));
+
+        let text_l = cover_rect.right() + 10.0;
+        let text_w = (r_opt.left() - 6.0 - text_l).max(10.0);
+        let row1_y = center_box.top() + 9.0;
+        let row2_y = center_box.top() + 24.0;
+
+        let title_col = theme::mix_ink(theme::text(), Color32::BLACK);
+        let title_font = theme::semibold(12.5);
+        let probe_g = widgets::galley(ui, &t.title, title_font.clone(), title_col, text_w);
+        let title_pos = pos2(text_l, row1_y - probe_g.size().y / 2.0);
+        let title_sz = widgets::title_with_explicit(ui, title_pos, &t.title, title_font, title_col, text_w, t.explicit);
+        let title_hit = Rect::from_min_size(title_pos, vec2(title_sz.x.min(text_w), 15.0));
+        let tre = ui.interact(title_hit, ui.scope_id().with("bar-title"), Sense::click());
+        if named(tre, &t.title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            app.actions.push(Action::OpenNowPlaying(true));
+        }
+
+        let mut subtitle = t.artist_line();
+        if let Some(album) = &t.album {
+            if !subtitle.is_empty() {
+                subtitle.push_str(" — ");
+            }
+            subtitle.push_str(&album.name);
+        }
+        let artist_col = theme::mix_ink(theme::text_dim(), Color32::from_black_alpha(150));
+        let sub_g = widgets::galley(ui, &subtitle, theme::regular(11.0), artist_col, text_w);
+        let sub_pos = pos2(text_l, row2_y - sub_g.size().y / 2.0);
+        let sub_hit = Rect::from_min_size(sub_pos, vec2(sub_g.size().x.min(text_w), 13.0));
+        ui.painter().galley(sub_pos, sub_g, artist_col);
+        let sub_resp = ui.interact(sub_hit, ui.scope_id().with("bar-artist"), Sense::click());
+        if named(sub_resp, &subtitle).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+            if let Some(a0) = t.artists.first().and_then(|a| a.id.as_ref()) {
+                app.actions.push(Action::Open(Target::Artist(a0.clone())));
+            } else {
+                app.actions.push(Action::OpenNowPlaying(true));
+            }
+        }
     } else {
         let resp = ui.interact(r_opt, ui.scope_id().with("bar-opt-disabled"), Sense::hover());
         let _ = named(resp, &t!("options"));
         for dx in [-4.5, 0.0, 4.5] {
             ui.painter().circle_filled(r_opt.center() + vec2(dx, 0.0), 1.7, ink(0.0));
-        }
-    }
-
-    // Text between cover art and options button
-    let text_l = cover_rect.right() + 10.0;
-    let text_r = r_opt.left() - 6.0;
-    let text_w = (text_r - text_l).max(10.0);
-
-    let row1_y = center_box.top() + 9.0;
-    let row2_y = center_box.top() + 24.0;
-
-    let (title, artists, album, explicit) = match &track {
-        Some(t) => (t.title.clone(), t.artists.clone(), t.album.as_ref().map(|a| a.name.clone()), t.explicit),
-        None => ("Dawn FM".to_owned(), Vec::new(), None, false),
-    };
-
-    // Row 1: Title (bold)
-    let title_col = theme::mix_ink(theme::text(), Color32::BLACK);
-    let title_font = theme::semibold(12.5);
-    let probe_g = widgets::galley(ui, &title, title_font.clone(), title_col, text_w);
-    let title_pos = pos2(text_l, row1_y - probe_g.size().y / 2.0);
-    let title_sz = widgets::title_with_explicit(ui, title_pos, &title, title_font, title_col, text_w, explicit);
-
-    let title_hit = Rect::from_min_size(title_pos, vec2(title_sz.x.min(text_w), 15.0));
-    let tre = ui.interact(title_hit, ui.scope_id().with("bar-title"), Sense::click());
-    if named(tre, &title).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        app.actions.push(Action::OpenNowPlaying(true));
-    }
-
-    // Row 2: Artist — Album (matches Apple Music style in screenshot)
-    let mut subtitle = artists.iter().map(|a| a.name.as_str()).collect::<Vec<_>>().join(", ");
-    if let Some(alb) = &album {
-        if !subtitle.is_empty() {
-            subtitle.push_str(" — ");
-        }
-        subtitle.push_str(alb);
-    }
-    let artist_col = theme::mix_ink(theme::text_dim(), Color32::from_black_alpha(150));
-    let sub_g = widgets::galley(ui, &subtitle, theme::regular(11.0), artist_col, text_w);
-    let sub_pos = pos2(text_l, row2_y - sub_g.size().y / 2.0);
-    ui.painter().galley(sub_pos, sub_g.clone(), artist_col);
-
-    let sub_hit = Rect::from_min_size(sub_pos, vec2(sub_g.size().x.min(text_w), 13.0));
-    let sub_resp = ui.interact(sub_hit, ui.scope_id().with("bar-artist"), Sense::click());
-    if named(sub_resp, &subtitle).on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-        if let Some(a0) = artists.first().and_then(|a| a.id.as_ref()) {
-            app.actions.push(Action::Open(Target::Artist(a0.clone())));
-        } else {
-            app.actions.push(Action::OpenNowPlaying(true));
         }
     }
 
@@ -1358,33 +1335,6 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         vol_open = !vol_open;
     }
     ui.data_mut(|d| d.insert_temp(vol_open_id, vol_open));
-}
-
-/// The BitChord mark, white, fitted inside `r` (the sleeve slot when nothing plays).
-fn paint_mark(ui: &Ui, r: Rect) {
-    mark(ui, r, Color32::from_white_alpha(170));
-}
-
-/// The Dawn FM mark (a rising sun), fitted inside `r`, tinted `tint`.
-fn mark(ui: &Ui, r: Rect, tint: Color32) {
-    const MARK: &[u8] = include_bytes!("../../assets/icon/mark.png");
-    const W: f32 = 256.0;
-    const H: f32 = 171.0;
-    let key = egui::Id::unique("dawnfm-mark");
-    let tex = match ui.ctx().data(|d| d.get_temp::<egui::TextureHandle>(key)) {
-        Some(t) => t,
-        None => {
-            let Ok(img) = image::load_from_memory(MARK) else { return };
-            let img = img.into_rgba8();
-            let color = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
-            let t = ui.ctx().load_texture("dawnfm-mark", color, egui::TextureOptions::LINEAR);
-            ui.ctx().data_mut(|d| d.insert_temp(key, t.clone()));
-            t
-        }
-    };
-    let k = (r.width() / W).min(r.height() / H);
-    let dst = Rect::from_center_size(r.center(), vec2(W * k, H * k));
-    ui.painter().image(tex.id(), dst, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), tint);
 }
 
 /// Where Mute keeps the volume to go back to (the player bar's and the mini player's).
