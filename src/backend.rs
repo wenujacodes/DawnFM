@@ -33,6 +33,7 @@ pub enum Req {
     Home(Option<String>),
     HomeMore(String),
     MoreQuickPicks(String),
+    MoreTrending(String),
     Explore(Vec<String>),
     Search(String),
     /// Suggestions for a query; `round` comes back with them, so stale ones can be dropped.
@@ -135,7 +136,7 @@ impl Req {
     fn name(&self) -> &'static str {
         match self {
             Req::Home(_) | Req::HomeMore(_) => "Loading home",
-            Req::MoreQuickPicks(_) => "Loading more picks",
+            Req::MoreQuickPicks(_) | Req::MoreTrending(_) => "Loading more picks",
             Req::Explore(_) => "Loading new",
             Req::Search(_) => "Search",
             Req::Suggest { .. } => "Suggest",
@@ -195,7 +196,7 @@ impl Req {
 
     /// Background requests fail quietly (logged, no toast).
     fn quiet(&self) -> bool {
-        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::LikedIds | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::WaitOnline { .. } | Req::HomeMore(_) | Req::Lyrics(_) | Req::LyricsExtras { .. } | Req::SmartShuffle { .. })
+        matches!(self, Req::Suggest { .. } | Req::Account | Req::SpotifyAccount | Req::Channels | Req::ServerQueue | Req::LikedIds | Req::Art { .. } | Req::ArtistPhoto(_) | Req::AppleArtist { .. } | Req::AppleCover { .. } | Req::ArtistSignature { .. } | Req::WaitOnline { .. } | Req::HomeMore(_) | Req::MoreTrending(_) | Req::Lyrics(_) | Req::LyricsExtras { .. } | Req::SmartShuffle { .. })
     }
 }
 
@@ -354,6 +355,7 @@ pub enum Resp {
     YtmCredits { id: String, credits: Option<ytm::SongCredits> },
     HomeMore(ytm::HomePage),
     QuickPicksMore { seed: String, tracks: Vec<Track> },
+    TrendingMore { seed: String, tracks: Vec<Track> },
     Explore(Explore),
     Search(SearchResults),
     SpotifySearch(SearchResults),
@@ -438,6 +440,7 @@ impl Resp {
                 | Resp::HomeMore(_)
                 | Resp::RecommendationFeedback { .. }
                 | Resp::QuickPicksMore { .. }
+                | Resp::TrendingMore { .. }
                 | Resp::Suggest { .. }
                 | Resp::Library(_)
                 | Resp::LikedIds(_)
@@ -957,6 +960,13 @@ impl Backend {
                 Req::MoreQuickPicks(seed) => {
                     let tracks = ytm::radio(api, &seed, me, 0).await?;
                     Resp::QuickPicksMore { seed, tracks }
+                }
+                Req::MoreTrending(seed) => {
+                    // Just the first page of recommendations. Skip video-only
+                    // results instead of starting extra song lookups for them.
+                    let mut tracks = ytm::radio(api, &seed, me, 0).await?;
+                    tracks.retain(|t| !t.music_video);
+                    Resp::TrendingMore { seed, tracks }
                 }
                 Req::Explore(preferred_artists) => self.explore(&preferred_artists, me).await?,
                 Req::Search(query) => self.search(query, me).await?,

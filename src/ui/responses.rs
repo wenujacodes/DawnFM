@@ -279,6 +279,7 @@ impl App {
             Resp::RecommendationFeedback { id, action } => {
                 if !self.spotify_mode && let Some(home) = &mut self.home {
                     home.feedback.remove(&id);
+                    home.trending.exclude(&id);
                     home.shelves.retain_mut(|shelf| match &mut shelf.kind {
                         crate::model::ShelfKind::Cards(cards) => {
                             cards.retain(|card| card.target.id() != id);
@@ -598,6 +599,11 @@ impl App {
                     self.liked.remove(&video_id);
                 }
             }
+            Resp::TrendingMore { seed, tracks } => {
+                if !self.spotify_mode && let Some(h) = &mut self.home {
+                    h.trending.receive(&seed, tracks);
+                }
+            }
             Resp::QuickPicksMore { seed, tracks } => {
                 if let Some(h) = &mut self.home {
                     h.picks_loading = false;
@@ -857,6 +863,7 @@ impl App {
             loading_more: None,
             picks_loading: false,
             picks_expanded: false,
+            trending: Default::default(),
         });
         self.home_backdrop_previous = self.home_backdrop_key.take().map(|key| (key, now));
         self.home_loading = false;

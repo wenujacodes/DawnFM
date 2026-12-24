@@ -240,6 +240,7 @@ pub struct HomeState {
     pub loading_more: Option<f64>,
     pub picks_loading: bool,
     pub picks_expanded: bool,
+    trending: pages::Trending,
 }
 
 pub struct Channels {

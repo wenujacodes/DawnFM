@@ -16,6 +16,8 @@ use crate::theme::{self, icon};
 
 #[cfg(target_os = "macos")]
 pub(super) mod settings_workspace;
+mod trending;
+pub(super) use trending::Trending;
 
 const CARD: f32 = 180.0;
 
@@ -23,22 +25,27 @@ const CARD: f32 = 180.0;
 /// measures from its own viewport, which includes the navigation column this page
 /// already sits past.
 fn feed_columns(width: f32, square: bool) -> usize {
+    if width < 1024.0 {
+        return ((width + 20.0) / (feed_min_tile(square) + 20.0)).floor().max(1.0) as usize;
+    }
     let viewport = width + 260.0;
     match square {
-        true if viewport < 1260.0 => 5,
         true if viewport < 1580.0 => 6,
         true => 7,
-        false if viewport < 1260.0 => 2,
         false if viewport < 1580.0 => 3,
         false => 4,
     }
+}
+
+fn feed_min_tile(square: bool) -> f32 {
+    if square { 144.0 } else { 270.0 }
 }
 
 /// One tile of an Apple feed row: a share of the content on wide windows, the site's
 /// own narrow width below its breakpoint.
 fn feed_tile(ui: &Ui, square: bool) -> f32 {
     let width = ui.available_width();
-    let min = if square { 144.0 } else { 270.0 };
+    let min = feed_min_tile(square);
     if width < 1024.0 {
         return min;
     }
@@ -978,7 +985,7 @@ fn card_row_with_extra(ui: &mut Ui, id: &str, title: &str, cards: &[Card], extra
 /// song starts its radio. Returns whether the arrows reached the end.
 #[allow(clippy::too_many_arguments)]
 fn song_grid(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, tracks: &[Track], rows: usize) -> bool {
-    song_grid_inner(ui, rows_ctx, liked, acts, id, title, strap, tracks, rows, SongGridMode::Play, None)
+    song_grid_inner(ui, rows_ctx, liked, acts, id, title, strap, tracks, (rows, feed_tile(ui, false)), SongGridMode::Play, None)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -989,11 +996,10 @@ enum SongGridMode {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn song_grid_inner(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, tracks: &[Track], rows: usize, mode: SongGridMode, feedback: Option<&HashMap<String, crate::ytm::RecommendationMenu>>) -> bool {
+fn song_grid_inner(ui: &mut Ui, rows_ctx: &Rows, liked: &HashSet<String>, acts: &mut Vec<Action>, id: &str, title: &str, strap: Option<&str>, tracks: &[Track], (rows, col_w): (usize, f32), mode: SongGridMode, feedback: Option<&HashMap<String, crate::ytm::RecommendationMenu>>) -> bool {
     let pick = mode == SongGridMode::Pick;
     let (l, r) = shelf_header(ui, id, title, strap, None, true);
     let nudge = r as i32 - l as i32;
-    let col_w = feed_tile(ui, false);
     let mut picked = None;
     let (_, reached_end) = h_scroll(ui, id, nudge, tracks.len().div_ceil(rows.max(1)), col_w, 20.0, |ui| {
         ui.spacing_mut().item_spacing.x = 20.0;
@@ -1376,7 +1382,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         ui.add_space(8.0);
     }
     let rows = Rows::new(app, now);
-    let Some(h) = &app.home else { return };
+    let Some(h) = &mut app.home else { return };
     let feedback = (!app.spotify_mode && app.logged_in).then_some(&h.feedback);
     if h.shelves.is_empty() {
         ui.add_space(40.0);
@@ -1385,7 +1391,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     let is_mood = active_mood.is_some();
     let mut more_picks = None;
     let mut first_song_grid = true;
-    for (i, s) in h.shelves.iter().enumerate() {
+    for (i, s) in h.shelves.iter_mut().enumerate() {
         if is_mood {
             let lower = s.title.to_lowercase();
             if lower.contains("listen again")
@@ -1399,6 +1405,12 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
             }
         }
         let id = format!("home-{i}-{}-{}", s.title, app.page_visit);
+        let trending = !app.spotify_mode && s.title.trim().eq_ignore_ascii_case("Trending songs for you");
+        if trending && ui.next_widget_position().y <= ui.clip_rect().bottom() + 700.0
+            && let Some(seed) = h.trending.fill(&mut s.kind, ui.available_width())
+        {
+            app.backend.request(crate::backend::Req::MoreTrending(seed));
+        }
         match &s.kind {
             ShelfKind::Cards(cards) => {
                 let cards: Vec<&Card> = cards
@@ -1414,7 +1426,13 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                 let (strap, thumb) = if s.title == "Listen again" { (None, None) } else { (s.strapline.as_deref(), s.strap_thumb.as_deref()) };
                 let (l, r) = shelf_header(ui, &id, &s.title, strap, thumb, true);
                 let nudge = r as i32 - l as i32;
-                let tile = if i == 0 { (feed_tile(ui, true) * 1.12).min(240.0) } else { feed_tile(ui, true) };
+                let tile = if trending {
+                    trending::layout(ui.available_width(), true, cards.len(), 1).1
+                } else if i == 0 {
+                    (feed_tile(ui, true) * 1.12).min(240.0)
+                } else {
+                    feed_tile(ui, true)
+                };
                 let acts = &mut app.actions;
                 let liked = &app.liked;
                 let pinned = &app.pinned;
@@ -1434,7 +1452,12 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
                     continue;
                 }
                 let mode = if std::mem::take(&mut first_song_grid) { SongGridMode::FirstHomeGrid } else { SongGridMode::Play };
-                let reached_end = song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id, &s.title, s.strapline.as_deref(), tracks, *n, mode, feedback);
+                let grid = if trending {
+                    trending::layout(ui.available_width(), false, tracks.len(), *n)
+                } else {
+                    (*n, feed_tile(ui, false))
+                };
+                let reached_end = song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id, &s.title, s.strapline.as_deref(), tracks, grid, mode, feedback);
                 if !is_mood && s.title == "Quick picks" && reached_end && !h.picks_loading && !h.picks_expanded {
                     more_picks = tracks.last().map(|t| t.id.clone());
                 }
@@ -1442,9 +1465,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         }
     }
     let loading_more = h.loading_more.is_some();
-    if let Some(seed) = more_picks
-        && let Some(h) = &mut app.home
-    {
+    if let Some(seed) = more_picks {
         h.picks_loading = true;
         app.backend.request(crate::backend::Req::MoreQuickPicks(seed));
     }
@@ -1598,7 +1619,7 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     if !r.tracks.is_empty() {
         let id_songs = format!("s-songs-{}", app.page_visit);
         let mode = if pick { SongGridMode::Pick } else { SongGridMode::Play };
-        song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id_songs, "Songs", None, &r.tracks, 3, mode, None);
+        song_grid_inner(ui, &rows, &app.liked, &mut app.actions, &id_songs, "Songs", None, &r.tracks, (3, feed_tile(ui, false)), mode, None);
     }
     // 5. Playlists
     card_row(ui, &format!("s-pl-{}", app.page_visit), "Playlists", &r.playlists, &mut app.actions);
