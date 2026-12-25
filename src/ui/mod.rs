@@ -544,6 +544,7 @@ pub struct App {
     /// `system` follows the OS language; otherwise this is a supported locale code.
     language: String,
     reactive_bg: bool,
+    seasonal_animation: bool,
     home_gradient: bool,
     home_gradient_ytm: bool,
     home_gradient_spotify: bool,
@@ -1015,6 +1016,7 @@ impl App {
             accent_fade: ColorFade::default(),
             language,
             reactive_bg: get("reactive_bg").is_none_or(|v| v == "1"),
+            seasonal_animation: get("seasonal_animation").is_none_or(|v| v == "1"),
             home_gradient: if spotify_mode { home_gradient_spotify } else { home_gradient_ytm },
             home_gradient_ytm,
             home_gradient_spotify,
@@ -2550,7 +2552,7 @@ impl eframe::App for App {
                 shell::toast(self, &ctx, now);
                 self.mini.fade_in(&ctx, now, shell::base_color(self));
             }
-            self.christmas.paint(&ctx, screen, now);
+            self.christmas.paint(&ctx, screen, now, self.seasonal_animation);
             dev_screenshot(&ctx, now);
             // A click takes effect in the next frame's `logic`: have that frame now, not at
             // the idle pacing's next tick.
@@ -2777,7 +2779,7 @@ impl eframe::App for App {
             }
         }
         nowplaying::overlay(self, &ctx, now, screen, np);
-        self.christmas.paint(&ctx, screen, now);
+        self.christmas.paint(&ctx, screen, now, self.seasonal_animation);
         self.draw_dialog(&ctx);
         notes::card(self, &ctx);
         notes::dialog(self, &ctx);
@@ -2935,6 +2937,7 @@ impl eframe::App for App {
             storage.set_string("font", theme::font_choice());
         }
         storage.set_string("reactive_bg", b(self.reactive_bg));
+        storage.set_string("seasonal_animation", b(self.seasonal_animation));
         storage.set_string("home_gradient", b(self.home_gradient));
         storage.set_string("home_gradient_ytm", b(self.home_gradient_ytm));
         storage.set_string("home_gradient_spotify", b(self.home_gradient_spotify));

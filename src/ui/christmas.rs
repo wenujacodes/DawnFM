@@ -9,6 +9,7 @@ const TAU: f32 = std::f32::consts::TAU;
 const MAX_DT: f32 = 0.05;
 const REPAINT: Duration = Duration::from_millis(33);
 const DOT_OPACITY: f32 = 0.90;
+const DOT_RADIUS: f32 = 2.2;
 
 #[derive(Clone, Debug)]
 struct Dot {
@@ -31,12 +32,12 @@ pub(crate) struct Dots {
 }
 
 impl Dots {
-    /// Draw the December dots over the main window, if it is December.
-    pub(crate) fn paint(&mut self, ctx: &egui::Context, screen: Rect, now: f64) {
+    /// Draw the December dots over the main window, if it is December and enabled.
+    pub(crate) fn paint(&mut self, ctx: &egui::Context, screen: Rect, now: f64, enabled: bool) {
         if ctx.viewport_id() != egui::ViewportId::ROOT {
             return;
         }
-        if !is_december_month(local_month()) {
+        if !enabled || !is_december_month(local_month()) {
             if !self.dots.is_empty() {
                 self.dots.clear();
                 self.last_time = None;
@@ -105,15 +106,14 @@ impl Dots {
 }
 
 fn spawn(rng: &mut u64, viewport: Rect, initial: bool) -> Dot {
-    let radius = 2.2 + random01(rng) * 2.2;
     Dot {
         fx: 0.04 + random01(rng) * 0.92,
         y: if initial {
             random01(rng) * viewport.height()
         } else {
-            -radius * 2.0 - random01(rng) * 36.0
+            -DOT_RADIUS * 2.0 - random01(rng) * 36.0
         },
-        radius,
+        radius: DOT_RADIUS,
         speed: 22.0 + random01(rng) * 26.0,
         sway_amp: 3.0 + random01(rng) * 9.0,
         sway_rate: 0.45 + random01(rng) * 0.75,
@@ -167,7 +167,7 @@ mod tests {
         dots.ensure_count(12, viewport);
         assert_eq!(dots.dots.len(), 12);
         for dot in &dots.dots {
-            assert!((2.2..=4.4).contains(&dot.radius));
+            assert_eq!(dot.radius, DOT_RADIUS);
             assert!((0.04..=0.96).contains(&dot.fx));
             assert!((0.0..=800.0).contains(&dot.y));
         }

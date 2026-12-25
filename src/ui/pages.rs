@@ -4252,6 +4252,10 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 app.home_gradient_ytm = app.home_gradient;
             }
         });
+        divider(ui);
+        setting_row(ui, "Seasonal animation", None, |ui| {
+            toggle(ui, &mut app.seasonal_animation, "Seasonal animation");
+        });
     });
 }
 
