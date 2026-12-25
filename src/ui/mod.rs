@@ -5,6 +5,7 @@
 
 mod account;
 mod actions;
+mod christmas;
 mod collections;
 mod dev;
 mod dialogs;
@@ -477,6 +478,7 @@ pub struct App {
     art_key: Option<String>,
     art_changed: f64,
     home_backdrop: home_backdrop::Backdrop,
+    christmas: christmas::Dots,
     /// Apple's page for each artist visited (their display name and hero clips).
     apple_artists: std::collections::HashMap<String, Option<crate::apple::Artwork>>,
     /// Album pages' artist photos by artist id (empty while asked for, or when none).
@@ -976,6 +978,7 @@ impl App {
             seek_drag: None,
             art_key: None,
             home_backdrop: Default::default(),
+            christmas: Default::default(),
             apple_artists: Default::default(),
             artist_photos: Default::default(),
             apple_covers: Default::default(),
@@ -2547,6 +2550,7 @@ impl eframe::App for App {
                 shell::toast(self, &ctx, now);
                 self.mini.fade_in(&ctx, now, shell::base_color(self));
             }
+            self.christmas.paint(&ctx, screen, now);
             dev_screenshot(&ctx, now);
             // A click takes effect in the next frame's `logic`: have that frame now, not at
             // the idle pacing's next tick.
@@ -2773,6 +2777,7 @@ impl eframe::App for App {
             }
         }
         nowplaying::overlay(self, &ctx, now, screen, np);
+        self.christmas.paint(&ctx, screen, now);
         self.draw_dialog(&ctx);
         notes::card(self, &ctx);
         notes::dialog(self, &ctx);
