@@ -5,43 +5,71 @@ use dawnfm::{
 };
 use std::time::Duration;
 
+fn requires_account(e: &anyhow::Error) -> bool {
+    match e.downcast_ref::<innertube::ResolutionError>() {
+        Some(r) if r.is_bot_check() => false,
+        Some(r) if r.category() == "sign in required" => true,
+        _ => e.to_string().contains("Premium"),
+    }
+}
+
+fn error_status(e: &anyhow::Error) -> &'static str {
+    if let Some(error) = e.downcast_ref::<innertube::ResolutionError>() {
+        return match error.category() {
+            "bot check required" => "provider asked for bot verification",
+            "sign in required" => "playback requires sign-in",
+            "unplayable" => "sample track unplayable",
+            "no matching audio stream" => "no matching audio stream",
+            _ => "player refused playback",
+        };
+    }
+    match e.downcast_ref::<reqwest::Error>().and_then(|e| e.status()) {
+        Some(status) if status.as_u16() == 429 => "rate limited",
+        Some(status) if status.is_client_error() => "access or request rejected",
+        Some(_) => "provider error",
+        None => match e.to_string().as_str() {
+            "Spotify couldn't find that playlist. If it's private, sign in to Spotify first" => {
+                "playlist unavailable"
+            }
+            "Spotify refused an access token" | "Spotify refused a client token" => {
+                "anonymous session refused"
+            }
+            "couldn't get a YouTube visitor ID" => "visitor ID unavailable",
+            _ if e
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.is_timeout()) =>
+            {
+                if let Some(host) = e
+                    .downcast_ref::<reqwest::Error>()
+                    .and_then(|e| e.url())
+                    .and_then(|url| url.host_str())
+                {
+                    println!("Timeout at {host}");
+                }
+                "network timeout"
+            }
+            _ if e
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.is_connect()) =>
+            {
+                "connection failed"
+            }
+            _ if e
+                .downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| e.is_decode()) =>
+            {
+                "response parsing failed"
+            }
+            _ => "request or parsing failed",
+        },
+    }
+}
+
 async fn check(name: &str, probe: impl Future<Output = anyhow::Result<bool>>) -> bool {
     let status = match tokio::time::timeout(Duration::from_secs(35), probe).await {
         Ok(Ok(true)) => "ok",
         Ok(Ok(false)) => "empty or unexpected data",
-        Ok(Err(e)) => match e.downcast_ref::<reqwest::Error>().and_then(|e| e.status()) {
-            Some(status) if status.as_u16() == 429 => "rate limited",
-            Some(status) if status.is_client_error() => "access or request rejected",
-            Some(_) => "provider error",
-            None => match e.to_string().as_str() {
-                "Spotify couldn't find that playlist. If it's private, sign in to Spotify first" => {
-                    "playlist unavailable"
-                }
-                "Spotify refused an access token" | "Spotify refused a client token" => {
-                    "anonymous session refused"
-                }
-                _ if e
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(|e| e.is_timeout()) =>
-                {
-                    if let Some(host) = e
-                        .downcast_ref::<reqwest::Error>()
-                        .and_then(|e| e.url())
-                        .and_then(|url| url.host_str())
-                    {
-                        println!("Timeout at {host}");
-                    }
-                    "network timeout"
-                }
-                _ if e
-                    .downcast_ref::<reqwest::Error>()
-                    .is_some_and(|e| e.is_connect()) =>
-                {
-                    "connection failed"
-                }
-                _ => "request or parsing failed",
-            },
-        },
+        Ok(Err(e)) => error_status(&e),
         Err(_) => "timeout",
     };
     println!("{name}: {status}");
@@ -54,15 +82,23 @@ async fn public_services() {
     let dir = std::env::temp_dir().join(dawnfm::spotify::auth::random_uuid_v4());
     std::fs::create_dir(&dir).unwrap();
     let api = Api::anonymous(&dir);
+    let mut playback_song = "lYBUbBu4W08".to_owned();
     let mut ok = check("YTM Home", async {
         Ok(!ytm::home(&api, None, false).await?.shelves.is_empty())
     })
     .await;
     ok &= check("YTM search and artwork", async {
-        Ok(ytm::search_songs(&api, "Blinding Lights", false)
+        match ytm::search_songs(&api, "Blinding Lights", false)
             .await?
             .iter()
-            .any(|t| !t.id.is_empty() && !t.title.is_empty() && !t.thumbs.is_empty()))
+            .find(|t| !t.id.is_empty() && !t.title.is_empty() && !t.thumbs.is_empty())
+        {
+            Some(track) => {
+                playback_song = track.id.clone();
+                Ok(true)
+            }
+            None => Ok(false),
+        }
     })
     .await;
     ok &= check("YTM album", async {
@@ -102,12 +138,16 @@ async fn public_services() {
     .await;
     ok &= check("YTM playback resolution", async {
         let visitor = api.visitor_data(false).await?;
-        Ok(
-            innertube::audio_stream(&dawnfm::proxy::youtube_http(), song, &visitor, false)
-                .await?
-                .url
-                .starts_with("https://"),
-        )
+        let http = dawnfm::proxy::youtube_http();
+        let stream = match innertube::audio_stream(&http, &playback_song, &visitor, false).await {
+            Ok(stream) => stream,
+            Err(e) if !requires_account(&e) => {
+                println!("YTM visionOS playback: {}", error_status(&e));
+                innertube::android_vr_audio_stream(&http, &playback_song, &visitor, false).await?
+            }
+            Err(e) => return Err(e),
+        };
+        Ok(stream.url.starts_with("https://"))
     })
     .await;
     let _ = std::fs::remove_dir_all(dir);
