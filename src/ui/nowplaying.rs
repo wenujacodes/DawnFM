@@ -1755,6 +1755,11 @@ mod tests {
     fn volume_drag_stays_with_the_slider_even_outside_the_pill() {
         let ctx = egui::Context::default();
         let screen = Rect::from_min_size(egui::Pos2::ZERO, vec2(1100.0, 700.0));
+        // Windows reserves space for title-bar buttons using ctx.content_rect().
+        // Give egui the test window size before measuring the slider.
+        let input = egui::RawInput { screen_rect: Some(screen), ..Default::default() };
+        let mut layout = ctx.run_ui(input, |_| {});
+        layout.textures_delta.clear();
         let knob = header_rects(&ctx, screen, false).1.center();
         let header = pos2(400.0, knob.y);
         let button = |pos, pressed| egui::Event::PointerButton {
