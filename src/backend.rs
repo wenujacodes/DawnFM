@@ -2800,8 +2800,12 @@ struct ResolvedStream {
 }
 
 /// The anonymous visionOS player refused because the song needs an account:
-/// age-restricted (LOGIN_REQUIRED) or Music Premium only.
+/// age-restricted (LOGIN_REQUIRED) or Music Premium only. A "not a bot" check
+/// doesn't need an account, so another public client is still worth trying.
 fn needs_account(e: &anyhow::Error) -> bool {
+    if e.downcast_ref::<innertube::ResolutionError>().is_some_and(innertube::ResolutionError::is_bot_check) {
+        return false;
+    }
     let msg = e.to_string();
     msg.contains("LOGIN_REQUIRED") || msg.contains("Premium")
 }
@@ -3031,6 +3035,23 @@ mod explore_tests {
         let wrapped = anyhow::Error::new(error).context("Loading playlist");
         assert!(network_message(&wrapped).unwrap().contains("timed out"));
         assert!(network_message(&anyhow::anyhow!("decode: end of stream")).is_none());
+    }
+
+    #[test]
+    fn bot_check_does_not_require_an_account() {
+        let bot = anyhow::Error::new(innertube::ResolutionError::Unplayable {
+            client: "visionOS",
+            status: "LOGIN_REQUIRED".into(),
+            reason: "Sign in to confirm you're not a bot".into(),
+        });
+        assert!(!needs_account(&bot));
+        let age = anyhow::Error::new(innertube::ResolutionError::Unplayable {
+            client: "visionOS",
+            status: "LOGIN_REQUIRED".into(),
+            reason: "Sign in to confirm your age".into(),
+        });
+        assert!(needs_account(&age));
+        assert!(needs_account(&anyhow::anyhow!("UNPLAYABLE: Music Premium only")));
     }
 
     #[tokio::test]

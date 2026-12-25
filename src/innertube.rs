@@ -26,6 +26,57 @@ pub struct Stream {
     pub opus: bool,
 }
 
+/// A player response that didn't yield a playable stream.
+#[derive(Debug)]
+pub enum ResolutionError {
+    Unplayable {
+        client: &'static str,
+        status: String,
+        reason: String,
+    },
+    NoAudio {
+        client: &'static str,
+    },
+}
+
+impl ResolutionError {
+    /// True for YouTube's "confirm you're not a bot" challenge, which a different
+    /// client or a fresh visitor ID can often get past without an account.
+    pub fn is_bot_check(&self) -> bool {
+        matches!(
+            self,
+            Self::Unplayable { status, reason, .. }
+                if status == "LOGIN_REQUIRED" && reason.to_ascii_lowercase().contains("not a bot")
+        )
+    }
+
+    /// A privacy-safe category for compatibility reports and diagnostics.
+    pub fn category(&self) -> &'static str {
+        match self {
+            Self::NoAudio { .. } => "no matching audio stream",
+            Self::Unplayable { .. } if self.is_bot_check() => "bot check required",
+            Self::Unplayable { status, .. } if status == "LOGIN_REQUIRED" => "sign in required",
+            Self::Unplayable { status, .. } if status == "UNPLAYABLE" => "unplayable",
+            Self::Unplayable { .. } => "player refused playback",
+        }
+    }
+}
+
+impl std::fmt::Display for ResolutionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unplayable { status, reason, .. } => write!(f, "{status}: {reason}"),
+            Self::NoAudio { client } => write!(f, "no audio stream in {client} player response"),
+        }
+    }
+}
+
+impl std::error::Error for ResolutionError {}
+
+fn audio_itags(opus: bool) -> &'static [u64] {
+    if opus { &[251, 140, 139] } else { &[140, 139] }
+}
+
 pub fn now_unix_secs() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs())
 }
@@ -108,7 +159,12 @@ pub async fn album_queue(http: &reqwest::Client, playlist_id: &str) -> anyhow::R
 
 /// `opus`: Opus (itag 251, about 130-160 kbps) when the song has it, else AAC.
 pub async fn audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: &str, opus: bool) -> anyhow::Result<Stream> {
-    audio_stream_with_itags(http, video_id, visitor_data, if opus { &[251, 140, 139] } else { &[140, 139] }).await
+    audio_stream_with_itags(http, video_id, visitor_data, audio_itags(opus)).await
+}
+
+/// The Android VR fallback client, used by the app when visionOS won't resolve.
+pub async fn android_vr_audio_stream(http: &reqwest::Client, video_id: &str, visitor_data: &str, opus: bool) -> anyhow::Result<Stream> {
+    android_vr_stream_with_itags(http, video_id, visitor_data, audio_itags(opus)).await
 }
 
 pub(crate) async fn audio_stream_with_itags(http: &reqwest::Client, video_id: &str, visitor_data: &str, itags: &[u64]) -> anyhow::Result<Stream> {
@@ -171,7 +227,7 @@ pub(crate) async fn android_vr_stream_with_itags(http: &reqwest::Client, video_i
 #[allow(clippy::too_many_arguments)]
 async fn fetch_player_stream(
     http: &reqwest::Client,
-    label: &str,
+    label: &'static str,
     endpoint: &str,
     ua: &str,
     client_name_id: &str,
@@ -200,14 +256,15 @@ async fn fetch_player_stream(
     extract_player_stream(label, video_id, &resp, itags)
 }
 
-fn extract_player_stream(label: &str, video_id: &str, resp: &Value, itags: &[u64]) -> anyhow::Result<Stream> {
+fn extract_player_stream(label: &'static str, video_id: &str, resp: &Value, itags: &[u64]) -> anyhow::Result<Stream> {
     let status = &resp["playabilityStatus"];
     if status["status"] != "OK" {
-        anyhow::bail!(
-            "{}: {}",
-            status["status"].as_str().unwrap_or("UNPLAYABLE"),
-            status["reason"].as_str().unwrap_or("no reason given")
-        );
+        return Err(ResolutionError::Unplayable {
+            client: label,
+            status: status["status"].as_str().unwrap_or("UNPLAYABLE").to_owned(),
+            reason: status["reason"].as_str().unwrap_or("no reason given").to_owned(),
+        }
+        .into());
     }
     let formats = resp["streamingData"]["adaptiveFormats"].as_array().map(Vec::as_slice).unwrap_or_default();
     itags
@@ -230,7 +287,7 @@ fn extract_player_stream(label: &str, video_id: &str, resp: &Value, itags: &[u64
             log::info!("{label}: {video_id} itag {itag} ({} kbps)", f["averageBitrate"].as_u64().or(f["bitrate"].as_u64()).unwrap_or(0) / 1000);
             Some(stream)
         })
-        .ok_or_else(|| anyhow::anyhow!("no audio stream in {label} player response"))
+        .ok_or_else(|| ResolutionError::NoAudio { client: label }.into())
 }
 
 #[cfg(test)]
@@ -260,6 +317,25 @@ mod tests {
         let err = json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in"}});
         let msg = extract_player_stream("ANDROID_VR", "vid", &err, &[140]).err().unwrap().to_string();
         assert!(msg.contains("LOGIN_REQUIRED"));
+    }
+
+    #[test]
+    fn resolution_errors_distinguish_bot_checks_and_missing_streams() {
+        let bot = json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm you're not a bot"}});
+        let err = extract_player_stream("visionOS", "vid", &bot, &[140]).err().unwrap();
+        let r = err.downcast_ref::<ResolutionError>().unwrap();
+        assert!(r.is_bot_check());
+        assert_eq!(r.category(), "bot check required");
+
+        let account = json!({"playabilityStatus": {"status": "LOGIN_REQUIRED", "reason": "Sign in to confirm your age"}});
+        let err = extract_player_stream("visionOS", "vid", &account, &[140]).err().unwrap();
+        let r = err.downcast_ref::<ResolutionError>().unwrap();
+        assert!(!r.is_bot_check());
+        assert_eq!(r.category(), "sign in required");
+
+        let empty = json!({"playabilityStatus": {"status": "OK"}, "streamingData": {"adaptiveFormats": []}});
+        let err = extract_player_stream("visionOS", "vid", &empty, &[140]).err().unwrap();
+        assert_eq!(err.downcast_ref::<ResolutionError>().unwrap().category(), "no matching audio stream");
     }
 
     #[test]

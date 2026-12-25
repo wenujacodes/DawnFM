@@ -299,8 +299,36 @@ impl Api {
     /// An anonymous visitor ID (the visionOS player needs one too).
     pub async fn visitor_data(&self, fresh: bool) -> anyhow::Result<String> {
         let w = self.web(fresh).await;
-        anyhow::ensure!(!w.visitor_data.is_empty(), "couldn't get a YouTube visitor ID");
-        Ok(w.visitor_data)
+        if !w.visitor_data.is_empty() {
+            return Ok(w.visitor_data);
+        }
+        // The page can be blocked or rate-limited while the InnerTube API still works;
+        // every API response carries a visitor ID in its response context.
+        if let Err(e) = self.call_fields("browse", json!({"browseId": "FEmusic_home"}), false, "responseContext.visitorData").await {
+            log::warn!("couldn't read a YouTube visitor ID from the API: {e:#}");
+        }
+        let visitor = self.web.lock().await.as_ref().map(|w| w.visitor_data.clone()).unwrap_or_default();
+        anyhow::ensure!(!visitor.is_empty(), "couldn't get a YouTube visitor ID");
+        Ok(visitor)
+    }
+
+    /// Keep a visitor ID learned from an InnerTube response when scraping the page failed.
+    async fn remember_visitor(&self, visitor: &str) {
+        if visitor.is_empty() {
+            return;
+        }
+        let mut slot = self.web.lock().await;
+        if slot.as_ref().is_some_and(|w| !w.visitor_data.is_empty()) {
+            return;
+        }
+        let w = slot.get_or_insert_with(|| Web {
+            version: FALLBACK_VERSION.into(),
+            visitor_data: String::new(),
+            at: now_secs(),
+        });
+        w.visitor_data = visitor.to_owned();
+        w.at = now_secs();
+        let _ = std::fs::write(&self.file, serde_json::to_vec(&*w).unwrap_or_default());
     }
 
     /// POST `body` to `/youtubei/v1/<endpoint>`. `auth`: as the signed-in account, when
@@ -481,6 +509,11 @@ impl Api {
             log::warn!("{endpoint}: signed-in request answered as signed out");
             self.signed_out.store(true, Relaxed);
         }
+        if account.is_none() && web.visitor_data.is_empty() {
+            if let Some(visitor) = response_visitor(&v) {
+                self.remember_visitor(visitor).await;
+            }
+        }
         Ok(v)
     }
 
@@ -543,6 +576,10 @@ impl std::error::Error for NotSignedIn {}
 
 fn now_ms() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+}
+
+fn response_visitor(v: &Value) -> Option<&str> {
+    v["responseContext"]["visitorData"].as_str().filter(|s| !s.is_empty())
 }
 
 /// Whether YouTube answered as signed out.
@@ -720,5 +757,22 @@ mod tests {
         assert_eq!(between(html, "\"INNERTUBE_CLIENT_VERSION\":\"", "\""), Some("1.20261006.10.00"));
         assert_eq!(between(html, "\"VISITOR_DATA\":\"", "\""), Some("Cgt4eXo%3D"));
         assert_eq!(between(html, "\"MISSING\":\"", "\""), None);
+    }
+
+    #[tokio::test]
+    async fn response_visitor_fills_empty_cache_and_persists() {
+        let dir = std::env::temp_dir().join(format!("dawnfm-visitor-{}", crate::spotify::auth::random_uuid_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let api = Api::anonymous(&dir);
+        assert_eq!(response_visitor(&json!({})), None);
+        let response = json!({"responseContext": {"visitorData": "visitor-value"}});
+        assert_eq!(response_visitor(&response), Some("visitor-value"));
+        api.remember_visitor("visitor-value").await;
+        let cached = api.web.lock().await.clone().unwrap();
+        assert_eq!(cached.visitor_data, "visitor-value");
+        assert_eq!(cached.version, FALLBACK_VERSION);
+        let saved: Web = serde_json::from_slice(&std::fs::read(dir.join("ytmapi.json")).unwrap()).unwrap();
+        assert_eq!(saved.visitor_data, "visitor-value");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
