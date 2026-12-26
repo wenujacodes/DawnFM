@@ -65,7 +65,10 @@ impl Dots {
             self.advance(dt, screen);
         }
 
-        let dot = theme::with_alpha(theme::text(), DOT_OPACITY);
+        let dot = theme::with_alpha(
+            theme::mix_color(theme::text(), egui::Color32::from_rgb(0xAF, 0xC1, 0xE3)),
+            DOT_OPACITY,
+        );
         let time = now as f32;
         egui::Area::new(egui::Id::unique("christmas-dots"))
             .order(egui::Order::Foreground)
