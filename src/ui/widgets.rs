@@ -505,6 +505,13 @@ pub fn context_menu(anchor: &Response, add_contents: impl FnOnce(&mut Ui)) {
 }
 
 #[derive(Clone)]
+struct PopupSnapshot {
+    shapes: Vec<egui::epaint::ClippedShape>,
+    layer: egui::LayerId,
+    origin: Pos2,
+}
+
+#[derive(Clone)]
 struct PopupClose {
     shapes: Vec<egui::epaint::ClippedShape>,
     layer: egui::LayerId,
@@ -516,11 +523,14 @@ struct PopupClose {
 struct PopupMotion {
     open: crate::glass::Spring,
     closing: Option<PopupClose>,
+    /// The popup as it looked on the last frame it was painted. Kept so a menu that
+    /// closes before it gets to paint again (toggling its trigger off) still scales away.
+    last: Option<PopupSnapshot>,
 }
 
 impl PopupMotion {
     fn opening() -> Self {
-        Self { open: crate::glass::Spring::new(0.0), closing: None }
+        Self { open: crate::glass::Spring::new(0.0), closing: None, last: None }
     }
 }
 
@@ -546,7 +556,21 @@ fn apply_popup_scale(ctx: &egui::Context, layer: egui::LayerId, origin: Pos2, sc
 
 fn replay_popup_close(ctx: &egui::Context, key: egui::Id) {
     let Some(mut motion) = ctx.data_mut(|d| d.remove_temp::<PopupMotion>(key)) else { return };
-    let Some(mut close) = motion.closing.take() else { return };
+    let closing = if let Some(close) = motion.closing.take() {
+        Some(close)
+    } else {
+        // The popup closed before painting this frame: reuse its last painted frame.
+        motion.last.take().map(|last| {
+            let from = (0.88 + 0.12 * motion.open.value).clamp(0.88, 1.1);
+            PopupClose {
+                shapes: last.shapes,
+                layer: last.layer,
+                origin: last.origin,
+                scale: crate::glass::Spring::new(from),
+            }
+        })
+    };
+    let Some(mut close) = closing else { return };
     let moving = close.scale.step(0.0, crate::glass::Tuning::SNAP, popup_dt(ctx));
     let scale = close.scale.value;
     if moving && scale.abs() > 0.01 {
@@ -621,6 +645,9 @@ fn show_glass_popup(ctx: &egui::Context, popup: egui::Popup<'_>, add_contents: i
             ctx.request_repaint();
         }
         let scale = 0.88 + 0.12 * motion.open.value;
+        let shapes = ctx
+            .graphics(|g| g.get(layer_id).map(|l| l.all_entries().cloned().collect()).unwrap_or_default());
+        motion.last = Some(PopupSnapshot { shapes, layer: layer_id, origin });
         ctx.data_mut(|d| d.insert_temp(motion_key, motion));
         apply_popup_scale(ctx, layer_id, origin, scale);
     } else {
@@ -637,6 +664,7 @@ fn show_glass_popup(ctx: &egui::Context, popup: egui::Popup<'_>, add_contents: i
                 origin,
                 scale: crate::glass::Spring::new(from),
             }),
+            last: None,
         };
         ctx.data_mut(|d| d.insert_temp(motion_key, motion));
         apply_popup_scale(ctx, layer_id, origin, from);
@@ -3012,5 +3040,89 @@ mod tests {
         });
         out2.textures_delta.clear();
         assert!(changed.is_some_and(|v| (v - 0.5).abs() < 0.05));
+    }
+
+    #[test]
+    fn popup_menu_scales_away_when_its_trigger_toggles_it_closed() {
+        let ctx = egui::Context::default();
+        let trigger = std::cell::Cell::new(Pos2::ZERO);
+        let frame = |events: Vec<egui::Event>| -> Vec<egui::epaint::ClippedShape> {
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 500.0))),
+                    events,
+                    ..Default::default()
+                },
+                |_ui| {
+                    // Like the player bar: a menu anchored inside a floating Area.
+                    egui::Area::new(egui::Id::unique("player-bar"))
+                        .fixed_pos(pos2(20.0, 400.0))
+                        .order(egui::Order::Middle)
+                        .show(&ctx, |ui| {
+                            ui.scope_builder(
+                                egui::UiBuilder::new().max_rect(Rect::from_min_size(pos2(20.0, 400.0), vec2(560.0, 70.0))),
+                                |ui| {
+                                    let (rect, resp) = ui.allocate_exact_size(vec2(120.0, 26.0), Sense::click());
+                                    trigger.set(rect.center());
+                                    popup_menu(&resp, Some(egui::PopupCloseBehavior::CloseOnClickOutside), |ui| {
+                                        ui.label("Bar menu");
+                                    });
+                                },
+                            );
+                        });
+                },
+            );
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let _ = frame(Vec::new());
+        let anchor = trigger.get();
+        let _ = frame(vec![egui::Event::PointerMoved(anchor)]);
+        for _ in 0..8 {
+            let _ = frame(Vec::new());
+        }
+        let click = |pos: Pos2| -> Vec<Vec<egui::Event>> {
+            [true, false]
+                .into_iter()
+                .map(|pressed| {
+                    vec![egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: egui::Modifiers::NONE,
+                    }]
+                })
+                .collect()
+        };
+        for events in click(anchor) {
+            let _ = frame(events);
+        }
+        for _ in 0..90 {
+            if collect_texts(&frame(Vec::new())).iter().any(|t| t == "Bar menu") {
+                break;
+            }
+        }
+        assert!(collect_texts(&frame(Vec::new())).iter().any(|t| t == "Bar menu"), "menu should open");
+        // Toggling the trigger closes the popup before it can paint again this frame.
+        for events in click(anchor) {
+            let _ = frame(events);
+        }
+        let mut replayed = false;
+        let mut scaled = false;
+        let mut closed = false;
+        for _ in 0..90 {
+            let shapes = frame(Vec::new());
+            if collect_texts(&shapes).iter().any(|t| t == "Bar menu") {
+                replayed = true;
+                if shapes.iter().any(|s| s.transform_after_tessellation != egui::emath::TSTransform::IDENTITY) {
+                    scaled = true;
+                }
+            } else {
+                closed = true;
+            }
+        }
+        assert!(replayed, "menu should stay painted while it scales away");
+        assert!(scaled, "menu should scale back toward its trigger on close");
+        assert!(closed, "menu should finish closing");
     }
 }
