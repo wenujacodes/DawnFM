@@ -75,7 +75,9 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
     let page = app.page.clone();
     // Start at the top when navigated to; don't restore previous scroll positions across visits.
     let mut area = egui::ScrollArea::vertical().id_salt(("page", &page, app.page_visit)).auto_shrink(false);
-    if std::mem::take(&mut app.scroll_top) || t < 1.0 {
+    // Reset only on the first frame of a visit: forcing offset 0 throughout the fade
+    // yanked early scrolling back to the top until the transition finished.
+    if std::mem::take(&mut app.scroll_top) {
         area = area.vertical_scroll_offset(0.0);
     }
     // The scroll bar hugs the right edge of the pages.
