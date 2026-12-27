@@ -63,6 +63,14 @@ impl Site {
             Site::Spotify => "sp_dc",
         }
     }
+
+    /// Fill behind the webview before its first paint, matching the sign-in page.
+    fn background(self) -> wry::RGBA {
+        match self {
+            Site::Google => (255, 255, 255, 255),
+            Site::Spotify => (18, 18, 18, 255),
+        }
+    }
 }
 
 pub enum Outcome {
@@ -203,7 +211,7 @@ fn store_id(profile_dir: &std::path::Path) -> [u8; 16] {
 #[derive(Clone, Copy)]
 enum LoginEvent {
     CheckCookies,
-    Refocus,
+    Show,
 }
 
 fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
@@ -213,7 +221,11 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
 
     let builder = WindowBuilder::new()
         .with_title(site.title())
-        .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0));
+        .with_inner_size(tao::dpi::LogicalSize::new(480.0, 720.0))
+        .with_background_color(site.background())
+        // Stay hidden until the first page has painted, then fade in on macOS,
+        // instead of showing an empty white window while the webview starts.
+        .with_visible(false);
     #[cfg(target_os = "macos")]
     let builder = {
         use tao::platform::macos::WindowBuilderExtMacOS;
@@ -239,11 +251,13 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     let proxy = event_loop.create_proxy();
     let proxy_nav = event_loop.create_proxy();
     let proxy_retry = event_loop.create_proxy();
-    let proxy_focus = event_loop.create_proxy();
+    let proxy_show = event_loop.create_proxy();
     #[cfg(target_os = "macos")]
     let store = store_id(&profile_dir);
     let mut context = WebContext::new(Some(profile_dir));
-    let builder = WebViewBuilder::new_with_web_context(&mut context).with_clipboard(true);
+    let builder = WebViewBuilder::new_with_web_context(&mut context)
+        .with_clipboard(true)
+        .with_background_color(site.background());
     #[cfg(target_os = "macos")]
     let builder = {
         use wry::WebViewBuilderExtDarwin;
@@ -264,34 +278,33 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
             }
             true
         })
-        .with_on_page_load_handler(move |_ev, url| {
+        .with_on_page_load_handler(move |ev, url| {
+            if matches!(ev, wry::PageLoadEvent::Finished) {
+                let _ = proxy_show.send_event(LoginEvent::Show);
+            }
             if url.starts_with(site.home()) {
                 let _ = proxy.send_event(LoginEvent::CheckCookies);
             }
         })
         .build_in(&window)?;
 
-    focus_window(&window);
+    // If the first page stalls (offline, slow network), still reveal the window so the
+    // user sees the webview rather than waiting on nothing.
+    let fallback = event_loop.create_proxy();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1200));
+        let _ = fallback.send_event(LoginEvent::Show);
+    });
 
     let mut outcome = Outcome::Cancelled;
-    let mut focused_once = false;
+    let mut shown = false;
     let mut hiding = false;
     event_loop.run_return(|event, _, flow| {
         *flow = ControlFlow::Wait;
         match event {
-            Event::MainEventsCleared if !focused_once => {
-                focused_once = true;
-                focus_window(&window);
-                let refocus = proxy_focus.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(80));
-                    let _ = refocus.send_event(LoginEvent::Refocus);
-                });
-            }
-            Event::UserEvent(LoginEvent::Refocus) => {
-                if !hiding && window.is_visible() {
-                    focus_window(&window);
-                }
+            Event::UserEvent(LoginEvent::Show) if !shown && !hiding => {
+                shown = true;
+                show_window(&window);
             }
             Event::UserEvent(LoginEvent::CheckCookies) => {
                 // Immediately hide the window once redirected to the home site so
@@ -334,13 +347,38 @@ fn run(site: Site, profile_dir: PathBuf) -> anyhow::Result<Outcome> {
     Ok(outcome)
 }
 
-fn focus_window(window: &tao::window::Window) {
+/// Reveal the sign-in window once its first page is ready, fading it in on macOS.
+fn show_window(window: &tao::window::Window) {
     #[cfg(target_os = "macos")]
     unsafe {
+        use objc2::msg_send;
+        use tao::platform::macos::WindowExtMacOS;
+
+        let ns_window = window.ns_window() as *mut objc2::runtime::AnyObject;
+        let alpha = |value: f64| {
+            if !ns_window.is_null() {
+                let () = msg_send![ns_window, setAlphaValue: value];
+            }
+        };
+        // Start transparent, bring it onto the active Space in front of Dawn FM, then
+        // fade the whole window in as one surface.
+        alpha(0.0);
         focus_macos_window(window);
+        if !ns_window.is_null() {
+            let animation = objc2::class!(NSAnimationContext);
+            let () = msg_send![animation, beginGrouping];
+            let context: objc2::rc::Retained<objc2::runtime::AnyObject> =
+                msg_send![animation, currentContext];
+            let () = msg_send![&*context, setDuration: 0.22_f64];
+            let animator: objc2::rc::Retained<objc2::runtime::AnyObject> =
+                msg_send![ns_window, animator];
+            let () = msg_send![&*animator, setAlphaValue: 1.0_f64];
+            let () = msg_send![animation, endGrouping];
+        }
     }
     #[cfg(not(target_os = "macos"))]
     {
+        window.set_visible(true);
         window.set_focus();
     }
 }
