@@ -361,9 +361,10 @@ impl App {
                 }
             }
             Action::HomeChip(params) => {
+                // Keep the feed and its chips visible while the mood loads; swapping the
+                // shelves only when the answer arrives avoids flashing the home skeleton.
                 self.home_loading = true;
                 if let Some(h) = &mut self.home {
-                    h.shelves.clear();
                     for c in &mut h.chips {
                         c.selected = c.params == params && params.is_some();
                     }
