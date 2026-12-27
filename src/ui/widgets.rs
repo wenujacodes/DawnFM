@@ -431,12 +431,16 @@ pub fn chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
 }
 
 pub fn chip_with_shadow(ui: &mut Ui, label: &str, selected: bool, shadow_strength: f32) -> Response {
+    chip_keyed(ui, label, selected, shadow_strength, ui.next_auto_id())
+}
+
+pub(super) fn chip_keyed(ui: &mut Ui, label: &str, selected: bool, shadow_strength: f32, key: egui::Id) -> Response {
     let text = ui.painter().layout_no_wrap(label.to_owned(), theme::semibold(13.5), Color32::PLACEHOLDER);
     let (rect, resp) = ui.allocate_exact_size(vec2(text.size().x + 28.0, 34.0), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
     let press = crate::glass::press(ui, &resp, rect, 0.9);
     let h = press.hover;
-    let s = crate::glass::spring_bool(ui.ctx(), resp.id.with("s"), selected, crate::glass::Tuning::SMOOTH).clamp(0.0, 1.0);
+    let s = crate::glass::spring_bool(ui.ctx(), key.with("s"), selected, crate::glass::Tuning::SMOOTH).clamp(0.0, 1.0);
     let draw_r = press.rect;
     let radius = draw_r.height() / 2.0;
     let light = theme::light();

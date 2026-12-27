@@ -914,10 +914,10 @@ pub fn peach_pill(ui: &mut Ui, label: &str, glyph: Option<char>) -> egui::Respon
     let w = galley.size().x + icon_w + 32.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, 36.0), Sense::click());
     let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = if resp.hovered() { 1.0 } else { 0.0 };
+    let h = widgets::hover(&resp);
     let bg = theme::lerp_color(PEACH, PEACH_HOVER, h);
     let r = 18.0;
-    let shrink = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
+    let shrink = theme::anim_bool(ui.ctx(), resp.id.with("pressed"), resp.is_pointer_button_down_on(), 0.15);
     ui.painter().rect_filled(rect.shrink(shrink), r, bg);
     let mut x = rect.left() + 16.0;
     let cy = rect.center().y;
@@ -932,9 +932,9 @@ pub fn peach_pill(ui: &mut Ui, label: &str, glyph: Option<char>) -> egui::Respon
 pub fn peach_circle(ui: &mut Ui, name: &str, glyph: CircleGlyph) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::click());
     let resp = named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = if resp.hovered() { 1.0 } else { 0.0 };
+    let h = widgets::hover(&resp);
     let bg = theme::lerp_color(PEACH, PEACH_HOVER, h);
-    let shrink = if resp.is_pointer_button_down_on() { 1.0 } else { 0.0 };
+    let shrink = theme::anim_bool(ui.ctx(), resp.id.with("pressed"), resp.is_pointer_button_down_on(), 0.15);
     ui.painter().circle_filled(rect.center(), 18.0 - shrink, bg);
     match glyph {
         CircleGlyph::Char(g) => widgets::icon_at(ui, rect.center(), g, 16.0, PEACH_TEXT),
@@ -979,7 +979,8 @@ pub fn share_more_pill(
     let press_share = crate::glass::press(ui, &share_resp, pill_rect, 0.75);
     let press_more = crate::glass::press(ui, &more_resp, pill_rect, 0.75);
     let draw_pill = if press_more.amount.abs() > press_share.amount.abs() { press_more.rect } else { press_share.rect };
-    let h = press_share.hover.max(press_more.hover).max(more_open as u8 as f32);
+    let more_h = press_more.hover.max(theme::anim_bool(ui.ctx(), more_resp.id.with("open"), more_open, 0.18));
+    let h = press_share.hover.max(more_h);
 
     if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
         let mut style = crate::glass::control(crate::glass::Corner::Capsule, light, h * 0.6, 1.0);
@@ -1024,7 +1025,6 @@ pub fn share_more_pill(
     );
     widgets::icon_at(ui, share_rect.center() + shift, icon::SHARE, 15.0 * press_share.scale, share_fg);
 
-    let more_h = press_more.hover.max(more_open as u8 as f32);
     let more_fg = theme::mix_ink(
         theme::lerp_color(theme::lerp_color(theme::text_dim(), theme::text(), 0.5), Color32::WHITE, more_h),
         Color32::from_rgb(0x18, 0x14, 0x1c),
@@ -1578,6 +1578,17 @@ fn home_greeting() -> &'static str {
     }
 }
 
+/// Only fade content when replacing a visible placeholder. Cached pages already
+/// have a navigation transition; leave their opacity and scroll offsets alone.
+fn reveal_content(ui: &mut Ui, key: egui::Id, waiting: bool) {
+    if waiting {
+        ui.ctx().animate_value_with_time(key, 0.0, 0.0);
+    } else {
+        let progress = ui.ctx().animate_value_with_time(key, 1.0, theme::motion_duration(0.18));
+        ui.multiply_opacity(0.55 + 0.45 * theme::ease_out(progress));
+    }
+}
+
 fn home(app: &mut App, ui: &mut Ui, now: f64) {
     if app.spotify_mode && app.spotify_user.is_none() {
         page_title(ui, home_greeting());
@@ -1590,7 +1601,10 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         return;
     }
     // Refreshes with a visible feed keep it on screen while the request is in flight.
-    if app.home.as_ref().is_none_or(|h| h.shelves.is_empty() && (app.home_loading || app.load_failed)) {
+    let waiting = app.home.as_ref().is_none_or(|h| h.shelves.is_empty() && (app.home_loading || app.load_failed));
+    let shelves = ui.scope_id().with("home-shelves");
+    if waiting {
+        reveal_content(ui, shelves, true);
         placeholder_home(app, ui, now);
         return;
     }
@@ -1620,6 +1634,8 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         }
         ui.add_space(8.0);
     }
+    // Leave the chips and previous shelves at full strength until a mood arrives.
+    reveal_content(ui, shelves, app.home_loading);
     let rows = Rows::new(app, now);
     let Some(h) = &mut app.home else { return };
     let feedback = (!app.spotify_mode && app.logged_in).then_some(&h.feedback);
@@ -1717,6 +1733,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
 
 fn new(app: &mut App, ui: &mut Ui, now: f64) {
     page_title(ui, "New");
+    reveal_content(ui, ui.scope_id().with("explore"), app.explore.is_none());
     if app.explore.is_none() {
         placeholder_new(app, ui, now);
         return;
@@ -1778,12 +1795,8 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
                 let chip_w = icon_w + g.size().x + forget_w + 20.0;
                 let (rect, resp) = ui.allocate_exact_size(vec2(chip_w, 28.0), Sense::click());
                 let resp = named(resp, &s.text).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let h = if resp.hovered() || selected { 1.0 } else { 0.0 };
-                let fill = if selected {
-                    theme::with_alpha(app.accent_color(), 0.28)
-                } else {
-                    theme::glass(0.08 + 0.07 * h)
-                };
+                let h = widgets::hover(&resp);
+                let fill = widgets::active_ink(&resp, theme::glass(0.08 + 0.07 * h), theme::with_alpha(app.accent_color(), 0.28), selected);
                 ui.painter().rect_filled(rect, 14.0, fill);
                 let glyph = if s.forget.is_some() { icon::HISTORY } else { icon::SEARCH };
                 widgets::icon_at(ui, pos2(rect.left() + 14.0, rect.center().y), glyph, 12.5, theme::text_dim());
@@ -1791,7 +1804,7 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
                 if let Some(tok) = s.forget {
                     let xr = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), Vec2::splat(18.0));
                     let xresp = named(ui.interact(xr, resp.id.with("forget"), Sense::click()), "Remove").on_hover_cursor(egui::CursorIcon::PointingHand);
-                    widgets::icon_at(ui, xr.center(), icon::X, 10.5, if xresp.hovered() { theme::text() } else { theme::text_faint() });
+                    widgets::icon_at(ui, xr.center(), icon::X, 10.5, theme::lerp_color(theme::text_faint(), theme::text(), widgets::hover(&xresp)));
                     if xresp.clicked() && !app.forget_held {
                         app.forget_held = true;
                         forgot_token = Some(tok);
@@ -1823,7 +1836,9 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
         return;
     }
 
-    if app.search.as_ref().is_none_or(|r| r.query != q) {
+    let waiting = app.search.as_ref().is_none_or(|r| r.query != q);
+    reveal_content(ui, ui.scope_id().with("search-results"), waiting);
+    if waiting {
         ui.add_space(10.0);
         placeholder_search(app, ui, now);
         return;
@@ -1873,10 +1888,10 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
     ui.horizontal(|ui| {
         ui.label(RichText::new("Recently Searched").font(theme::bold(20.0)).color(theme::text()));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let clear_g = widgets::galley(ui, "Clear", theme::semibold(13.5), app.accent_color(), 80.0);
+            let clear_g = widgets::galley(ui, "Clear", theme::semibold(13.5), Color32::PLACEHOLDER, 80.0);
             let (cr, cresp) = ui.allocate_exact_size(clear_g.size() + vec2(8.0, 4.0), Sense::click());
             let cresp = named(cresp, "Clear recent searches").on_hover_cursor(egui::CursorIcon::PointingHand);
-            let col = if cresp.hovered() { theme::lerp_color(app.accent_color(), theme::text(), 0.2) } else { app.accent_color() };
+            let col = theme::lerp_color(app.accent_color(), theme::text(), 0.2 * widgets::hover(&cresp));
             ui.painter().galley(cr.min + vec2(4.0, 2.0), clear_g, col);
             if cresp.clicked() {
                 app.recent_searches.retain(|recent| recent.is_spotify() != spotify);
@@ -1895,6 +1910,8 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
             for (i, r) in recents.iter().enumerate().filter(|(_, recent)| recent.is_spotify() == spotify) {
                 let (rect, resp) = ui.allocate_exact_size(vec2(242.0, 64.0), Sense::click());
                 let resp = named(resp, &r.title).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let h = theme::anim_bool(ui.ctx(), resp.id.with("recent"), resp.contains_pointer(), 0.18);
+                ui.painter().rect_filled(rect, 8.0, theme::glass(0.06 * h));
 
                 let art = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), Vec2::splat(48.0));
                 let radius = if r.round { 24.0 } else { 6.0 };
@@ -1916,7 +1933,7 @@ fn recent_searches(ui: &mut Ui, app: &mut App) {
                 widgets::text_at(ui, pos2(x, rect.center().y + 3.0), &r.subtitle, theme::regular(12.0), theme::text_dim(), text_w);
 
                 let more_resp = named(ui.interact(more_r, resp.id.with("more"), Sense::click()), "More").on_hover_cursor(egui::CursorIcon::PointingHand);
-                widgets::paint_more_dots(ui.painter(), more_r.center(), 3.6, 1.3, if more_resp.hovered() { theme::text() } else { theme::text_dim() });
+                widgets::paint_more_dots(ui.painter(), more_r.center(), 3.6, 1.3, theme::lerp_color(theme::text_dim(), theme::text(), widgets::hover(&more_resp)));
                 widgets::popup_menu(&more_resp, None, |ui| {
                     ui.set_width(196.0);
                     ui.add_space(2.0);
@@ -2099,7 +2116,8 @@ fn top_results_grid(ui: &mut Ui, cards: &[Card], liked: &HashSet<String>, pick: 
             for c in row_cards {
                 let (rect, resp) = ui.allocate_exact_size(vec2(tile_w, 64.0), Sense::click());
                 let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-                let h = if resp.hovered() { 1.0 } else { 0.0 };
+                let h = theme::anim_bool(ui.ctx(), resp.id.with("result"), resp.contains_pointer(), 0.18);
+                ui.painter().rect_filled(rect, 8.0, theme::glass(0.06 * h));
 
                 let art = Rect::from_min_size(rect.left_top() + vec2(8.0, 8.0), Vec2::splat(48.0));
                 let radius = if c.round { 24.0 } else { 6.0 };
@@ -2123,7 +2141,7 @@ fn top_results_grid(ui: &mut Ui, cards: &[Card], liked: &HashSet<String>, pick: 
                 widgets::text_at(ui, pos2(x, rect.center().y + 3.0), &sub, theme::regular(12.0), theme::text_dim(), text_w);
 
                 if is_song {
-                    widgets::paint_more_dots(ui.painter(), action_r.center(), 3.6, 1.3, if h > 0.0 { theme::text() } else { theme::text_dim() });
+                    widgets::paint_more_dots(ui.painter(), action_r.center(), 3.6, 1.3, theme::lerp_color(theme::text_dim(), theme::text(), h));
                     let more_resp = named(ui.interact(action_r, resp.id.with("more"), Sense::click()), "More").on_hover_cursor(egui::CursorIcon::PointingHand);
                     let is_liked = matches!(&c.target, Target::Song(t) if liked.contains(&t.id));
                     widgets::popup_menu(&more_resp, None, |ui| {
@@ -2326,7 +2344,9 @@ fn collection_search_icon_only(avail_w: f32, controls_w: f32) -> bool {
 }
 
 pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
-    if app.opened(id).is_none() {
+    let waiting = app.opened(id).is_none();
+    reveal_content(ui, ui.scope_id().with("collection"), waiting);
+    if waiting {
         placeholder_collection(app, ui, now);
         return;
     }
@@ -2462,18 +2482,15 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                             Some(t) => paint_cover(ui, r, t, 17.0, 1.0),
                             None => widgets::icon_at(ui, r.center(), icon::CIRCLE_USER, 18.0, theme::text_dim()),
                         }
-                        let name = widgets::galley(ui, &a.name, theme::semibold(20.0), theme::text(), 360.0);
+                        let name = widgets::galley(ui, &a.name, theme::semibold(20.0), Color32::PLACEHOLDER, 360.0);
                         let (nr, resp) = ui.allocate_exact_size(name.size(), sense);
                         let resp = if a.id.is_some() {
                             named(resp, &a.name).on_hover_cursor(egui::CursorIcon::PointingHand)
                         } else {
                             resp
                         };
-                        let fg = if a.id.is_some() && (avatar.hovered() || resp.hovered()) {
-                            theme::lerp_color(theme::text(), app_accent(ui), 0.5)
-                        } else {
-                            theme::text()
-                        };
+                        let over = a.id.is_some() && (avatar.hovered() || resp.hovered());
+                        let fg = widgets::active_ink(&resp, theme::text(), theme::lerp_color(theme::text(), app_accent(ui), 0.5), over);
                         ui.painter().galley(nr.min, name, fg);
                         if (avatar.clicked() || resp.clicked())
                             && let Some(aid) = &a.id
@@ -2881,7 +2898,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                 if clearable {
                     let clear_rect = Rect::from_center_size(pos2(search_rect.right() - 14.0, search_rect.center().y), Vec2::splat(18.0));
                     let clear_resp = named(ui.interact(clear_rect, ui.scope_id().with("search_clear"), Sense::click()), "Clear search").on_hover_cursor(egui::CursorIcon::PointingHand);
-                    widgets::icon_at(ui, clear_rect.center(), icon::X, 11.0, if clear_resp.hovered() { theme::text() } else { theme::text_dim() });
+                    widgets::icon_at(ui, clear_rect.center(), icon::X, 11.0, theme::lerp_color(theme::text_dim(), theme::text(), widgets::hover(&clear_resp)));
                     if clear_resp.clicked() {
                         *coll_search = None;
                         ui.ctx().data_mut(|d| d.insert_temp(search_open_id, false));
@@ -3057,8 +3074,7 @@ fn artist_top_songs_section(ui: &mut Ui, a: &crate::backend::ArtistPage, acts: &
             let total_h = title_size.y.max(chev_size.y);
             let (r, resp) = ui.allocate_exact_size(vec2(total_w, total_h), Sense::click());
             let resp = named(resp, "Show all top songs").on_hover_cursor(egui::CursorIcon::PointingHand);
-            let h = resp.hovered();
-            let chev_color = if h { theme::text() } else { theme::text_dim() };
+            let chev_color = theme::lerp_color(theme::text_dim(), theme::text(), widgets::hover(&resp));
             ui.painter().galley(pos2(r.min.x, r.center().y - title_size.y / 2.0), title_g, theme::text());
             ui.painter().galley(pos2(r.min.x + title_size.x + gap, r.center().y - chev_size.y / 2.0), chev_g, chev_color);
             if resp.clicked() {
@@ -3072,7 +3088,7 @@ fn artist_top_songs_section(ui: &mut Ui, a: &crate::backend::ArtistPage, acts: &
             if !at_end {
                 let (next_r, next_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                 let next_resp = named(next_resp, "Next songs").on_hover_cursor(egui::CursorIcon::PointingHand);
-                let nh = if next_resp.hovered() { 1.0 } else { 0.0 };
+                let nh = widgets::hover(&next_resp);
                 if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
                     crate::glass::paint(ui, next_resp.id.with("glass"), next_r, crate::glass::control(6.0, theme::light(), nh, 1.0));
                 } else {
@@ -3086,7 +3102,7 @@ fn artist_top_songs_section(ui: &mut Ui, a: &crate::backend::ArtistPage, acts: &
             if !at_start {
                 let (prev_r, prev_resp) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::click());
                 let prev_resp = named(prev_resp, "Previous songs").on_hover_cursor(egui::CursorIcon::PointingHand);
-                let ph = if prev_resp.hovered() { 1.0 } else { 0.0 };
+                let ph = widgets::hover(&prev_resp);
                 if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
                     crate::glass::paint(ui, prev_resp.id.with("glass"), prev_r, crate::glass::control(6.0, theme::light(), ph, 1.0));
                 } else {
@@ -3128,17 +3144,17 @@ fn artist_top_songs_section(ui: &mut Ui, a: &crate::backend::ArtistPage, acts: &
                                 let t = &page_tracks[idx];
                                 let (tile_rect, resp) = ui.allocate_exact_size(vec2(col_w, tile_h), Sense::click());
                                 let resp = named(resp, &t.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-                                let h = if resp.hovered() { 1.0 } else { 0.0 };
+                                let h = widgets::hover(&resp);
                                 if h > 0.0 {
-                                    ui.painter().rect_filled(tile_rect, 8.0, theme::glass(0.08));
+                                    ui.painter().rect_filled(tile_rect, 8.0, theme::glass(0.08 * h));
                                 }
 
                                 // 40x40 artwork thumbnail
                                 let art_rect = Rect::from_center_size(pos2(tile_rect.left() + 23.0, tile_rect.center().y), Vec2::splat(40.0));
                                 paint_cover(ui, art_rect, &t.thumbs, 6.0, 1.0);
                                 if h > 0.0 {
-                                    ui.painter().rect_filled(art_rect, 6.0, theme::shade(0.4));
-                                    widgets::play_triangle(ui, art_rect.center(), 6.0, Color32::WHITE);
+                                    ui.painter().rect_filled(art_rect, 6.0, theme::shade(0.4 * h));
+                                    widgets::play_triangle(ui, art_rect.center(), 6.0, theme::with_alpha(Color32::WHITE, h));
                                 }
 
                                 // Title & Subtitle, with the length kept clear at the right edge.
@@ -3179,7 +3195,9 @@ fn artist_top_songs_section(ui: &mut Ui, a: &crate::backend::ArtistPage, acts: &
 
 
 pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
-    if app.artist.as_ref().is_none_or(|a| a.id != id) {
+    let waiting = app.artist.as_ref().is_none_or(|a| a.id != id);
+    reveal_content(ui, ui.scope_id().with("artist"), waiting);
+    if waiting {
         placeholder_artist(app, ui, now);
         return;
     }
@@ -3250,8 +3268,8 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         let r = draw_share.height() * 0.5;
         ui.painter().circle_filled(draw_share.center() + vec2(0.0, 1.0), r, Color32::from_black_alpha(share_shadow));
         let share_fill = theme::mix_color(
-            theme::glass(if share_resp.hovered() { 0.20 } else { 0.12 }),
-            if share_resp.hovered() { Color32::from_black_alpha(26) } else { Color32::from_black_alpha(15) },
+            theme::glass(0.12 + 0.08 * press_share.hover),
+            theme::lerp_color(Color32::from_black_alpha(15), Color32::from_black_alpha(26), press_share.hover),
         );
         ui.painter().circle_filled(draw_share.center(), r, share_fill);
     }
@@ -3275,17 +3293,18 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     let playing = active == Some(true);
     let play_name = if playing { "Pause artist" } else { "Play artist" };
     let play_resp = named(ui.interact(play_rect, ui.scope_id().with("hero_play"), Sense::click()), play_name).on_hover_cursor(egui::CursorIcon::PointingHand);
-    let play_h = play_resp.hovered();
-    let h_val = play_h as u8 as f32;
+    let press = crate::glass::press(ui, &play_resp, play_rect, 0.9);
+    let h_val = press.hover;
     let play_bg = theme::mix_color(
         theme::lerp_color(Color32::from_rgb(0xf2, 0xf2, 0xf6), Color32::WHITE, h_val),
         theme::lerp_color(Color32::from_rgb(0x18, 0x18, 0x1c), Color32::BLACK, h_val),
     );
     let glyph_col = theme::mix_ink(Color32::from_rgb(0x14, 0x14, 0x18), Color32::WHITE);
     // Soft drop shadow
-    ui.painter().circle_filled(play_center + vec2(0.0, 1.5), 24.0, Color32::from_black_alpha(theme::mix_f32(45.0, 25.0) as u8));
-    ui.painter().circle_filled(play_center, 24.0, play_bg);
-    widgets::play_pause_glyph(ui, play_center, 8.5, glyph_col, playing);
+    let radius = press.rect.height() * 0.5;
+    ui.painter().circle_filled(press.rect.center() + vec2(0.0, 1.5), radius, Color32::from_black_alpha(theme::mix_f32(45.0, 25.0) as u8));
+    ui.painter().circle_filled(press.rect.center(), radius, play_bg);
+    widgets::play_pause_transition(ui, play_resp.id.with(id), press.rect.center(), 8.5 * press.scale, glyph_col, playing);
     if play_resp.clicked() {
         if active.is_some() {
             acts.push(Action::TogglePlay);
@@ -3302,22 +3321,20 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     }).filter(|s| !s.is_empty());
     let mut mix_left = play_rect.right() + gap;
     if let Some(sub) = &a.following {
-        let base_label = if spotify {
-            if sub.subscribed { "Following" } else { "Follow" }
-        } else if sub.subscribed {
-            "Subscribed"
-        } else {
-            "Subscribe"
-        };
+        let (off, on) = if spotify { ("Follow", "Following") } else { ("Subscribe", "Subscribed") };
+        let base_label = if sub.subscribed { on } else { off };
         // Spotify's own button is just Follow/Following; the follower count sits in the
         // stats line under the name, so it isn't repeated here.
-        let label = match sub_count.filter(|_| !spotify) {
-            Some(c) => format!("{base_label}  {c}"),
-            None => base_label.to_owned(),
+        let layout = |label: &str| {
+            let text = match sub_count.filter(|_| !spotify) {
+                Some(c) => format!("{label}  {c}"),
+                None => label.to_owned(),
+            };
+            ui.painter().layout_no_wrap(text, theme::semibold(13.5), Color32::PLACEHOLDER)
         };
-        let galley = ui.painter().layout_no_wrap(label.clone(), theme::semibold(13.5), theme::text());
-        let check_w = if sub.subscribed { 20.0 } else { 0.0 };
-        let w = galley.size().x + check_w + 32.0;
+        let (off, on) = (layout(off), layout(on));
+        let k = crate::glass::spring_bool(ui.ctx(), ui.scope_id().with(("following", id)), sub.subscribed, crate::glass::Tuning::SMOOTH).clamp(0.0, 1.0);
+        let w = egui::lerp(off.size().x..=on.size().x, k) + 20.0 * k + 32.0;
         let pill = Rect::from_min_size(pos2(play_center.x + 24.0 + gap, btn_y - 17.0), vec2(w, 34.0));
         mix_left = pill.right() + gap;
         let resp = named(ui.interact(pill, ui.scope_id().with("hero_sub"), Sense::click()), base_label).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -3337,12 +3354,17 @@ pub fn artist(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             );
             ui.painter().rect_filled(draw_pill, 17.0, fill);
         }
-        let mut x = draw_pill.left() + 16.0;
-        if sub.subscribed {
-            widgets::icon_at(ui, pos2(x + 4.0, draw_pill.center().y), icon::CHECK, 14.0 * press.scale, theme::text());
-            x += check_w;
+        let x = draw_pill.left() + 16.0;
+        let cy = draw_pill.center().y;
+        if k > 0.0 {
+            widgets::icon_at(ui, pos2(x + 4.0, cy), icon::CHECK, 14.0 * press.scale, theme::with_alpha(theme::text(), k));
         }
-        ui.painter().galley(pos2(x, draw_pill.center().y - galley.size().y / 2.0), galley, theme::text());
+        let text_x = x + 20.0 * k;
+        for (galley, opacity) in [(off, 1.0 - k), (on, k)] {
+            if opacity > 0.0 {
+                ui.painter().galley(pos2(text_x, cy - galley.size().y / 2.0), galley, theme::with_alpha(theme::text(), opacity));
+            }
+        }
         if resp.clicked() {
             acts.push(Action::SetSubscribed(!sub.subscribed));
         }
@@ -3561,6 +3583,7 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
         return;
     }
     ui.add_space(12.0);
+    let content = egui::Id::unique(("library-content", app.spotify_mode));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
         let tabs: &[(LibTab, &str)] = if app.spotify_mode {
@@ -3569,18 +3592,30 @@ fn library(app: &mut App, ui: &mut Ui, tab: LibTab, now: f64) {
             &[(LibTab::Playlists, "Playlists"), (LibTab::Artists, "Artists"), (LibTab::Albums, "Albums"), (LibTab::Songs, "Liked songs"), (LibTab::History, "Recently played")]
         };
         for &(t, label) in tabs {
-            if chip(ui, label, tab == t).clicked() {
+            if widgets::chip_keyed(ui, label, tab == t, 1.0, content.with(t)).clicked() {
                 // Tabs swap in place (no history entry); the current one refreshes.
                 if tab == t {
                     app.refresh();
                 } else {
                     app.page = Page::Library(t);
+                    let changed = app.page_changed;
                     app.page_loaded();
+                    // Keep the header still and transition just the new tab body.
+                    app.page_changed = changed;
+                    reveal_content(ui, content, true);
                 }
             }
         }
     });
+    let Page::Library(tab) = app.page else { return };
     ui.add_space(12.0);
+    let waiting = match tab {
+        LibTab::History => app.history.is_none(),
+        LibTab::Artists => app.active_artists().is_none(),
+        LibTab::Songs => app.opened(app.active_liked_id()).is_none(),
+        LibTab::Albums | LibTab::Playlists => app.active_library().is_none(),
+    };
+    reveal_content(ui, content, waiting);
     let grid = |ui: &mut Ui, cards: &[Card], acts: &mut Vec<Action>| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(20.0, 22.0);
@@ -4437,7 +4472,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                     let resp = ui.interact(r.expand(GAP / 2.0), ui.scope_id().with(("colour", c.id)), Sense::click());
                     let tip = if c.id == "system" { "System (automatic)" } else { c.name };
                     let resp = widgets::named(resp, tip).on_hover_text(tip).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let h = if resp.hovered() { 1.0 } else { 0.0 };
+                    let h = widgets::hover(&resp);
                     let on = theme::anim_bool(ui.ctx(), resp.id.with("on"), c.id == current, 0.15);
                     let fill = crate::preset::colour_fill(c);
                     ui.painter().circle_filled(r.center(), SIDE / 2.0 - 2.0 + h, fill);
@@ -4466,7 +4501,7 @@ fn settings_appearance(app: &mut App, ui: &mut Ui) {
                 let name = if up { "Larger" } else { "Smaller" };
                 let (r, resp) = ui.allocate_exact_size(vec2(32.0, 30.0), if on { Sense::click() } else { Sense::hover() });
                 let resp = widgets::named(resp, name).on_hover_text(name);
-                let h = if on && resp.hovered() { 1.0 } else { 0.0 };
+                let h = theme::anim_bool(ui.ctx(), resp.id.with("hover"), on && resp.hovered(), 0.18);
                 if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
                     crate::glass::paint(ui, resp.id.with("glass"), r, crate::glass::control(8.0, theme::light(), h, if on { 1.0 } else { 0.55 }));
                 } else {
@@ -4529,11 +4564,9 @@ fn appearance_choice(ui: &mut Ui, mode: theme::Appearance, selected: bool) -> eg
     for y in [8.0, 17.0] {
         p.rect_filled(Rect::from_min_size(sample.min + vec2(30.0, y), vec2(16.0, 4.0)), 2.0, right_ink);
     }
-    let stroke = if selected || response.has_focus() {
-        egui::Stroke::new(2.0, app_accent(ui))
-    } else {
-        egui::Stroke::new(1.0, theme::glass(if response.hovered() { 0.24 } else { 0.12 }))
-    };
+    let on = theme::anim_bool(ui.ctx(), response.id.with("on"), selected || response.has_focus(), 0.2);
+    let edge = theme::glass(0.12 + 0.12 * widgets::hover(&response));
+    let stroke = egui::Stroke::new(1.0 + on, theme::lerp_color(edge, app_accent(ui), on));
     p.rect_stroke(sample.expand(1.0), 6.0, stroke, egui::StrokeKind::Outside);
     p.text(pos2(rect.center().x, rect.bottom() - 11.0), Align2::CENTER_CENTER, mode.label(),
         if selected { theme::semibold(11.0) } else { theme::regular(11.0) }, theme::text());
@@ -4675,13 +4708,8 @@ fn settings_connections(app: &mut App, ui: &mut Ui) {
         };
         let (toggle_rect, toggle_resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
         let toggle_resp = named(toggle_resp, toggle_label).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let toggle_fg = if has_key_err {
-            amber
-        } else if toggle_resp.hovered() {
-            theme::text()
-        } else {
-            theme::text_dim()
-        };
+        let hover = widgets::hover(&toggle_resp);
+        let toggle_fg = if has_key_err { amber } else { theme::lerp_color(theme::text_dim(), theme::text(), hover) };
         let chev = if app.lastfm_custom_open { icon::CHEVRON_UP } else { icon::CHEVRON_DOWN };
         widgets::icon_at(ui, pos2(toggle_rect.left() + 8.0, toggle_rect.center().y), chev, 13.0, toggle_fg);
         ui.painter().text(
@@ -5188,15 +5216,21 @@ fn dropdown_button(ui: &mut Ui, value: &str, width: f32, name: &str) -> egui::Re
     let (rect, resp) = ui.allocate_exact_size(vec2(width, 36.0), Sense::click());
     let resp = widgets::named(resp, name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
-    let h = if resp.hovered() || open { 1.0 } else { 0.0 };
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("hover"), resp.hovered() || open, 0.18);
     if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
         crate::glass::paint(ui, resp.id.with("glass"), rect, crate::glass::control(10.0, theme::light(), h, 1.0));
     } else {
         ui.painter().rect_filled(rect, 10.0, theme::glass(0.08 + 0.05 * h));
     }
     widgets::text_at(ui, pos2(rect.left() + 14.0, rect.center().y - 9.0), value, theme::regular(14.0), theme::text(), rect.width() - 44.0);
-    let glyph = if open { theme::icon::CHEVRON_UP } else { theme::icon::CHEVRON_DOWN };
-    widgets::icon_at(ui, pos2(rect.right() - 18.0, rect.center().y), glyph, 15.0, theme::lerp_color(theme::text_dim(), theme::text(), h));
+    let k = theme::anim_bool(ui.ctx(), resp.id.with("open"), open, 0.2);
+    let ink = theme::lerp_color(theme::text_dim(), theme::text(), h);
+    let at = pos2(rect.right() - 18.0, rect.center().y);
+    for (glyph, opacity) in [(icon::CHEVRON_DOWN, 1.0 - k), (icon::CHEVRON_UP, k)] {
+        if opacity > 0.0 {
+            widgets::icon_at(ui, at, glyph, 15.0, theme::with_alpha(ink, opacity));
+        }
+    }
     resp
 }
 
@@ -5289,7 +5323,7 @@ fn section_fold(ui: &mut Ui, title: &str) -> bool {
         open = !open;
         ui.data_mut(|d| d.insert_persisted(id, open));
     }
-    let h = if resp.hovered() { 1.0 } else { 0.0 };
+    let h = widgets::hover(&resp);
     ui.painter().text(pos2(rect.left() + 2.0, rect.center().y), Align2::LEFT_CENTER, title, theme::bold(20.0), theme::text());
     chevron(ui, pos2(rect.right() - 10.0, rect.center().y), id, open, theme::lerp_color(theme::text_dim(), theme::text(), h));
     ui.add_space(10.0);
@@ -5440,7 +5474,7 @@ fn seconds_slider(ui: &mut Ui, v: &mut u32, range: std::ops::RangeInclusive<u32>
     let value = *v;
     resp.widget_info(|| egui::WidgetInfo::slider(ui.is_enabled(), value as f64, name));
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let h = if resp.hovered() || resp.dragged() { 1.0 } else { 0.0 };
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("hover"), resp.hovered() || resp.dragged(), 0.16);
     let accent = ui.ctx().data(|d| d.get_temp::<Color32>(egui::Id::unique("accent"))).unwrap_or(theme::BLUE);
     let t = (value - lo) as f32 / (hi - lo) as f32;
     let knob = pos2(egui::lerp(track.left()..=track.right(), t), track.center().y);
@@ -5455,6 +5489,30 @@ fn seconds_slider(ui: &mut Ui, v: &mut u32, range: std::ops::RangeInclusive<u32>
 #[cfg(test)]
 mod tests {
     use crate::backend::Collection;
+
+    #[test]
+    fn only_newly_loaded_content_fades_in() {
+        let ctx = egui::Context::default();
+        let frame = |waiting| {
+            let mut opacity = 0.0;
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                ui.set_opacity(0.8);
+                super::reveal_content(ui, ui.scope_id().with("reveal"), waiting);
+                opacity = ui.opacity();
+            });
+            out.textures_delta.clear();
+            opacity
+        };
+        assert_eq!(frame(false), 0.8);
+        assert_eq!(frame(true), 0.8);
+        let initial = frame(false);
+        assert!(initial > 0.0 && initial < 0.8);
+        assert!(frame(false) > initial);
+        for _ in 0..15 {
+            frame(false);
+        }
+        assert_eq!(frame(false), 0.8);
+    }
 
     #[test]
     fn collection_toolbar_moves_only_vertically_to_align_or_clear_playback_controls() {

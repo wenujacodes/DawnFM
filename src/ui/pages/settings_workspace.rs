@@ -395,7 +395,7 @@ fn show(app: &mut App, ui: &mut Ui) {
         egui::Stroke::new(1.0, theme::glass(0.12)),
     );
 
-    let opacity = nav.changed_at.map_or(1.0, |changed| {
+    let opacity = nav.changed_at.filter(|_| !theme::reduced_motion()).map_or(1.0, |changed| {
         let t = ((now - changed) as f32 / TAB_ANIMATION).clamp(0.0, 1.0);
         0.65 + 0.35 * theme::ease_out(t)
     });
