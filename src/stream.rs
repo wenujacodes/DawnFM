@@ -17,6 +17,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
+use anyhow::Context as _;
 use bytes::Bytes;
 
 pub const BLOCK: u64 = 64 * 1024;
@@ -27,6 +28,9 @@ const RETRIES: u32 = 6;
 /// A response that delivers nothing for this long is dead; a slow one that keeps
 /// delivering is fine, however long the block takes.
 const STALL: Duration = Duration::from_secs(10);
+/// Allow one prompt retry for a stalled opening range, then use the normal
+/// timeout so genuinely slow connections still have time to make progress.
+const OPENING_STALL: Duration = Duration::from_secs(2);
 /// With no connection at all, a block waits this long for it to come back before the
 /// usual tries count, asking again every `OFFLINE_POLL`. Playback carries on from what's
 /// buffered and picks up here by itself.
@@ -39,6 +43,7 @@ const MAX_REFRESHES: u32 = 2;
 /// enough to start at once, without holding a whole extra song in memory.
 pub const HEAD_BLOCKS: usize = 8;
 const STARTUP_BUFFER_MS: u64 = 4_000;
+const FAST_START_MS: u64 = 1_500;
 const STARTUP_DEFAULT_BLOCKS: u64 = 2;
 /// Files larger than this (about 6 minutes at 256 kbps: long tracks, mixes, albums in
 /// one video) aren't kept whole. Each reader keeps a window around where it reads,
@@ -213,17 +218,25 @@ impl Shared {
         self.inner.lock_unpoisoned().blocks.iter().all(Option::is_some)
     }
 
+    fn startup_blocks(&self, elapsed: Duration) -> usize {
+        // Start with a smaller cushion only when it arrived at least twice as
+        // fast as real time. Slow and unknown-rate streams keep the full buffer.
+        let ms = if elapsed <= Duration::from_millis(FAST_START_MS / 2) { FAST_START_MS } else { STARTUP_BUFFER_MS };
+        let bytes = self.total.saturating_mul(ms).checked_div(self.duration_ms)
+            .unwrap_or(STARTUP_DEFAULT_BLOCKS * BLOCK);
+        bytes.div_ceil(BLOCK).clamp(1, HEAD_BLOCKS as u64) as usize
+    }
+
     /// Wait for a contiguous head before starting playback from the beginning.
     /// Only completed blocks count, since a partial block can be discarded on retry.
     pub(crate) fn wait_for_startup(&self, mut still_wanted: impl FnMut() -> bool) -> io::Result<()> {
-        let bytes = self.total.saturating_mul(STARTUP_BUFFER_MS).checked_div(self.duration_ms)
-            .unwrap_or(STARTUP_DEFAULT_BLOCKS * BLOCK);
+        let started = std::time::Instant::now();
         let mut inner = self.inner.lock_unpoisoned();
-        let blocks = (bytes.div_ceil(BLOCK).clamp(1, HEAD_BLOCKS as u64) as usize).min(inner.blocks.len());
         loop {
             if !still_wanted() {
                 return Err(io::Error::new(io::ErrorKind::Interrupted, "playback superseded"));
             }
+            let blocks = self.startup_blocks(started.elapsed()).min(inner.blocks.len());
             if inner.blocks[..blocks].iter().all(Option::is_some) {
                 return Ok(());
             }
@@ -506,6 +519,7 @@ async fn download_with(http: reqwest::Client, url: String, ua: String, shared: A
                 };
                 let (a, b) = shared.range(idx);
                 let mut attempt = 0;
+                let mut fast_retry = idx < HEAD_BLOCKS && ranging == Ranging::Query;
                 let mut outage = Outage::default();
                 loop {
                     if shared.inner.lock_unpoisoned().cancelled {
@@ -525,7 +539,10 @@ async fn download_with(http: reqwest::Client, url: String, ua: String, shared: A
                         Err(anyhow::anyhow!("simulated network failure"))
                     } else {
                         match ranging {
-                            Ranging::Query => fetch(&client, &format!("{url}&range={a}-{b}"), &ua, b - a + 1, &sink).await,
+                            Ranging::Query => {
+                                let stall = if fast_retry { OPENING_STALL } else { STALL };
+                                fetch(&client, &format!("{url}&range={a}-{b}"), &ua, b - a + 1, &sink, stall).await
+                            }
                             Ranging::Header => fetch_range(&client, &url, &ua, a, b, &shared, &sink).await,
                         }
                     };
@@ -538,6 +555,12 @@ async fn download_with(http: reqwest::Client, url: String, ua: String, shared: A
                             break;
                         }
                         Err(_e) if shared.inner.lock_unpoisoned().cancelled => return,
+                        Err(e) if fast_retry && e.is::<tokio::time::error::Elapsed>() => {
+                            // Do not wait on a connectivity probe for a single slow
+                            // range. Other workers may still be receiving audio.
+                            fast_retry = false;
+                            log::debug!("opening range {a}-{b} stalled; retrying once immediately");
+                        }
                         Err(e) if is_forbidden(&e) => {
                             if let Some(trial_key) = active_trial.lock_unpoisoned().take() {
                                 crate::proxy::end_ipv4_trial(&trial_key, false);
@@ -636,16 +659,17 @@ pub fn init_dev_hooks() {
 }
 
 /// Fetch `expect` bytes, handing each piece to `sink` as it arrives.
-async fn fetch(http: &reqwest::Client, url: &str, ua: &str, expect: u64, sink: &(dyn Fn(&[u8]) + Sync)) -> anyhow::Result<()> {
-    let stalled = || anyhow::anyhow!("no data for {} s", STALL.as_secs());
+async fn fetch(http: &reqwest::Client, url: &str, ua: &str, expect: u64, sink: &(dyn Fn(&[u8]) + Sync), stall: Duration) -> anyhow::Result<()> {
+    let stalled = || format!("no data for {} s", stall.as_secs());
     // Errors leave the URL out: it carries the client's IP address and signatures (logs).
-    let mut resp = tokio::time::timeout(STALL, http.get(url).header("User-Agent", ua).send())
+    let mut resp = tokio::time::timeout(stall, http.get(url).header("User-Agent", ua).send())
         .await
-        .map_err(|_| stalled())?
+        .with_context(stalled)?
         .and_then(reqwest::Response::error_for_status)
         .map_err(reqwest::Error::without_url)?;
     let mut got = 0u64;
-    while let Some(chunk) = tokio::time::timeout(STALL, resp.chunk()).await.map_err(|_| stalled())?.map_err(reqwest::Error::without_url)? {
+    while let Some(chunk) = tokio::time::timeout(stall, resp.chunk()).await
+        .with_context(stalled)?.map_err(reqwest::Error::without_url)? {
         anyhow::ensure!(got + chunk.len() as u64 <= expect, "long read: more than {expect} bytes");
         got += chunk.len() as u64;
         sink(&chunk);
@@ -1032,11 +1056,23 @@ impl rodio::Source for PcmSource {
 mod tests {
     use super::*;
 
-    /// A reader takes a block's first bytes while the rest is still on its way, and a
-    /// retry that starts the block over hands out the same bytes again.
+    #[test]
+    fn fast_start_needs_less_audio_but_slow_or_unknown_streams_keep_their_cushion() {
+        let fast = Duration::from_millis(100);
+        let slow = Duration::from_secs(1);
+        let song = Shared::new(60 * BLOCK, 120_000, None, Format::Aac, None, false);
+        assert_eq!(song.startup_blocks(fast), 1);
+        assert_eq!(song.startup_blocks(slow), 2);
+        let unknown = Shared::new(60 * BLOCK, 0, None, Format::Opus, None, false);
+        assert_eq!(unknown.startup_blocks(fast), STARTUP_DEFAULT_BLOCKS as usize);
+        let lossless = Shared::new(240 * BLOCK, 120_000, None, Format::File { hint: "flac", mime: None }, None, false);
+        assert_eq!(lossless.startup_blocks(fast), 3);
+        assert_eq!(lossless.startup_blocks(slow), HEAD_BLOCKS);
+    }
+
     #[test]
     fn startup_waits_for_completed_contiguous_blocks() {
-        let shared = Shared::new(4 * BLOCK, 8_000, None, Format::Aac, None, true);
+        let shared = Shared::new(4 * BLOCK, 0, None, Format::Aac, None, true);
         let (buffered, ready) = std::sync::mpsc::channel();
         let (waiting, entered) = std::sync::mpsc::sync_channel(0);
         let stream = shared.clone();
@@ -1059,6 +1095,29 @@ mod tests {
         shared.complete(0);
         ready.recv_timeout(Duration::from_secs(1)).unwrap().unwrap();
         worker.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stalled_opening_range_retries_before_the_normal_timeout() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/audio?x=1", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let mut request = [0; 1024];
+            let (mut stalled, _) = listener.accept().await.unwrap();
+            stalled.read(&mut request).await.unwrap();
+            stalled.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nab").await.unwrap();
+            let (mut retry, _) = listener.accept().await.unwrap();
+            retry.read(&mut request).await.unwrap();
+            retry.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd").await.unwrap();
+        });
+        let http = reqwest::Client::builder().no_proxy().build().unwrap();
+        let shared = Shared::new(4, 1_000, None, Format::Aac, None, false);
+        let online: Online = Arc::new(|| panic!("first stall should retry without an offline check"));
+        let fetch = download_with(http, url, "test".into(), shared.clone(), None, Ranging::Query, online);
+        tokio::time::timeout(STALL / 2, fetch).await.unwrap();
+        server.await.unwrap();
+        assert_eq!(shared.bytes().unwrap(), b"abcd");
     }
 
     /// Serves `range=a-b` from `data`, hanging up on the first `drops` connections.
@@ -1219,6 +1278,8 @@ mod tests {
         assert_eq!(shared.download_bytes(), (BLOCK + 8, Some(BLOCK + 8)));
     }
 
+    /// A reader takes a block's first bytes while the rest is still on its way, and a
+    /// retry that starts the block over hands out the same bytes again.
     #[test]
     fn reads_a_block_as_it_arrives() {
         let total = BLOCK + 10;

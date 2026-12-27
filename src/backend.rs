@@ -690,8 +690,10 @@ const PREFETCH_SONG_WAIT: std::time::Duration = std::time::Duration::from_secs(2
 /// How long playback waits for the hi-res sources before falling back to YouTube. A cold
 /// addon mints a lossless URL in a few seconds, and every source is asked at once.
 const HIRES_WAIT: std::time::Duration = std::time::Duration::from_millis(2000);
-/// Wait before starting a fallback resolve in parallel when the primary source stalls.
-const HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Give Premium audio its existing head start and keep batch downloads conservative.
+const DEFAULT_HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(1500);
+/// Equivalent public formats can race sooner during playback and prefetch.
+const PLAYBACK_HEDGE_DELAY: std::time::Duration = std::time::Duration::from_millis(450);
 
 #[derive(Clone)]
 pub struct Backend {
@@ -2208,8 +2210,8 @@ impl Backend {
                 }
             } else {
                 let primary = self.resolve_verified(Source::WebMusic, video_id, quality.aac_itags());
-                match hedge_resolve(HEDGE_DELAY, primary, || {
-                    log::info!("{video_id}: WebMusic slow (>{}ms); racing visionOS alongside", HEDGE_DELAY.as_millis());
+                match hedge_resolve(DEFAULT_HEDGE_DELAY, primary, || {
+                    log::info!("{video_id}: WebMusic slow (>{}ms); racing visionOS alongside", DEFAULT_HEDGE_DELAY.as_millis());
                     self.resolve_verified(Source::VisionOs, video_id, quality.public_itags(false))
                 })
                 .await
@@ -2220,14 +2222,17 @@ impl Backend {
                 }
             }
         }
+        let mut raced_vr = false;
         let vision_res = if is_q(Source::VisionOs) {
             Err(anyhow::anyhow!("visionOS quarantined for {video_id}"))
         } else if is_q(Source::AndroidVr) {
             self.resolve_verified(Source::VisionOs, video_id, quality.public_itags(download)).await.map(|s| (true, s))
         } else {
             let primary = self.resolve_verified(Source::VisionOs, video_id, quality.public_itags(download));
-            hedge_resolve(HEDGE_DELAY, primary, || {
-                log::info!("{video_id}: visionOS slow (>{}ms); racing ANDROID_VR alongside", HEDGE_DELAY.as_millis());
+            let delay = if download { DEFAULT_HEDGE_DELAY } else { PLAYBACK_HEDGE_DELAY };
+            hedge_resolve(delay, primary, || {
+                raced_vr = true;
+                log::debug!("{video_id}: visionOS slow (>{}ms); racing ANDROID_VR alongside", delay.as_millis());
                 self.resolve_verified(Source::AndroidVr, video_id, quality.public_itags(download))
             })
             .await
@@ -2240,7 +2245,7 @@ impl Backend {
                 if is_transport_error(&e) {
                     crate::proxy::rebuild_http();
                 }
-                if !needs_account(&e) && !is_q(Source::AndroidVr) {
+                if !raced_vr && !needs_account(&e) && !is_q(Source::AndroidVr) {
                     log::info!("{video_id}: trying ANDROID_VR ({e:#})");
                     match self.resolve_verified(Source::AndroidVr, video_id, quality.public_itags(download)).await {
                         Ok(s) => return Ok(self.remember_verified(video_id, quality, download, Source::AndroidVr, s)),
