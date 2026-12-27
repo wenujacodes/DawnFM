@@ -577,7 +577,7 @@ pub fn header_meta(c: &crate::backend::Collection) -> String {
     parts.join(" · ")
 }
 
-fn circle_play(ui: &mut Ui, playing: bool) -> egui::Response {
+fn circle_play(ui: &mut Ui, key: &str, playing: bool) -> egui::Response {
     let label = if playing { t!("pause") } else { t!("play") };
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
     let resp = named(resp, &label).on_hover_text(&label).on_hover_cursor(egui::CursorIcon::PointingHand);
@@ -593,63 +593,321 @@ fn circle_play(ui: &mut Ui, playing: bool) -> egui::Response {
     let shadow_alpha = theme::mix_f32(42.0 + 14.0 * press.hover, 25.0 + 10.0 * press.hover) as u8;
     ui.painter().circle_filled(draw_r.center() + vec2(0.0, 1.5), r, Color32::from_black_alpha(shadow_alpha));
     ui.painter().circle_filled(draw_r.center(), r, bg);
-    let glyph = if playing { super::glyphs::PAUSE } else { super::glyphs::PLAY };
-    super::glyphs::draw(ui, draw_r.center(), 18.5 * press.scale, glyph, fg);
+    let morph = crate::glass::spring_bool(ui.ctx(), resp.id.with("play-morph").with(key), playing, crate::glass::Tuning::SNAP).clamp(0.0, 1.0);
+    let c = draw_r.center();
+    let size = 18.5 * press.scale;
+    if morph < 1.0 {
+        super::glyphs::draw(ui, c, size, super::glyphs::PLAY, theme::with_alpha(fg, 1.0 - morph));
+    }
+    if morph > 0.0 {
+        super::glyphs::draw(ui, c, size, super::glyphs::PAUSE, theme::with_alpha(fg, morph));
+    }
     resp
 }
 
-pub fn circle_action(ui: &mut Ui, glyph: CircleGlyph, name: &str, active: bool) -> egui::Response {
-    // Same 38 px height as the Play pill beside it, so the row shares one centre line.
+struct CircleButton {
+    resp: egui::Response,
+    press: crate::glass::PressEffect,
+    rect: Rect,
+    hover: f32,
+}
+
+/// Shared 38 px circular glass button: layout, hover styling and press response.
+fn circle_button(ui: &mut Ui, name: &str) -> CircleButton {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
     let resp = named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     let press = crate::glass::press(ui, &resp, rect, 1.0);
-    let h = if open { 1.0 } else { press.hover };
+    let hover = if open { 1.0 } else { press.hover };
     let draw_r = press.rect;
     let light = theme::light();
 
     // Liquid Glass fill (with soft fallback when not on OpenGL)
     if crate::renderer::active() == crate::renderer::Renderer::OpenGl {
-        let mut style = crate::glass::control(crate::glass::Corner::Capsule, light, h, 1.0);
+        let mut style = crate::glass::control(crate::glass::Corner::Capsule, light, hover, 1.0);
         press.apply(&mut style);
         crate::glass::paint(ui, resp.id.with("blur"), draw_r, style);
     } else {
-        let shadow_alpha = theme::mix_f32(42.0 + 14.0 * h, 25.0 + 10.0 * h) as u8;
+        let shadow_alpha = theme::mix_f32(42.0 + 14.0 * hover, 25.0 + 10.0 * hover) as u8;
         let r = draw_r.height() * 0.5;
         ui.painter().circle_filled(draw_r.center() + vec2(0.0, 1.5), r, Color32::from_black_alpha(shadow_alpha));
         let fill = theme::mix_color(
-            theme::glass(0.12 + 0.08 * h),
-            theme::lerp_color(Color32::from_black_alpha(15), Color32::from_black_alpha(28), h),
+            theme::glass(0.12 + 0.08 * hover),
+            theme::lerp_color(Color32::from_black_alpha(15), Color32::from_black_alpha(28), hover),
         );
         ui.painter().circle_filled(draw_r.center(), r, fill);
     }
+    CircleButton { resp, press, rect: draw_r, hover }
+}
 
-    let dark_fg = theme::lerp_color(Color32::from_white_alpha(225), Color32::WHITE, h.max(active as u8 as f32));
-    let color = theme::mix_ink(dark_fg, Color32::from_rgb(0x18, 0x14, 0x1c));
-    let c = draw_r.center();
+impl CircleButton {
+    fn center(&self) -> egui::Pos2 {
+        self.rect.center()
+    }
+
+    fn scale(&self) -> f32 {
+        self.press.scale
+    }
+}
+
+fn circle_ink(hover: f32, active: f32) -> Color32 {
+    let dark_fg = theme::lerp_color(Color32::from_white_alpha(225), Color32::WHITE, hover.max(active));
+    theme::mix_ink(dark_fg, Color32::from_rgb(0x18, 0x14, 0x1c))
+}
+
+fn paint_circle_active_tint(ui: &Ui, rect: Rect, accent: Color32, amount: f32) {
+    if amount <= 0.001 {
+        return;
+    }
+    let r = rect.height() * 0.5;
+    ui.painter().circle_filled(rect.center(), r, theme::with_alpha(accent, 0.16 * amount));
+}
+
+pub fn circle_action(ui: &mut Ui, glyph: CircleGlyph, name: &str, active: bool) -> egui::Response {
+    circle_action_keyed(ui, "", glyph, name, active)
+}
+
+fn circle_action_keyed(ui: &mut Ui, key: &str, glyph: CircleGlyph, name: &str, active: bool) -> egui::Response {
+    let b = circle_button(ui, name);
+    let accent = app_accent(ui);
+    let on = crate::glass::spring_bool(ui.ctx(), b.resp.id.with("active").with(key), active, crate::glass::Tuning::SNAP).clamp(0.0, 1.0);
+    paint_circle_active_tint(ui, b.rect, accent, on);
+    let color = theme::lerp_color(circle_ink(b.hover, on), accent, on);
+    let c = b.center();
+    let s = b.scale();
     match glyph {
-        CircleGlyph::Char(g) => widgets::icon_at(ui, c, g, 16.0 * press.scale, color),
+        CircleGlyph::Char(g) => widgets::icon_at(ui, c, g, 16.0 * s, color),
         CircleGlyph::Plus => {
-            let half = 5.0 * press.scale;
+            let half = 5.0 * s;
             let stroke = egui::Stroke::new(1.8, color);
             ui.painter().line_segment([pos2(c.x - half, c.y), pos2(c.x + half, c.y)], stroke);
             ui.painter().line_segment([pos2(c.x, c.y - half), pos2(c.x, c.y + half)], stroke);
         }
         CircleGlyph::More => {
             for i in -1..=1 {
-                ui.painter().circle_filled(c + vec2(i as f32 * 5.2 * press.scale, 0.0), 1.8 * press.scale, color);
+                ui.painter().circle_filled(c + vec2(i as f32 * 5.2 * s, 0.0), 1.8 * s, color);
             }
         }
     }
-    resp
+    b.resp
+}
+
+/// Draw a check mark from `a` to `b` to `c`, revealing it over `progress` (0..1).
+fn draw_check(ui: &Ui, a: egui::Pos2, b: egui::Pos2, c: egui::Pos2, color: Color32, progress: f32) {
+    let p = progress.clamp(0.0, 1.0);
+    if p <= 0.0 {
+        return;
+    }
+    let l1 = (b - a).length();
+    let l2 = (c - b).length();
+    let mut left = (l1 + l2) * p;
+    let stroke = egui::Stroke::new(1.8, color);
+    if left <= l1 {
+        let end = a + (b - a) * (left / l1.max(0.001));
+        ui.painter().line_segment([a, end], stroke);
+        return;
+    }
+    ui.painter().line_segment([a, b], stroke);
+    left -= l1;
+    let end = b + (c - b) * (left / l2.max(0.001)).clamp(0.0, 1.0);
+    ui.painter().line_segment([b, end], stroke);
+}
+
+/// Save-to-library button: the plus shrinks away as the check draws in.
+fn save_action(ui: &mut Ui, key: &str, saved: bool, name: &str) -> egui::Response {
+    let b = circle_button(ui, name);
+    let accent = app_accent(ui);
+    let on = crate::glass::spring_bool(ui.ctx(), b.resp.id.with("saved").with(key), saved, crate::glass::Tuning::SNAP).clamp(0.0, 1.0);
+    paint_circle_active_tint(ui, b.rect, accent, on);
+    let color = theme::lerp_color(circle_ink(b.hover, on), accent, on);
+    let c = b.center();
+    let s = b.scale();
+    let plus = 1.0 - on;
+    if plus > 0.001 {
+        let half = 5.0 * s * (1.0 - 0.22 * on);
+        let stroke = egui::Stroke::new(1.8, theme::with_alpha(color, plus));
+        ui.painter().line_segment([pos2(c.x - half, c.y), pos2(c.x + half, c.y)], stroke);
+        ui.painter().line_segment([pos2(c.x, c.y - half), pos2(c.x, c.y + half)], stroke);
+    }
+    if on > 0.001 {
+        let a = c + vec2(-4.2, 0.4) * s;
+        let mid = c + vec2(-1.3, 3.3) * s;
+        let end = c + vec2(4.5, -3.5) * s;
+        draw_check(ui, a, mid, end, color, theme::ease_out(on));
+    }
+    b.resp
+}
+
+/// Active download progress for a collection, gathered from the download manager.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CollectionDownload {
+    /// Overall fraction, or `None` while sizes aren't known yet.
+    pub fraction: Option<f32>,
+}
+
+impl CollectionDownload {
+    fn percent(self) -> Option<u8> {
+        self.fraction.map(|f| (f * 100.0).round().clamp(0.0, 100.0) as u8)
+    }
+}
+
+fn collection_download_progress(
+    title: &str,
+    tracks: &[Track],
+    batches: &[crate::downloads::DownloadBatchProgress],
+    singles: &[crate::downloads::DownloadProgress],
+) -> Option<CollectionDownload> {
+    if tracks.is_empty() {
+        return None;
+    }
+    let ids: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+    let by_items = batches.iter().find(|b| b.items.iter().any(|item| ids.contains(item.track.id.as_str())));
+    let by_title = batches.iter().find(|b| b.title == title && b.items.is_empty());
+    if let Some(batch) = by_items.or(by_title) {
+        let total = batch.total.max(1) as f32;
+        let known = batch.done > 0 || batch.items.iter().any(|item| item.fraction.is_some());
+        let fraction = known.then(|| {
+            let partial: f32 = batch.items.iter().map(|item| item.fraction.unwrap_or(0.0)).sum();
+            ((batch.done as f32 + partial) / total).clamp(0.0, 1.0)
+        });
+        return Some(CollectionDownload { fraction });
+    }
+    let active: Vec<&crate::downloads::DownloadProgress> = singles
+        .iter()
+        .filter(|item| ids.contains(item.track.id.as_str()))
+        .collect();
+    if active.is_empty() {
+        return None;
+    }
+    let known = active.iter().any(|item| item.fraction.is_some());
+    let fraction = known.then(|| {
+        let partial: f32 = active.iter().map(|item| item.fraction.unwrap_or(0.0)).sum();
+        (partial / active.len() as f32).clamp(0.0, 1.0)
+    });
+    Some(CollectionDownload { fraction })
+}
+
+fn draw_progress_arc(ui: &Ui, center: egui::Pos2, radius: f32, start: f32, end: f32, stroke: egui::Stroke) {
+    if end <= start {
+        return;
+    }
+    let sweep = end - start;
+    let steps = ((sweep / std::f32::consts::TAU) * 36.0).ceil().max(2.0) as usize;
+    let points: Vec<egui::Pos2> = (0..=steps)
+        .map(|i| {
+            let a = start + sweep * i as f32 / steps as f32;
+            center + vec2(a.cos(), a.sin()) * radius
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(points, stroke));
+}
+
+/// Collection download button: shows a progress ring while downloads are active.
+fn download_action(
+    ui: &mut Ui,
+    key: &str,
+    folder: bool,
+    name: &str,
+    download: Option<CollectionDownload>,
+) -> egui::Response {
+    let b = circle_button(ui, name);
+    let ctx = ui.ctx();
+    let accent = app_accent(ui);
+    let active = crate::glass::spring_bool(ctx, b.resp.id.with("dl-active").with(key), download.is_some(), crate::glass::Tuning::SNAP).clamp(0.0, 1.0);
+    let folder_k = crate::glass::spring_bool(ctx, b.resp.id.with("dl-folder").with(key), folder && download.is_none(), crate::glass::Tuning::SNAP).clamp(0.0, 1.0);
+    paint_circle_active_tint(ui, b.rect, accent, active);
+    let color = theme::lerp_color(circle_ink(b.hover, active), accent, active);
+    let c = b.center();
+    let s = b.scale();
+
+    let frac_id = b.resp.id.with("dl-last-frac").with(key);
+    if let Some(fraction) = download.and_then(|d| d.fraction) {
+        ctx.data_mut(|d| d.insert_temp(frac_id, fraction.clamp(0.0, 1.0)));
+    }
+    let last_fraction: Option<f32> = ctx.data(|d| d.get_temp(frac_id));
+
+    if active > 0.001 {
+        let radius = 17.0 * s;
+        ui.painter().circle_stroke(c, radius, egui::Stroke::new(1.6, theme::glass(0.18 * active)));
+        let arc_color = theme::with_alpha(accent, active);
+        let unknown = download.is_some_and(|d| d.fraction.is_none());
+        if unknown {
+            let now = ui.input(|i| i.time) as f32;
+            let start = (now * 3.4) % std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
+            draw_progress_arc(ui, c, radius, start, start + std::f32::consts::TAU * 0.27, egui::Stroke::new(1.8, arc_color));
+            ctx.request_repaint_after(std::time::Duration::from_millis(33));
+        } else {
+            let target = download.and_then(|d| d.fraction).or(last_fraction).unwrap_or(0.0).clamp(0.0, 1.0);
+            let f = crate::glass::spring(ctx, b.resp.id.with("dl-frac").with(key), target, crate::glass::Tuning::SNAP).clamp(0.0, 1.0);
+            let start = -std::f32::consts::FRAC_PI_2;
+            if f > 0.005 {
+                draw_progress_arc(ui, c, radius, start, start + std::f32::consts::TAU * f, egui::Stroke::new(1.8, arc_color));
+            }
+            if download.is_some() {
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+    }
+
+    let icon_size = 16.0 * s;
+    if folder_k < 1.0 {
+        let a = 1.0 - folder_k;
+        widgets::icon_at(ui, c, icon::DOWNLOAD, icon_size * (1.0 - 0.18 * folder_k), theme::with_alpha(color, a));
+    }
+    if folder_k > 0.0 {
+        widgets::icon_at(ui, c, icon::FOLDER_OPEN, icon_size * (0.82 + 0.18 * folder_k), theme::with_alpha(color, folder_k));
+    }
+    b.resp
 }
 
 /// A page's main Play button. Shows Pause while this page's album / playlist / artist
 /// is playing, and toggles instead of restarting when it's already loaded.
 pub fn play_pill(ui: &mut Ui, acts: &mut Vec<Action>, target: &Target, tracks: &[Track]) -> egui::Response {
     let active = widgets::active_state(ui, target);
-    let (label, glyph) = if active == Some(true) { (t!("pause"), icon::PAUSE) } else { (t!("play"), icon::PLAY) };
-    let resp = pill(ui, &label, Some(glyph), true);
+    let playing = active == Some(true);
+    let play_label = t!("play");
+    let pause_label = t!("pause");
+    let label = if playing { pause_label.clone() } else { play_label.clone() };
+    let font = theme::semibold(14.0);
+    let play_text = ui.painter().layout_no_wrap(play_label, font.clone(), Color32::PLACEHOLDER);
+    let pause_text = ui.painter().layout_no_wrap(pause_label, font, Color32::PLACEHOLDER);
+    let icon_w = 24.0;
+    let play_w = play_text.size().x + icon_w + 36.0;
+    let pause_w = pause_text.size().x + icon_w + 36.0;
+    let morph_id = ui.next_auto_id().with("play-pill").with(target.id());
+    let morph = crate::glass::spring_bool(ui.ctx(), morph_id, playing, crate::glass::Tuning::SMOOTH);
+    let width = egui::lerp(play_w..=pause_w, morph.clamp(0.0, 1.0));
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 38.0), Sense::click());
+    let resp = named(resp, &label).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let h = theme::anim_bool(ui.ctx(), resp.id.with("h"), resp.hovered(), 0.15);
+    let bg = theme::mix_color(
+        theme::lerp_color(Color32::from_white_alpha(240), Color32::WHITE, h),
+        theme::lerp_color(Color32::from_rgb(0x28, 0x24, 0x2c), Color32::from_rgb(0x18, 0x14, 0x1c), h),
+    );
+    let fg = theme::mix_ink(Color32::from_rgb(0x18, 0x14, 0x1c), Color32::WHITE);
+    let press = crate::glass::press(ui, &resp, rect, 1.0);
+    let draw_r = press.rect;
+    let radius = draw_r.height() / 2.0;
+    let shadow_alpha = theme::mix_f32(42.0 + 14.0 * press.hover, 25.0 + 10.0 * press.hover) as u8;
+    ui.painter().rect_filled(draw_r.translate(vec2(0.0, 1.5)), radius, Color32::from_black_alpha(shadow_alpha));
+    ui.painter().rect_filled(draw_r, radius, bg);
+
+    let t = morph.clamp(0.0, 1.0);
+    let icon_center = pos2(draw_r.left() + 18.0 + 8.0, draw_r.center().y);
+    let glyph_size = 18.5 * press.scale;
+    if t < 1.0 {
+        super::glyphs::draw(ui, icon_center, glyph_size, super::glyphs::PLAY, theme::with_alpha(fg, 1.0 - t));
+    }
+    if t > 0.0 {
+        super::glyphs::draw(ui, icon_center, glyph_size, super::glyphs::PAUSE, theme::with_alpha(fg, t));
+    }
+    let text_x = draw_r.left() + 18.0 + icon_w;
+    if t < 1.0 {
+        ui.painter().galley(pos2(text_x, draw_r.center().y - play_text.size().y / 2.0), play_text, theme::with_alpha(fg, 1.0 - t));
+    }
+    if t > 0.0 {
+        ui.painter().galley(pos2(text_x, draw_r.center().y - pause_text.size().y / 2.0), pause_text, theme::with_alpha(fg, t));
+    }
     if resp.clicked() {
         if active.is_some() {
             acts.push(Action::TogglePlay);
@@ -2169,8 +2427,10 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
     };
     let show_mix = !app.spotify_mode && is_album && !crate::spotify::is_spotify_id(id) && save_id.is_some();
     let play_active = widgets::active_state(ui, &target);
-    let play_label = if play_active == Some(true) { t!("pause") } else { t!("play") };
-    let play_pill_w = ui.painter().layout_no_wrap(play_label.to_string(), theme::semibold(14.0), Color32::PLACEHOLDER).size().x + 60.0;
+    let play_font = theme::semibold(14.0);
+    let compact_play_w = ui.painter().layout_no_wrap(t!("play"), play_font.clone(), Color32::PLACEHOLDER).size().x + 60.0;
+    let compact_pause_w = ui.painter().layout_no_wrap(t!("pause"), play_font, Color32::PLACEHOLDER).size().x + 60.0;
+    let play_pill_w = compact_play_w.max(compact_pause_w);
     let mix_pill_w = if show_mix {
         ui.painter().layout_no_wrap("Mix".to_owned(), theme::semibold(14.0), Color32::PLACEHOLDER).size().x + 60.0
     } else {
@@ -2253,12 +2513,12 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing = vec2(if round_actions { 8.0 } else { 10.0 }, 0.0);
                 let shuffling = app.queue_source.as_ref() == Some(&target) && app.queue.shuffle_enabled();
-                let shuf_resp = circle_action(ui, CircleGlyph::Char(icon::SHUFFLE), &t!("shuffle"), shuffling);
+                let shuf_resp = circle_action_keyed(ui, id, CircleGlyph::Char(icon::SHUFFLE), &t!("shuffle"), shuffling);
                 if shuf_resp.clicked() && !tracks.is_empty() {
                     acts.push(Action::PlayCollection(target.clone(), true));
                 }
                 let play = if round_actions {
-                    let r = circle_play(ui, play_active == Some(true));
+                    let r = circle_play(ui, id, play_active == Some(true));
                     if r.clicked() {
                         if play_active.is_some() {
                             acts.push(Action::TogglePlay);
@@ -2275,7 +2535,7 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     && let Some(playlist_id) = save_id.as_deref()
                 {
                     let mix = if round_actions {
-                        circle_action(ui, CircleGlyph::Char(icon::RADIO), "Mix", false)
+                        circle_action_keyed(ui, id, CircleGlyph::Char(icon::RADIO), "Mix", false)
                     } else {
                         pill(ui, "Mix", Some(icon::RADIO), false)
                     };
@@ -2285,30 +2545,39 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
                     }
                 }
                 if let Some(save_id) = save_id.clone() {
-                    let glyph = if saved { CircleGlyph::Char(icon::CHECK) } else { CircleGlyph::Plus };
                     let tip = if saved { "Remove from library" } else { "Add to library" };
-                    let add_resp = circle_action(ui, glyph, tip, saved);
+                    let add_resp = save_action(ui, id, saved, tip);
                     controls = controls.union(add_resp.rect);
                     if add_resp.clicked() {
                         acts.push(Action::SaveCollection(save_id, !saved));
                     }
                 }
                 if !tracks.is_empty() {
-                    let (glyph, label) = if all_downloaded && !more {
-                        (
-                            icon::FOLDER_OPEN,
-                            if is_album { "Show downloaded album in folder" } else { "Show downloaded playlist in folder" },
-                        )
+                    let download_activity = collection_download_progress(
+                        &c.title,
+                        tracks,
+                        &crate::downloads::active_batches(),
+                        &crate::downloads::active_singles(),
+                    );
+                    let folder = all_downloaded && !more;
+                    let label = if let Some(active) = download_activity {
+                        match active.percent() {
+                            Some(pct) => format!("Downloading · {pct}% · View downloads"),
+                            None => "Downloading… · View downloads".to_owned(),
+                        }
+                    } else if folder {
+                        if is_album { "Show downloaded album in folder" } else { "Show downloaded playlist in folder" }.to_owned()
+                    } else if is_album {
+                        "Download album".to_owned()
                     } else {
-                        (
-                            icon::DOWNLOAD,
-                            if is_album { "Download album" } else { "Download playlist" },
-                        )
+                        "Download playlist".to_owned()
                     };
-                    let download = circle_action(ui, CircleGlyph::Char(glyph), label, false);
+                    let download = download_action(ui, id, folder && download_activity.is_none(), &label, download_activity);
                     controls = controls.union(download.rect);
                     if download.clicked() {
-                        if all_downloaded && !more {
+                        if download_activity.is_some() {
+                            acts.push(Action::Go(Page::Downloads));
+                        } else if folder {
                             crate::downloads::open_folder();
                         } else if more {
                             acts.push(if is_album {
@@ -5415,5 +5684,137 @@ mod tests {
         assert!(!super::collection_round_buttons(450.0, 316.0));
         assert!(super::collection_search_icon_only(520.0, 150.0));
         assert!(!super::collection_search_icon_only(900.0, 150.0));
+    }
+
+    fn download_test_track(id: &str) -> crate::model::Track {
+        crate::model::Track {
+            id: id.into(),
+            title: id.into(),
+            artists: Vec::new(),
+            album: None,
+            duration: None,
+            thumbs: Vec::new(),
+            track_nr: None,
+            plays: None,
+            music_video: false,
+            explicit: false,
+        }
+    }
+
+    fn download_progress(id: &str, fraction: Option<f32>) -> crate::downloads::DownloadProgress {
+        crate::downloads::DownloadProgress {
+            track: download_test_track(id),
+            fraction,
+            bytes: 0,
+            total_bytes: None,
+            batch_id: None,
+        }
+    }
+
+    #[test]
+    fn collection_download_progress_tracks_batches_and_singles() {
+        use crate::downloads::{DownloadBatchProgress, DownloadProgress};
+        let tracks = vec![download_test_track("t1"), download_test_track("t2"), download_test_track("t3")];
+        assert_eq!(super::collection_download_progress("Album", &[], &[], &[]), None);
+        assert_eq!(super::collection_download_progress("Album", &tracks, &[], &[]), None);
+
+        // A batch matching this collection reports completed tracks plus partial items.
+        let batch = DownloadBatchProgress {
+            id: 7,
+            title: "Other title".into(),
+            total: 4,
+            done: 1,
+            items: vec![download_progress("t2", Some(0.5)), download_progress("t3", None)],
+        };
+        let progress = super::collection_download_progress("Album", &tracks, std::slice::from_ref(&batch), &[]).expect("batch active");
+        assert_eq!(progress.fraction, Some(1.5 / 4.0));
+        assert_eq!(progress.percent(), Some(38));
+
+        // A freshly started batch without size information is still active.
+        let preparing = DownloadBatchProgress {
+            id: 8,
+            title: "Album".into(),
+            total: 3,
+            done: 0,
+            items: Vec::new(),
+        };
+        let progress = super::collection_download_progress("Album", &tracks, &[preparing], &[]).expect("preparing batch");
+        assert_eq!(progress.fraction, None);
+        assert_eq!(progress.percent(), None);
+
+        // Batches for another collection and unrelated singles are ignored.
+        let foreign = DownloadBatchProgress {
+            id: 9,
+            title: "Album".into(),
+            total: 2,
+            done: 0,
+            items: vec![download_progress("elsewhere", Some(0.4))],
+        };
+        let other_single: DownloadProgress = download_progress("elsewhere", Some(0.9));
+        assert_eq!(super::collection_download_progress("Album", &tracks, &[foreign], &[other_single]), None);
+
+        // Single-track downloads belonging to the collection average their progress.
+        let singles = vec![download_progress("t1", Some(0.25)), download_progress("t2", None), download_progress("elsewhere", Some(1.0))];
+        let progress = super::collection_download_progress("Album", &tracks, &[], &singles).expect("singles active");
+        assert_eq!(progress.fraction, Some(0.125));
+        let unknown = vec![download_progress("t3", None)];
+        assert_eq!(super::collection_download_progress("Album", &tracks, &[], &unknown).unwrap().fraction, None);
+    }
+
+    #[test]
+    fn play_pill_width_animates_between_play_and_pause() {
+        use crate::model::Target;
+        use crate::ui::widgets::NowPlaying;
+        use egui::{Rect, vec2};
+        let ctx = egui::Context::default();
+        crate::theme::install_fonts(&ctx, "");
+        let target = Target::Playlist("play-pill-test".into());
+        let mut acts = Vec::new();
+        let mut time = 0.0_f64;
+        let mut frame = |playing: bool| -> f32 {
+            time += 1.0 / 60.0;
+            let np = NowPlaying { song: None, source: Some(target.clone()), playing };
+            let mut width = 0.0;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(600.0, 400.0))),
+                    time: Some(time),
+                    ..Default::default()
+                },
+                |ui| {
+                    ui.ctx().data_mut(|d| d.insert_temp(NowPlaying::id(), np.clone()));
+                    ui.horizontal(|ui| {
+                        width = super::play_pill(ui, &mut acts, &target, &[]).rect.width();
+                    });
+                },
+            );
+            output.textures_delta.clear();
+            width
+        };
+        let mut play_w = 0.0;
+        for _ in 0..60 {
+            play_w = frame(false);
+        }
+        let _ = frame(true);
+        let to_pause = frame(true);
+        let _ = frame(true);
+        let mut pause_w = 0.0;
+        for _ in 0..90 {
+            pause_w = frame(true);
+        }
+        assert!((pause_w - play_w).abs() > 1.0, "labels should have different widths: {play_w} vs {pause_w}");
+        let (lo, hi) = if play_w < pause_w { (play_w, pause_w) } else { (pause_w, play_w) };
+        assert!(to_pause > lo + 0.05 && to_pause < hi - 0.05, "width should animate, got {to_pause} between {play_w} and {pause_w}");
+
+        let _ = frame(false);
+        let to_play = frame(false);
+        let _ = frame(false);
+        assert!(to_play > lo + 0.05 && to_play < hi - 0.05, "width should animate back, got {to_play}");
+        let mut settled_play = 0.0;
+        for _ in 0..90 {
+            settled_play = frame(false);
+        }
+        assert!((settled_play - play_w).abs() < 0.2, "pill should settle back to Play width: {settled_play} vs {play_w}");
+        assert!((pause_w - hi).abs() < 0.2 || (pause_w - lo).abs() < 0.2);
     }
 }
