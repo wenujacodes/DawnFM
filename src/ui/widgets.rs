@@ -1083,8 +1083,8 @@ pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool,
     let playing = active == Some(true);
     let mut menu_anchor = resp.clone();
     let mut control = |id, x, h: f32, label: &str, more: bool| {
-        let center = pos2(x, img.bottom() - 26.0 + 6.0 * (1.0 - h));
-        let prect = Rect::from_center_size(center, Vec2::splat(36.0));
+        let center = pos2(x, img.bottom() - 20.0 + 5.0 * (1.0 - h));
+        let prect = Rect::from_center_size(center, Vec2::splat(28.0));
         let p = named(ui.interact(prect, id, Sense::click()), &format!("{label} {}", c.title)).on_hover_cursor(egui::CursorIcon::PointingHand);
         let press = crate::glass::press(ui, &p, prect, 1.0);
         let ph = press.hover;
@@ -1103,9 +1103,9 @@ pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool,
         }
         let glyph_col = theme::with_alpha(symbol, h);
         if more {
-            paint_more_dots(ui.painter(), press.rect.center(), 6.8 * press.scale, 2.0 * press.scale, glyph_col);
+            paint_more_dots(ui.painter(), press.rect.center(), 5.2 * press.scale, 1.6 * press.scale, glyph_col);
         } else {
-            play_pause_glyph(ui, press.rect.center(), 8.5 * press.scale, glyph_col, playing);
+            play_pause_glyph(ui, press.rect.center(), 7.0 * press.scale, glyph_col, playing);
         }
         if p.secondary_clicked() {
             menu_anchor |= p.clone();
@@ -1114,9 +1114,9 @@ pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool,
     };
     // Keep Play visible on the active item. Round artist portraits retain their single button.
     let play_h = if active.is_some() { 1.0 } else { h };
-    let play_x = if c.round { img.right() - 26.0 } else { img.left() + 26.0 };
+    let play_x = if c.round { img.right() - 20.0 } else { img.left() + 20.0 };
     let play_hit = play_h > 0.01 && control(resp.id.with("play"), play_x, play_h, if playing { "Pause" } else { "Play" }, false).clicked();
-    let more = (!c.round && (h > 0.01 || menu_open)).then(|| control(more_id, img.right() - 26.0, h, "More options for", true));
+    let more = (!c.round && (h > 0.01 || menu_open)).then(|| control(more_id, img.right() - 20.0, h, "More options for", true));
     let tcolor = theme::text();
     let align = if c.round { egui::Align::Center } else { egui::Align::LEFT };
     let title = galley_wrapped_align(ui, &c.title, theme::semibold(14.5), tcolor, width, 2, align);
