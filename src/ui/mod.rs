@@ -2708,7 +2708,6 @@ impl eframe::App for App {
             let active_drawer = q.max(l);
             let drawer_w = DRAWER_W.min((screen.width() - shell::SIDEBAR_W - 80.0).max(240.0));
             let drawer_left = screen.right() - drawer_w * active_drawer;
-            ctx.data_mut(|d| d.insert_temp(egui::Id::unique("drawer-left"), drawer_left));
             let is_artist = matches!(self.page, Page::Artist(_));
             let left_margin = if is_artist { 0 } else { 28 };
             // Content runs under the window buttons, as it does under the macOS traffic

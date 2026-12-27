@@ -2924,8 +2924,8 @@ pub fn collection(app: &mut App, ui: &mut Ui, id: &str, now: f64) {
         (row.right() - (controls_w + search_w), search_w)
     } else {
         let screen = ui.ctx().content_rect();
-        let drawer_left = ui.ctx().data(|d| d.get_temp::<f32>(egui::Id::unique("drawer-left"))).unwrap_or(screen.right());
-        let page_right = ui.clip_rect().right().min(screen.right()).min(drawer_left);
+        // Queue and Lyrics slide over the page. Only a page resize should reflow the toolbar.
+        let page_right = ui.clip_rect().right().min(screen.right());
         let avail_w = (page_right - (screen.left() + super::shell::SIDEBAR_W)).max(240.0);
         let icon_only = collection_search_icon_only(avail_w, controls_w) && !search_has_query && !search_expanded;
         let search_w = if icon_only { 32.0 } else { 190.0f32.min((avail_w - controls_w - 34.0).max(110.0)) };
@@ -5586,9 +5586,8 @@ mod tests {
         assert_eq!(super::without_counts("Album • 2Pac"), "Album • 2Pac");
     }
 
-    #[test]
-    fn test_collection_genre_detection() {
-        let make_coll = |title: &str, subtitle: &str, desc: Option<&str>, is_album: bool| Collection {
+    fn make_coll(title: &str, subtitle: &str, desc: Option<&str>, is_album: bool) -> Collection {
+        Collection {
             id: "test_coll".into(),
             is_album,
             save_id: None,
@@ -5602,8 +5601,47 @@ mod tests {
             count: None,
             owned: false,
             track_dates: Default::default(),
-        };
+        }
+    }
 
+    #[test]
+    fn side_drawers_overlay_album_and_playlist_toolbars_without_moving_them() {
+        use crate::ui::{App, Page};
+        use egui::{Context, Pos2, RawInput, Rect, Shape, vec2};
+
+        let mut app = App::mock_headless();
+        for is_album in [true, false] {
+            let mut collection = make_coll("Test", "", None, is_album);
+            let id = if is_album { "album" } else { "playlist" };
+            collection.id = id.into();
+            app.page = if is_album { Page::Album(id.into()) } else { Page::Playlist(id.into()) };
+            let start = app.lists.load(id, is_album, false).unwrap();
+            app.lists.arrived(start.load, collection, false, &[]);
+            let mut sort_position = |queue, lyrics| {
+                app.queue_open = queue;
+                app.lyrics_drawer = lyrics;
+                // Start each drawer at its settled position.
+                let ctx = Context::default();
+                let input = RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1200.0, 780.0))),
+                    time: Some(1.0),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| eframe::App::ui(&mut app, ui, &mut eframe::Frame::_new_kittest()));
+                out.textures_delta.clear();
+                out.shapes.iter().find_map(|s| match &s.shape {
+                    Shape::Text(t) if t.galley.text() == "Sort" => Some(t.pos),
+                    _ => None,
+                }).expect("collection toolbar")
+            };
+            let closed = sort_position(false, false);
+            assert_eq!(sort_position(true, false), closed);
+            assert_eq!(sort_position(false, true), closed);
+        }
+    }
+
+    #[test]
+    fn test_collection_genre_detection() {
         // Chromeo Adult Contemporary -> ELECTRONIC
         let c1 = make_coll("Adult Contemporary", "Chromeo • 2024", Some("Electro-funk duo Chromeo"), true);
         assert_eq!(super::collection_genre(&c1), "ELECTRONIC");
