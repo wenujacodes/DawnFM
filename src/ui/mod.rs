@@ -3102,14 +3102,27 @@ fn smooth_wheel(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInput) {
     let dt = raw.predicted_dt.clamp(0.001, 0.05);
     let step = app.wheel_pending * (1.0 - (-dt / GLIDE).exp());
     app.wheel_pending -= step;
-    raw.events.push(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
-        delta: step,
-        phase: egui::TouchPhase::Move,
-        modifiers: app.wheel_mods,
-        source: egui::MouseWheelSource::Wheel,
-    });
+    // egui treats Point deltas of 8 px or more as raw notches and runs its own
+    // smoothing pass on them. Split each glide step under that threshold so the
+    // already-eased movement goes straight to the scroll area without a second lag.
+    for delta in split_wheel_step(step) {
+        raw.events.push(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers: app.wheel_mods,
+            source: egui::MouseWheelSource::Wheel,
+        });
+    }
     ctx.request_repaint();
+}
+
+/// Split one smooth-scrolling step into deltas small enough for egui's direct path.
+fn split_wheel_step(step: egui::Vec2) -> impl Iterator<Item = egui::Vec2> {
+    const MAX_STEP: f32 = 7.0;
+    let n = ((step.length() / MAX_STEP).ceil() as usize).max(1);
+    let part = step / n as f32;
+    (0..n).map(move |_| part)
 }
 
 /// Ask for the next frame of an animation: every frame while the window has focus,
@@ -3146,6 +3159,29 @@ fn updatable() -> bool {
 
 pub fn fmt_time(secs: u32) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+#[cfg(test)]
+mod wheel_tests {
+    use super::split_wheel_step;
+
+    #[test]
+    fn glide_steps_are_split_below_eguis_smoothing_threshold() {
+        let step = egui::vec2(0.0, 40.0);
+        let parts: Vec<_> = split_wheel_step(step).collect();
+        assert_eq!(parts.len(), 6);
+        assert!(parts.iter().all(|p| p.length() < 8.0));
+        let sum = parts.iter().copied().fold(egui::Vec2::ZERO, |a, b| a + b);
+        assert!((sum - step).length() < 0.001);
+    }
+
+    #[test]
+    fn small_or_zero_steps_stay_single_events() {
+        let small: Vec<_> = split_wheel_step(egui::vec2(0.0, 3.0)).collect();
+        assert_eq!(small, vec![egui::vec2(0.0, 3.0)]);
+        let zero: Vec<_> = split_wheel_step(egui::Vec2::ZERO).collect();
+        assert_eq!(zero, vec![egui::Vec2::ZERO]);
+    }
 }
 
 #[cfg(test)]
