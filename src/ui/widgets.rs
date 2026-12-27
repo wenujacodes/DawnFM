@@ -2721,6 +2721,74 @@ mod tests {
     }
 
     #[test]
+    fn card_more_menu_scales_away_when_clicked_again() {
+        let item = Card {
+            title: "Album".into(), subtitle: String::new(), target: Target::Album("album".into()),
+            thumbs: vec![], links: vec![], round: false,
+        };
+        let ctx = egui::Context::default();
+        theme::install_fonts(&ctx, "");
+        let mut actions = Vec::new();
+        let origin = std::cell::Cell::new(Pos2::ZERO);
+        let mut frame = |events| -> Vec<egui::epaint::ClippedShape> {
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 600.0))),
+                events, ..Default::default()
+            }, |ui| {
+                origin.set(ui.next_widget_position());
+                card(ui, &item, 160.0, false, Some(false), &mut actions);
+            });
+            output.textures_delta.clear();
+            output.shapes
+        };
+        let _ = frame(vec![]);
+        let more = origin.get() + vec2(140.0, 140.0);
+        let _ = frame(vec![egui::Event::PointerMoved(more)]);
+        for _ in 0..15 {
+            let _ = frame(vec![]);
+        }
+        let click = |pos: Pos2| -> Vec<Vec<egui::Event>> {
+            [true, false].into_iter().map(|pressed| vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE },
+            ]).collect()
+        };
+        for events in click(more) {
+            let _ = frame(events);
+        }
+        let mut opened = false;
+        for _ in 0..90 {
+            if collect_texts(&frame(vec![])).iter().any(|t| t == "Open") {
+                opened = true;
+            }
+        }
+        assert!(opened, "card menu should open");
+        for _ in 0..60 {
+            let _ = frame(vec![]);
+        }
+        for events in click(more) {
+            let _ = frame(events);
+        }
+        let mut replayed = false;
+        let mut scaled = false;
+        let mut closed = false;
+        for _ in 0..120 {
+            let shapes = frame(vec![]);
+            if collect_texts(&shapes).iter().any(|t| t == "Open") {
+                replayed = true;
+                if shapes.iter().any(|s| s.transform_after_tessellation != egui::emath::TSTransform::IDENTITY) {
+                    scaled = true;
+                }
+            } else {
+                closed = true;
+            }
+        }
+        assert!(replayed, "card menu should stay painted while scaling away");
+        assert!(scaled, "card menu should scale back toward its trigger");
+        assert!(closed, "card menu should finish closing");
+    }
+
+    #[test]
     fn popup_origin_follows_alignment_and_flips_around_the_trigger() {
         let cases = [
             (egui::RectAlign::BOTTOM_START, Rect::from_min_max(pos2(100.0, 120.0), pos2(240.0, 260.0)), pos2(100.0, 120.0)),
