@@ -2542,9 +2542,7 @@ impl eframe::App for App {
             ctx.request_repaint_of(pages::settings_workspace::viewport_id());
         }
         #[cfg(target_os = "macos")]
-        if self.settings_window_open {
-            pages::settings_workspace::window(self, &ctx);
-        }
+        pages::settings_workspace::window(self, &ctx);
         let app_style = &look.app;
         // Once now playing has slid all the way up it hides everything but the player
         // bar, so the pages and the full-screen background under it aren't drawn.

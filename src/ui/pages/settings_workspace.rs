@@ -201,12 +201,24 @@ impl eframe::App for Host {
 }
 
 pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
-    crate::images::pin_textures(true);
     let id = viewport_id();
+    // Let the player paint first, then create one inactive, hidden native window
+    // once input settles. Keep its surface alive between visits. A hidden window
+    // needs no frame loop and must not pin the player's artwork.
+    let created = ctx.input(|i| i.raw.viewports.contains_key(&id));
+    if !app.settings_window_open && !created {
+        let idle = ctx.input(|i| i.time) - app.mouse_last_moved;
+        if idle < 1.0 {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(1.0 - idle));
+            return;
+        }
+    }
     let fullscreen = app.fullscreen || ctx.input(|input| input.viewport().fullscreen.unwrap_or(false));
-    let mut builder = ViewportBuilder::default()
+    let builder = ViewportBuilder::default()
         .with_title(TITLE)
+        .with_active(false)
         .with_visible(false)
+        .with_window_level(if fullscreen { WindowLevel::AlwaysOnTop } else { WindowLevel::Normal })
         .with_inner_size(SIZE / ctx.zoom_factor())
         .with_resizable(false)
         .with_minimize_button(false)
@@ -215,10 +227,6 @@ pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
         .with_titlebar_shown(false)
         .with_title_shown(false)
         .with_movable_by_background(false);
-    if fullscreen {
-        builder = builder.with_window_level(WindowLevel::AlwaysOnTop);
-    }
-
     ctx.show_viewport_deferred(id, builder, |ui, class| {
         if class == egui::ViewportClass::Deferred
             && let Some(app) = APP.with_borrow(Weak::upgrade)
@@ -226,39 +234,55 @@ pub(in crate::ui) fn window(app: &App, ctx: &egui::Context) {
             draw_window(&mut app.borrow_mut(), ui);
         }
     });
-    // A hidden viewport may not receive a draw callback until its owner shows it.
+    // Wake the native window as well as egui: a hidden viewport can still have
+    // a repaint outstanding from close, so egui may coalesce a new request.
     if app.settings_window_first_frame {
+        crate::images::pin_textures(true);
         if let Some(window) = theme::macos_window(TITLE) {
             unsafe { let () = objc2::msg_send![&*window, setAlphaValue: 0.0_f64]; }
             ctx.send_viewport_cmd_to(id, ViewportCommand::Visible(true));
         }
-        ctx.request_repaint_after(std::time::Duration::from_millis(16));
-    }
-    if app.settings_window_focus {
+        ctx.send_viewport_cmd_to(id, ViewportCommand::RequestPaintWhileHidden);
+        if !created {
+            // An immediate launch into Settings needs a pass to create the surface
+            // before eframe can deliver the first paint request.
+            ctx.request_repaint();
+        }
+    } else if app.settings_window_focus {
         ctx.request_repaint_of(id);
     }
 }
 
 fn draw_window(app: &mut App, ui: &mut Ui) {
+    if !app.settings_window_open {
+        return;
+    }
     let ctx = ui.ctx().clone();
     let close = ctx.input(|input| {
         input.viewport().close_requested()
             || (app.capturing_shortcut.is_none() && input.modifiers.command && input.key_pressed(egui::Key::W))
     });
     if close {
+        ctx.send_viewport_cmd(ViewportCommand::Visible(false));
+        if let (Some(owner), Some(window)) = (theme::macos_window("Dawn FM"), theme::macos_window(TITLE)) {
+            unsafe { let () = objc2::msg_send![&*owner, removeChildWindow: &*window]; }
+        }
+        egui::Popup::close_all(&ctx);
+        ctx.memory_mut(|memory| memory.stop_text_input());
         crate::images::pin_textures(false);
         app.set_capturing_shortcut(None);
         app.lastfm_error = None;
         app.lastfm_custom_open = crate::lastfm::has_custom_credentials();
         app.settings_window_open = false;
         app.settings_window_focus = false;
+        app.settings_window_first_frame = false;
+        app.settings_connections_pending = false;
         ctx.request_repaint_of(ViewportId::ROOT);
         return;
     }
     let open_connections = std::mem::take(&mut app.settings_connections_pending);
-    if std::mem::take(&mut app.settings_window_first_frame) {
-        prepare_native_window();
-        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+    let opening = std::mem::take(&mut app.settings_window_first_frame);
+    if opening {
         let navigation = Navigation {
             tab: if open_connections { Tab::Connections } else { Tab::Appearance },
             changed_at: None,
@@ -273,10 +297,6 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
         navigation.changed_at = Some(ctx.input(|input| input.time));
         ctx.data_mut(|data| data.insert_temp(id, navigation));
     }
-    if std::mem::take(&mut app.settings_window_focus) {
-        ctx.send_viewport_cmd(ViewportCommand::Focus);
-    }
-
     let now_instant = std::time::Instant::now();
     let (changed_before, blend) = app.sync_appearance_fade(&ctx, now_instant);
     let accent = app.accent_fade.update(app.target_accent(blend), now_instant);
@@ -285,6 +305,13 @@ fn draw_window(app: &mut App, ui: &mut Ui) {
     let prev_mix = theme::push_mode_mix(blend);
     show(app, ui);
     theme::push_mode_mix(prev_mix);
+    if opening {
+        prepare_native_window();
+        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+    }
+    if std::mem::take(&mut app.settings_window_focus) {
+        ctx.send_viewport_cmd(ViewportCommand::Focus);
+    }
     let (changed_after, _) = app.sync_appearance_fade(&ctx, now_instant);
     let colour_changed = crate::preset::colour().id != colour_before;
     if app.appearance_animating() || changed_before || changed_after || colour_changed {
@@ -314,10 +341,9 @@ fn prepare_native_window() {
     let Some(window) = theme::macos_window(TITLE) else {
         return;
     };
-    // AppKit sizes windows in macOS points, independently of Dawn FM's UI zoom.
-    let size = objc2_foundation::NSSize::new(SIZE.x as f64, SIZE.y as f64);
     unsafe {
-        let () = objc2::msg_send![&*window, setAlphaValue: 0.0_f64];
+        let animate = !theme::reduced_motion();
+        let () = objc2::msg_send![&*window, setAlphaValue: if animate { 0.0_f64 } else { 1.0_f64 }];
         for button in [1_usize, 2] {
             let control: Option<objc2::rc::Retained<objc2::runtime::AnyObject>> =
                 objc2::msg_send![&*window, standardWindowButton: button];
@@ -325,7 +351,7 @@ fn prepare_native_window() {
                 let () = objc2::msg_send![&*control, setHidden: true];
             }
         }
-        let () = objc2::msg_send![&*window, setContentSize: size];
+        // The builder already fixes the content size in native points.
         let () = objc2::msg_send![&*window, center];
         // Keep Settings in the active macOS fullscreen Space as an auxiliary
         // window. This does not change its level during normal windowed use.
@@ -333,15 +359,17 @@ fn prepare_native_window() {
         // Order Settings above its owner so the main app cannot cover it after
         // regaining focus; child windows remain scoped to Dawn FM, not other apps.
         if let Some(owner) = theme::macos_window("Dawn FM") {
-            let () = objc2::msg_send![&*owner, removeChildWindow: &*window];
             let () = objc2::msg_send![&*owner, addChildWindow: &*window, ordered: 1_isize];
+        }
+        if !animate {
+            return;
         }
         // Fade the positioned window as one surface, including its native controls.
         let animation = objc2::class!(NSAnimationContext);
         let () = objc2::msg_send![animation, beginGrouping];
         let context: objc2::rc::Retained<objc2::runtime::AnyObject> =
             objc2::msg_send![animation, currentContext];
-        let () = objc2::msg_send![&*context, setDuration: 0.24_f64];
+        let () = objc2::msg_send![&*context, setDuration: 0.12_f64];
         let animator: objc2::rc::Retained<objc2::runtime::AnyObject> =
             objc2::msg_send![&*window, animator];
         let () = objc2::msg_send![&*animator, setAlphaValue: 1.0_f64];
@@ -474,4 +502,72 @@ fn tab_button(ui: &mut Ui, tab: Tab, width: f32, selected: bool) -> egui::Respon
         foreground,
     );
     response.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn settings_stays_hidden_until_requested_and_reopens_on_the_requested_tab() {
+        let ctx = egui::Context::default();
+        ctx.set_embed_viewports(false);
+        let id = viewport_id();
+        let mut app = App::mock_headless();
+        let player = |app: &App, time, created| {
+            let mut raw = egui::RawInput { time: Some(time), ..Default::default() };
+            if created {
+                raw.viewports.entry(id).or_default().parent = Some(ViewportId::ROOT);
+            }
+            let mut out = ctx.run_ui(raw, |_| window(app, &ctx));
+            out.textures_delta.clear();
+            out.viewport_output.remove(&id)
+        };
+        let settings = |app: &mut App, time, close| {
+            let mut raw = egui::RawInput {
+                viewport_id: id,
+                time: Some(time),
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, SIZE)),
+                ..Default::default()
+            };
+            let info = raw.viewports.entry(id).or_default();
+            info.parent = Some(ViewportId::ROOT);
+            if close {
+                info.events.push(egui::ViewportEvent::Close);
+            }
+            let mut out = ctx.run_ui(raw, |ui| draw_window(app, ui));
+            out.textures_delta.clear();
+            out.viewport_output.remove(&id).unwrap().commands
+        };
+
+        assert!(player(&app, 0.0, false).is_none());
+        let idle = player(&app, 1.1, false).unwrap();
+        assert_eq!(idle.builder.visible, Some(false));
+        assert_eq!(idle.builder.active, Some(false));
+        assert!(idle.commands.is_empty());
+
+        for (time, tab) in [(2.0, Tab::Connections), (3.0, Tab::Appearance)] {
+            if tab == Tab::Connections {
+                app.go_account_settings();
+            } else {
+                app.go(crate::ui::Page::Settings);
+            }
+            let opening = player(&app, time, true).unwrap();
+            assert!(opening.commands.contains(&ViewportCommand::RequestPaintWhileHidden));
+            let first = settings(&mut app, time + 0.01, false);
+            assert!(first.contains(&ViewportCommand::Visible(true)));
+            assert!(first.contains(&ViewportCommand::Focus));
+            let nav = ctx.data(|d| d.get_temp::<Navigation>(egui::Id::unique("preferences-navigation"))).unwrap();
+            assert_eq!(nav.tab, tab);
+            assert!(!app.settings_window_first_frame);
+
+            app.lastfm_error = Some("test".into());
+            let closing = settings(&mut app, time + 0.2, true);
+            assert!(closing.contains(&ViewportCommand::Visible(false)));
+            assert!(!app.settings_window_open && app.lastfm_error.is_none());
+            app.mouse_last_moved = time + 0.2;
+            let retained = player(&app, time + 0.3, true).unwrap();
+            assert!(retained.commands.is_empty());
+        }
+    }
 }
