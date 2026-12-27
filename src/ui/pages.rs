@@ -787,21 +787,6 @@ fn collection_download_progress(
     Some(CollectionDownload { fraction })
 }
 
-fn draw_progress_arc(ui: &Ui, center: egui::Pos2, radius: f32, start: f32, end: f32, stroke: egui::Stroke) {
-    if end <= start {
-        return;
-    }
-    let sweep = end - start;
-    let steps = ((sweep / std::f32::consts::TAU) * 36.0).ceil().max(2.0) as usize;
-    let points: Vec<egui::Pos2> = (0..=steps)
-        .map(|i| {
-            let a = start + sweep * i as f32 / steps as f32;
-            center + vec2(a.cos(), a.sin()) * radius
-        })
-        .collect();
-    ui.painter().add(egui::Shape::line(points, stroke));
-}
-
 /// Collection download button: shows a progress ring while downloads are active.
 fn download_action(
     ui: &mut Ui,
@@ -834,14 +819,14 @@ fn download_action(
         if unknown {
             let now = ui.input(|i| i.time) as f32;
             let start = (now * 3.4) % std::f32::consts::TAU - std::f32::consts::FRAC_PI_2;
-            draw_progress_arc(ui, c, radius, start, start + std::f32::consts::TAU * 0.27, egui::Stroke::new(1.8, arc_color));
+            widgets::progress_arc(ui, c, radius, start, start + std::f32::consts::TAU * 0.27, egui::Stroke::new(1.8, arc_color));
             ctx.request_repaint_after(std::time::Duration::from_millis(33));
         } else {
             let target = download.and_then(|d| d.fraction).or(last_fraction).unwrap_or(0.0).clamp(0.0, 1.0);
             let f = crate::glass::spring(ctx, b.resp.id.with("dl-frac").with(key), target, crate::glass::Tuning::SNAP).clamp(0.0, 1.0);
             let start = -std::f32::consts::FRAC_PI_2;
             if f > 0.005 {
-                draw_progress_arc(ui, c, radius, start, start + std::f32::consts::TAU * f, egui::Stroke::new(1.8, arc_color));
+                widgets::progress_arc(ui, c, radius, start, start + std::f32::consts::TAU * f, egui::Stroke::new(1.8, arc_color));
             }
             if download.is_some() {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -1418,17 +1403,11 @@ fn playlist_reorder_list(
         }
     });
 
-    if let Some((from, to, x, y)) = drop {
-        if released {
-            acts.push(Action::MovePlaylistTrack {
-                playlist_id: playlist_id.to_owned(),
-                from,
-                to,
-            });
-        } else if down {
-            ui.painter().hline(x, y, egui::Stroke::new(2.0, rows.accent));
-            ui.painter().circle_filled(pos2(x.min + 3.0, y), 3.0, rows.accent);
-        }
+    if dragging.is_some() {
+        widgets::drop_marker(ui, drag_key, drop.filter(|_| down).map(|(_, _, x, y)| (x, y)), rows.accent);
+    }
+    if released && let Some((from, to, _, _)) = drop {
+        acts.push(Action::MovePlaylistTrack { playlist_id: playlist_id.to_owned(), from, to });
     }
     if !down {
         ui.ctx().data_mut(|d| d.remove_temp::<usize>(drag_key));

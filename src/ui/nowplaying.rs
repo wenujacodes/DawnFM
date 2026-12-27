@@ -470,7 +470,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
         }
         if let Some((fs_rect, fs_resp)) = fs_opt {
             let pf = p_fs.unwrap();
-            let fs_col = if is_fullscreen { accent } else { theme::with_alpha(fg_base, 0.88 + 0.12 * pf.hover) };
+            let fs_col = widgets::active_ink(&fs_resp, theme::with_alpha(fg_base, 0.88 + 0.12 * pf.hover), accent, is_fullscreen);
             icon_at(ui, fs_rect.center() + tl_shift, icon::MAXIMIZE_2, 15.0 * pf.scale, fs_col);
             if interactive && fs_resp.clicked() {
                 app.set_fullscreen(ui.ctx(), !is_fullscreen);
@@ -501,7 +501,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
             let icon_rect = Rect::from_min_max(pos2(volume_rect.right() - 32.0, volume_rect.top()), pos2(volume_rect.right() - 4.0, volume_rect.bottom()));
             let vol_btn = named(ui.interact(icon_rect, ui.scope_id().with("np-vol-mute"), if interactive { Sense::click() } else { Sense::hover() }), "Volume");
             let vol_btn = if interactive { vol_btn.on_hover_cursor(egui::CursorIcon::PointingHand) } else { vol_btn };
-            widgets::volume_icon(ui, icon_rect.center(), 15.0, vol, theme::with_alpha(fg_base, if vol_btn.hovered() { 1.0 } else { 0.88 }));
+            widgets::volume_icon(ui, icon_rect.center(), 15.0, vol, theme::with_alpha(fg_base, 0.88 + 0.12 * widgets::hover(&vol_btn)));
             if interactive && vol_btn.clicked() {
                 let stash = super::shell::unmute_id();
                 if vol > 0.0 {
@@ -956,9 +956,11 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
     let shuffled = app.queue.shuffle_enabled();
     let label = app.shuffle_label();
     let (r, h, p) = btn(ui, 0, "shuffle", label, true);
-    draw_np_glyph(ui, r.rect.center(), icons[0] * (1.0 - 0.1 * p), super::glyphs::SHUFFLE, if shuffled { app.accent_color() } else { ink(h, 0.90, 1.0) });
-    if app.queue.smart_shuffle_enabled() {
-        widgets::icon_at(ui, r.rect.center() + vec2(10.0, -10.0), icon::SPARKLES, 11.0, app.accent_color());
+    let tint = widgets::active_ink(&r, ink(h, 0.90, 1.0), app.accent_color(), shuffled);
+    draw_np_glyph(ui, r.rect.center(), icons[0] * (1.0 - 0.1 * p), super::glyphs::SHUFFLE, tint);
+    let smart = theme::anim_bool(ui.ctx(), r.id.with("smart"), app.queue.smart_shuffle_enabled(), 0.22);
+    if smart > 0.0 {
+        widgets::icon_at(ui, r.rect.center() + vec2(10.0, -10.0), icon::SPARKLES, 11.0, theme::with_alpha(app.accent_color(), smart));
     }
     if interactive && r.clicked() {
         app.shuffle_upcoming();
@@ -997,13 +999,12 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
     if interactive && r.clicked() && enabled {
         app.next();
     }
-    let (glyph, on) = match app.queue.repeat {
-        Repeat::Off => (super::glyphs::REPEAT, false),
-        Repeat::All => (super::glyphs::REPEAT, true),
-        Repeat::One => (super::glyphs::REPEAT_ONE, true),
-    };
     let (r, h, p) = btn(ui, 4, "repeat", &t!("repeat"), true);
-    draw_np_glyph(ui, r.rect.center(), icons[4] * (1.0 - 0.1 * p), glyph, if on { app.accent_color() } else { ink(h, 0.90, 1.0) });
+    let tint = widgets::active_ink(&r, ink(h, 0.90, 1.0), app.accent_color(), app.queue.repeat != Repeat::Off);
+    let one = theme::anim_bool(ui.ctx(), r.id.with("one"), app.queue.repeat == Repeat::One, 0.22);
+    let size = icons[4] * (1.0 - 0.1 * p);
+    draw_np_glyph(ui, r.rect.center(), size, super::glyphs::REPEAT, theme::with_alpha(tint, 1.0 - one));
+    draw_np_glyph(ui, r.rect.center(), size, super::glyphs::REPEAT_ONE, theme::with_alpha(tint, one));
     if interactive && r.clicked() {
         app.queue.repeat = match app.queue.repeat {
             Repeat::Off => Repeat::All,

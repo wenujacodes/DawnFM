@@ -305,7 +305,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     let row = |ui: &mut Ui, paint: &dyn Fn(&Ui, Pos2, Color32), label: &str, page: Page, selected: bool, go_to: &mut Option<Page>| {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
         let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h = if resp.hovered() { 1.0 } else { 0.0 };
+        let h = widgets::hover(&resp);
         let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
         let icon_fg = nav_bg(ui, look, rect, h, s);
         paint(ui, pos2(rect.left() + ICON_X, rect.center().y), icon_fg);
@@ -324,7 +324,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
         let mut open = ui.data_mut(|d| *d.get_persisted_mut_or_insert_with(key, || true));
         let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 24.0), Sense::click());
         let resp = named(resp, title).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h = if resp.hovered() { 1.0 } else { 0.0 };
+        let h = widgets::hover(&resp);
         let c = theme::lerp_color(theme::text_faint(), theme::text_dim(), h);
         ui.painter().text(pos2(r.left() + 8.0, r.center().y), Align2::LEFT_CENTER, title, theme::regular(11.5), c);
         let k = theme::anim_bool(ui.ctx(), resp.id.with("open"), open, 0.22);
@@ -344,7 +344,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     let nav = |ui: &mut Ui, glyph: &'static [u8], size: f32, label: &str, page: Page, selected: bool, go_to: &mut Option<Page>| {
         let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
         let resp = named(resp, label).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h = if resp.hovered() { 1.0 } else { 0.0 };
+        let h = widgets::hover(&resp);
         let s = theme::anim_bool(ui.ctx(), resp.id.with("s"), selected, 0.2);
         let icon_fg = nav_bg(ui, look, rect, h, s);
         glyphs::draw(ui, pos2(rect.left() + ICON_X, rect.center().y), size, glyph, icon_fg);
@@ -396,7 +396,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 for c in pinned() {
                     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                     let resp = named(resp, &c.title).on_hover_cursor(egui::CursorIcon::PointingHand);
-                    let h = if resp.hovered() { 1.0 } else { 0.0 };
+                    let h = widgets::hover(&resp);
                     let selected = matches!(
                         (&c.target, &p),
                         (Target::Album(a), Page::Album(b))
@@ -404,7 +404,8 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                             | (Target::Artist(a), Page::Artist(b))
                             if a == b
                     );
-                    ui.painter().rect_filled(rect, look.radius, theme::glass(0.05 * h + if selected { 0.08 } else { 0.0 }));
+                    let s = theme::anim_bool(ui.ctx(), ("pin-selected", c.target.id()), selected, 0.2);
+                    ui.painter().rect_filled(rect, look.radius, theme::glass(0.05 * h + 0.08 * s));
                     let img = Rect::from_center_size(pos2(rect.left() + ICON_X, rect.center().y), Vec2::splat(20.0));
                     paint_cover(ui, img, &c.thumbs, if c.round { 10.0 } else { theme::thumb_radius() }, 1.0);
                     let w = full_w - LABEL_X - 10.0;
@@ -519,7 +520,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                 let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
                 let response = named(response, "Log in")
                     .on_hover_cursor(egui::CursorIcon::PointingHand);
-                let hover = if response.hovered() { 1.0 } else { 0.0 };
+                let hover = widgets::hover(&response);
                 let icon_fg = nav_bg(ui, look, rect, hover, 0.0);
                 icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::CIRCLE_USER, 14.0, icon_fg);
                 ui.painter().text(
@@ -600,10 +601,11 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
                     {
                         reorder = Some((did.clone(), id.clone()));
                     }
-                    let h = if resp.hovered() { 1.0 } else { 0.0 };
-                    let selected = matches!(&c.target, Target::Playlist(id) if app.page == Page::Playlist(id.clone()));
-                    let lift = if is_dragged { 0.10 } else { 0.0 };
-                    ui.painter().rect_filled(rect, look.radius, theme::glass(0.05 * h + if selected { 0.08 } else { 0.0 } + lift));
+                    let h = widgets::hover(&resp);
+                    let selected = matches!(&app.page, Page::Playlist(current) if current == &id);
+                    let s = theme::anim_bool(ui.ctx(), ("playlist-selected", &id), selected, 0.2);
+                    let lift = theme::anim_bool(ui.ctx(), ("playlist-lift", &id), is_dragged, 0.16);
+                    ui.painter().rect_filled(rect, look.radius, theme::glass(0.05 * h + 0.08 * s + 0.10 * lift));
                     let img = Rect::from_center_size(pos2(rect.left() + ICON_X, rect.center().y), Vec2::splat(22.0));
                     paint_cover(ui, img, &c.thumbs, theme::thumb_radius(), 1.0);
                     let w = full_w - LABEL_X - 10.0;
@@ -641,7 +643,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
     ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
         let (rect, response) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::click());
         let response = named(response, &t!("my_account")).on_hover_cursor(egui::CursorIcon::PointingHand);
-        let hover = if response.hovered() { 1.0 } else { 0.0 };
+        let hover = widgets::hover(&response);
         let icon_fg = nav_bg(ui, look, rect, hover, 0.0);
         icon_at(ui, pos2(rect.left() + ICON_X, rect.center().y), icon::CIRCLE_USER, 14.0, icon_fg);
         // The signed-in account's name: the YouTube channel or the Spotify profile,
@@ -661,7 +663,7 @@ pub fn sidebar(app: &mut App, ui: &mut Ui) {
             ui.add_space(6.0);
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click());
             let resp = named(resp, &t!("restart_to_update")).on_hover_cursor(egui::CursorIcon::PointingHand);
-            let h = if resp.hovered() { 1.0 } else { 0.0 };
+            let h = widgets::hover(&resp);
             ui.painter().rect_filled(rect, 12.0, theme::with_alpha(look.accent, 0.22 + 0.12 * h));
             glyphs::draw(ui, pos2(rect.left() + ICON_X, rect.center().y), LUCIDE, glyphs::SPARKLES, theme::text());
             ui.painter().text(pos2(rect.left() + 46.0, rect.top() + 17.0), Align2::LEFT_CENTER, t!("restart_to_update"), theme::semibold(13.5), theme::text());
@@ -748,7 +750,7 @@ pub fn search_field(app: &mut App, ui: &mut Ui, width: f32) {
     if clearable {
         let x = Rect::from_center_size(pos2(rect.right() - 18.0, rect.center().y), Vec2::splat(24.0));
         let resp = named(ui.interact(x, ui.scope_id().with("search-clear"), Sense::click()), "Clear search").on_hover_cursor(egui::CursorIcon::PointingHand);
-        let h = if resp.hovered() { 1.0 } else { 0.0 };
+        let h = widgets::hover(&resp);
         if h > 0.0 {
             ui.painter().circle_filled(x.center(), 12.0, theme::glass(0.10 * h));
         }
@@ -986,9 +988,10 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         let label = app.shuffle_label();
         let r_shuf = tbtn(ui, x_shuf, "shuffle", label).on_hover_text(label);
         let (h, s) = widgets::paint_icon_touch(ui, &r_shuf, r_shuf.rect, light_bar);
-        glyphs::draw(ui, r_shuf.rect.center(), 17.0 * s, glyphs::SHUFFLE, if on { accent } else { ink(h) });
-        if app.queue.smart_shuffle_enabled() {
-            widgets::icon_at(ui, r_shuf.rect.center() + vec2(8.0, -8.0), icon::SPARKLES, 9.0, accent);
+        glyphs::draw(ui, r_shuf.rect.center(), 17.0 * s, glyphs::SHUFFLE, widgets::active_ink(&r_shuf, ink(h), accent, on));
+        let smart = theme::anim_bool(&ctx, r_shuf.id.with("smart"), app.queue.smart_shuffle_enabled(), 0.22);
+        if smart > 0.0 {
+            widgets::icon_at(ui, r_shuf.rect.center() + vec2(8.0, -8.0), icon::SPARKLES, 9.0, theme::with_alpha(accent, smart));
         }
         if r_shuf.clicked() {
             app.shuffle_upcoming();
@@ -1037,14 +1040,17 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
 
     // Repeat (if show_modes)
     if show_modes {
-        let (glyph, size, label, tint, next) = match app.queue.repeat {
-            Repeat::Off => (glyphs::REPEAT, 17.0, "Repeat off · click to repeat queue", None, Repeat::All),
-            Repeat::All => (glyphs::REPEAT, 17.0, "Repeat queue · click to repeat one", Some(accent), Repeat::One),
-            Repeat::One => (glyphs::REPEAT_ONE, 21.0, "Repeat one · click to turn off", Some(accent), Repeat::Off),
+        let (label, next) = match app.queue.repeat {
+            Repeat::Off => ("Repeat off · click to repeat queue", Repeat::All),
+            Repeat::All => ("Repeat queue · click to repeat one", Repeat::One),
+            Repeat::One => ("Repeat one · click to turn off", Repeat::Off),
         };
         let r_rep = tbtn(ui, x_rep, "repeat", label).on_hover_text(label);
         let (h, s) = widgets::paint_icon_touch(ui, &r_rep, r_rep.rect, light_bar);
-        glyphs::draw(ui, r_rep.rect.center(), size * s, glyph, tint.unwrap_or_else(|| ink(h)));
+        let tint = widgets::active_ink(&r_rep, ink(h), accent, app.queue.repeat != Repeat::Off);
+        let one = theme::anim_bool(&ctx, r_rep.id.with("one"), app.queue.repeat == Repeat::One, 0.22);
+        glyphs::draw(ui, r_rep.rect.center(), 17.0 * s, glyphs::REPEAT, theme::with_alpha(tint, 1.0 - one));
+        glyphs::draw(ui, r_rep.rect.center(), 21.0 * s, glyphs::REPEAT_ONE, theme::with_alpha(tint, one));
         if r_rep.clicked() {
             app.queue.repeat = next;
             app.prefetch_next();
@@ -1094,10 +1100,11 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
         widgets::paint_cover_xfade(ui, egui::Id::unique("player-bar-art"), cover_rect, &t.thumbs, 6.0, 1.0);
         let ar = ui.interact(cover_rect, ui.scope_id().with("bar-art"), Sense::click());
         let ar = named(ar, "Open now playing").on_hover_cursor(egui::CursorIcon::PointingHand);
-        if ar.hovered() {
-            ui.painter().rect_filled(cover_rect, 6.0, theme::glass(0.16));
-            ui.painter().rect_filled(cover_rect, 6.0, theme::shade(0.3));
-            glyphs::draw(ui, cover_rect.center(), 14.0, glyphs::MAXIMIZE_2, Color32::WHITE);
+        let h = widgets::hover(&ar);
+        if h > 0.0 {
+            ui.painter().rect_filled(cover_rect, 6.0, theme::glass(0.16 * h));
+            ui.painter().rect_filled(cover_rect, 6.0, theme::shade(0.3 * h));
+            glyphs::draw(ui, cover_rect.center(), 14.0, glyphs::MAXIMIZE_2, theme::with_alpha(Color32::WHITE, h));
         }
         if ar.clicked() {
             app.actions.push(Action::OpenNowPlaying(true));
@@ -1257,12 +1264,14 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
 
         // Queue / Up Next
         let queue_open = if app.np_open { app.np_tab == NpTab::UpNext } else { app.queue_open };
+        let queue_k = theme::anim_bool(&ctx, "bar-queue-active", queue_open, 0.22);
+        let queue_ink = |h| theme::lerp_color(r_ink(h), theme::with_alpha(accent, r_alpha), queue_k);
         let r_q = Rect::from_center_size(pos2(q_x, cy), Vec2::splat(28.0));
         if interactive_r {
             let q_resp = ui.interact(r_q, ui.scope_id().with(("bar-r", "queue")), Sense::click());
             let q_resp = named(q_resp, &t!("up_next")).on_hover_cursor(egui::CursorIcon::PointingHand);
             let (q_h, q_s) = widgets::paint_icon_touch(ui, &q_resp, r_q, light_bar);
-            glyphs::draw(ui, r_q.center(), 17.5 * q_s, glyphs::QUEUE, if queue_open { accent } else { r_ink(q_h) });
+            glyphs::draw(ui, r_q.center(), 17.5 * q_s, glyphs::QUEUE, queue_ink(q_h));
             if q_resp.clicked() {
                 if app.np_open {
                     app.np_tab = if queue_open { NpTab::Art } else { NpTab::UpNext };
@@ -1274,23 +1283,25 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
                 }
             }
         } else {
-            glyphs::draw(ui, r_q.center(), 17.5, glyphs::QUEUE, if queue_open { theme::with_alpha(accent, r_alpha) } else { r_ink(0.0) });
+            glyphs::draw(ui, r_q.center(), 17.5, glyphs::QUEUE, queue_ink(0.0));
         }
 
         // Lyrics
         let lyrics_on = if app.np_open { app.np_tab == NpTab::Lyrics && !app.no_lyrics() } else { app.lyrics_drawer && !app.queue_open };
+        let lyrics_k = theme::anim_bool(&ctx, "bar-lyrics-active", lyrics_on, 0.22);
+        let lyrics_ink = |h| theme::lerp_color(r_ink(h), theme::with_alpha(accent, r_alpha), lyrics_k);
         let lyrics_label = format!("{} (⌘L)", t!("lyrics"));
         let r_lyr = Rect::from_center_size(pos2(lyr_x, cy), Vec2::splat(28.0));
         if interactive_r {
             let lyr_resp = ui.interact(r_lyr, ui.scope_id().with(("bar-r", "lyrics")), Sense::click());
             let lyr_resp = named(lyr_resp, &lyrics_label).on_hover_cursor(egui::CursorIcon::PointingHand);
             let (lyr_h, lyr_s) = widgets::paint_icon_touch(ui, &lyr_resp, r_lyr, light_bar);
-            glyphs::draw(ui, r_lyr.center(), 17.5 * lyr_s, glyphs::LYRICS_OFF, if lyrics_on { accent } else { r_ink(lyr_h) });
+            glyphs::draw(ui, r_lyr.center(), 17.5 * lyr_s, glyphs::LYRICS_OFF, lyrics_ink(lyr_h));
             if lyr_resp.clicked() {
                 app.toggle_lyrics();
             }
         } else {
-            glyphs::draw(ui, r_lyr.center(), 17.5, glyphs::LYRICS_OFF, if lyrics_on { theme::with_alpha(accent, r_alpha) } else { r_ink(0.0) });
+            glyphs::draw(ui, r_lyr.center(), 17.5, glyphs::LYRICS_OFF, lyrics_ink(0.0));
         }
     }
 
@@ -1321,9 +1332,9 @@ pub fn player_bar(app: &mut App, ui: &mut Ui, now: f64, _frosted: bool) {
     let (vol_hover, vol_scale) = if v_reveal < 0.05 {
         widgets::paint_icon_touch(ui, &vol_resp, r_vol, light_bar)
     } else {
-        (if vol_resp.hovered() { 1.0 } else { 0.0 }, 1.0)
+        (widgets::hover(&vol_resp), 1.0)
     };
-    let vol_h = vol_hover.max(if vol_open { 1.0 } else { 0.0 });
+    let vol_h = vol_hover.max(v_reveal);
     widgets::volume_icon(ui, r_vol.center(), 17.5 * vol_scale, vol, ink(vol_h));
     if vol_resp.hovered() {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -1489,12 +1500,11 @@ pub fn queue_list(app: &mut App, ui: &mut Ui, salt: &str) {
                 acts.push(if current { Action::TogglePlay } else { Action::QueueJump(i) });
             }
         });
-        if let Some((from, to, x, y)) = drop {
-            if released {
-                acts.push(Action::QueueMove(from, to));
-            } else if down {
-                ui.painter().hline(x, y, egui::Stroke::new(2.0, accent));
-            }
+        if dragging.is_some() {
+            widgets::drop_marker(ui, drag_key, drop.filter(|_| down).map(|(_, _, x, y)| (x, y)), accent);
+        }
+        if released && let Some((from, to, _, _)) = drop {
+            acts.push(Action::QueueMove(from, to));
         }
     });
     if !down {

@@ -13,6 +13,16 @@ pub fn named(resp: Response, name: &str) -> Response {
     resp
 }
 
+/// Keep hit testing immediate while the hover highlight settles.
+pub(super) fn hover(resp: &Response) -> f32 {
+    crate::glass::spring_bool(&resp.ctx, resp.id.with("hover"), resp.hovered(), crate::glass::Tuning::SNAP)
+}
+
+pub(super) fn active_ink(resp: &Response, off: Color32, on: Color32, active: bool) -> Color32 {
+    let k = crate::glass::spring_bool(&resp.ctx, resp.id.with("active-ink"), active, crate::glass::Tuning::SNAP);
+    theme::lerp_color(off, on, k)
+}
+
 /// Single-line text truncated with an ellipsis to `width`. Right-to-left text is put in
 /// display order (`bidi`), and cut at its end (the left) when it doesn't fit.
 pub fn galley(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
@@ -309,9 +319,9 @@ pub fn icon_button(ui: &mut Ui, glyph: char, size: f32, name: &str, active: bool
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(d), Sense::click());
     let resp = named(resp, name).on_hover_text(name).on_hover_cursor(egui::CursorIcon::PointingHand);
     let press = crate::glass::press(ui, &resp, rect, 0.75);
-    let vis = press.hover.max(if active { 1.0 } else { 0.0 });
+    let vis = press.hover.max(theme::anim_bool(ui.ctx(), resp.id.with("active"), active, 0.18));
     paint_glass_hover(ui, resp.id, &press, vis);
-    let color = if active { theme::text() } else { theme::lerp_color(theme::text_dim(), theme::text(), press.hover) };
+    let color = theme::lerp_color(theme::text_dim(), theme::text(), vis);
     icon_at(ui, press.rect.center(), glyph, size * press.scale, color);
     resp
 }
@@ -440,7 +450,7 @@ pub fn chip_with_shadow(ui: &mut Ui, label: &str, selected: bool, shadow_strengt
         theme::lerp_color(accent, Color32::WHITE, 0.12),
         theme::lerp_color(accent, Color32::BLACK, 0.08),
     );
-    let on_fill = if h > 0.0 { on_target } else { accent };
+    let on_fill = theme::lerp_color(accent, on_target, h);
     let fill = theme::lerp_color(off_fill, on_fill, s);
     let off_fg = theme::mix_ink(Color32::from_white_alpha(232), theme::text());
     let dark_fg = theme::lerp_color(Color32::from_white_alpha(232), Color32::WHITE, s.max(h * 0.5));
@@ -1079,10 +1089,13 @@ pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool,
     // Keep the controls visible while moving from the cover into its menu.
     let more_id = resp.id.with(("more", c.target.id()));
     let menu_open = !c.round && ui.ctx().read_response(more_id).is_some_and(|r| egui::Popup::menu(&r).is_open());
-    let h = crate::glass::spring_bool(ui.ctx(), resp.id.with("h"), resp.contains_pointer() || menu_open, crate::glass::Tuning::SMOOTH).clamp(0.0, 1.0);
+    let motion = resp.id.with(c.target.id());
+    let h = crate::glass::spring_bool(ui.ctx(), motion.with("h"), resp.contains_pointer() || menu_open, crate::glass::Tuning::SMOOTH).clamp(0.0, 1.0);
+    let held = theme::anim_bool(ui.ctx(), motion.with("held"), resp.is_pointer_button_down_on(), 0.14);
+    let inset = if theme::reduced_motion() { 0.0 } else { held * (width * 0.012).min(3.0) };
     let img = Rect::from_min_size(rect.min, Vec2::splat(width));
     let radius = if c.round { width / 2.0 } else { theme::card_radius().min(width / 2.0) };
-    paint_cover(ui, img, &c.thumbs, radius, 1.0 + 0.06 * h * theme::hover_k());
+    paint_cover(ui, img.shrink(inset), &c.thumbs, radius, 1.0 + 0.06 * h * theme::hover_k());
     let active = active_state(ui, &c.target);
     let playing = active == Some(true);
     let mut menu_anchor = resp.clone();
@@ -1109,7 +1122,7 @@ pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool,
         if more {
             paint_more_dots(ui.painter(), press.rect.center(), 5.2 * press.scale, 1.6 * press.scale, glyph_col);
         } else {
-            play_pause_glyph(ui, press.rect.center(), 7.0 * press.scale, glyph_col, playing);
+            play_pause_transition(ui, motion, press.rect.center(), 7.0 * press.scale, glyph_col, playing);
         }
         if p.secondary_clicked() {
             menu_anchor |= p.clone();
@@ -1117,7 +1130,7 @@ pub(super) fn card_with_feedback(ui: &mut Ui, c: &Card, width: f32, liked: bool,
         p
     };
     // Keep Play visible on the active item. Round artist portraits retain their single button.
-    let play_h = if active.is_some() { 1.0 } else { h };
+    let play_h = h.max(theme::anim_bool(ui.ctx(), motion.with("active"), active.is_some(), 0.22));
     let play_x = if c.round { img.right() - 20.0 } else { img.left() + 20.0 };
     let play_hit = play_h > 0.01 && control(resp.id.with("play"), play_x, play_h, if playing { "Pause" } else { "Play" }, false).clicked();
     let more = (!c.round && (h > 0.01 || menu_open)).then(|| control(more_id, img.right() - 20.0, h, "More options for", true));
@@ -1425,6 +1438,12 @@ pub fn play_pause_glyph(ui: &Ui, center: Pos2, r: f32, color: Color32, playing: 
     }
 }
 
+pub(super) fn play_pause_transition(ui: &Ui, id: egui::Id, center: Pos2, r: f32, color: Color32, playing: bool) {
+    let k = crate::glass::spring_bool(ui.ctx(), id.with("playing"), playing, crate::glass::Tuning::SNAP);
+    play_pause_glyph(ui, center, r, theme::with_alpha(color, 1.0 - k), false);
+    play_pause_glyph(ui, center, r, theme::with_alpha(color, k), true);
+}
+
 pub fn play_triangle(ui: &Ui, center: Pos2, r: f32, color: Color32) {
     super::glyphs::draw(ui, center, r * 2.8, super::glyphs::PLAY, color);
 }
@@ -1646,6 +1665,20 @@ pub struct RowOpts {
 
 const ROW_H: f32 = 56.0;
 
+/// Stay close to the true drop boundary on fast drags. Reset the marker when
+/// there's no target so a new drag starts at the pointer.
+pub(super) fn drop_marker(ui: &Ui, drag: egui::Id, target: Option<(egui::Rangef, f32)>, accent: Color32) {
+    let key = drag.with("marker");
+    let Some((x, y)) = target else {
+        ui.data_mut(|d| d.remove::<crate::glass::Spring>(key));
+        return;
+    };
+    let animated = crate::glass::spring(ui.ctx(), key, y, crate::glass::Tuning::new(0.12, 1.0));
+    let y = animated.clamp(y - ROW_H * 0.25, y + ROW_H * 0.25);
+    ui.painter().hline(x, y, egui::Stroke::new(2.0, accent));
+    ui.painter().circle_filled(pos2(x.min + 3.0, y), 3.0, accent);
+}
+
 /// A long list of song rows: only the ones on screen are built; the rest is empty space
 /// of the same height. `row(ui, i)` draws row `i`, under an id of its own so its hover
 /// and menu state don't jump to another song as the list scrolls.
@@ -1753,29 +1786,39 @@ pub fn format_download_mb(bytes: u64, total_bytes: Option<u64>) -> String {
     }
 }
 
-fn paint_download_ring(ui: &Ui, ring: Pos2, fraction: Option<f32>, hovered: bool) {
-    if hovered {
-        ui.painter().circle_filled(ring, 11.0, theme::glass(0.24));
-        ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(1.5, theme::glass(0.45)));
-        icon_at(ui, ring, theme::icon::X, 11.5, theme::text());
-    } else {
-        ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(2.0, theme::glass(0.22)));
-        match fraction {
-            Some(fraction) if fraction < 1.0 => {
-                let points = (0..=32).map(|step| {
-                    let angle = std::f32::consts::TAU * fraction * step as f32 / 32.0 - std::f32::consts::FRAC_PI_2;
-                    ring + Vec2::angled(angle) * 11.0
-                }).collect();
-                ui.painter().add(egui::Shape::line(points, egui::Stroke::new(2.0, theme::text())));
-                let percent = (fraction * 100.0) as u8;
-                ui.painter().text(ring, Align2::CENTER_CENTER, format!("{percent}"), theme::regular(8.0), theme::text());
-            }
-            _ => {
-                let spinner = Rect::from_center_size(ring, Vec2::splat(16.0));
-                egui::Spinner::new().size(16.0).paint_at(ui, spinner);
-            }
-        }
+fn paint_download_ring(ui: &Ui, ring: Pos2, fraction: Option<f32>, cancel: &Response) {
+    let h = hover(cancel);
+    if h > 0.0 {
+        ui.painter().circle_filled(ring, 11.0, theme::glass(0.24 * h));
+        icon_at(ui, ring, theme::icon::X, 11.5, theme::with_alpha(theme::text(), h));
     }
+    ui.painter().circle_stroke(ring, 11.0, egui::Stroke::new(2.0 - 0.5 * h, theme::glass(0.22 + 0.23 * h)));
+    let progress = crate::glass::spring(ui.ctx(), cancel.id.with("progress"), fraction.unwrap_or(0.0), crate::glass::Tuning::SNAP);
+    if h >= 1.0 {
+        return;
+    }
+    let ink = theme::with_alpha(theme::text(), 1.0 - h);
+    if fraction.is_some_and(|f| f < 1.0) {
+        let start = -std::f32::consts::FRAC_PI_2;
+        progress_arc(ui, ring, 11.0, start, start + std::f32::consts::TAU * progress, egui::Stroke::new(2.0, ink));
+        let percent = (progress * 100.0) as u8;
+        ui.painter().text(ring, Align2::CENTER_CENTER, format!("{percent}"), theme::regular(8.0), ink);
+    } else {
+        let spinner = Rect::from_center_size(ring, Vec2::splat(16.0));
+        egui::Spinner::new().color(ink).size(16.0).paint_at(ui, spinner);
+    }
+}
+
+pub(super) fn progress_arc(ui: &Ui, center: Pos2, radius: f32, start: f32, end: f32, stroke: egui::Stroke) {
+    if end <= start {
+        return;
+    }
+    let sweep = end - start;
+    let steps = ((sweep / std::f32::consts::TAU) * 36.0).ceil().max(2.0) as usize;
+    let points = (0..=steps)
+        .map(|i| center + Vec2::angled(start + sweep * i as f32 / steps as f32) * radius)
+        .collect();
+    ui.painter().add(egui::Shape::line(points, stroke));
 }
 
 /// An in-progress download, with a compact form for the sidebar.
@@ -1800,7 +1843,8 @@ pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, 
         base.clone()
     };
     if compact {
-        ui.painter().rect_filled(rect, theme::thumb_radius(), theme::glass(if base.contains_pointer() { 0.12 } else { 0.07 }));
+        let h = theme::anim_bool(ui.ctx(), cancel_id.with("row-hover"), base.contains_pointer(), 0.18);
+        ui.painter().rect_filled(rect, theme::thumb_radius(), theme::glass(0.07 + 0.05 * h));
     }
     let cover_size = height - 14.0;
     let cover = Rect::from_center_size(pos2(rect.left() + 8.0 + cover_size / 2.0, rect.center().y), Vec2::splat(cover_size));
@@ -1857,7 +1901,7 @@ pub fn download_row(ui: &mut Ui, download: &crate::downloads::DownloadProgress, 
         }
         None => "Preparing download…".into(),
     };
-    paint_download_ring(ui, ring, download.fraction, cancel_resp.hovered());
+    paint_download_ring(ui, ring, download.fraction, &cancel_resp);
     let name = format!("{} · {status}", track.title);
     if compact {
         named(response, &name).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(name)
@@ -1883,10 +1927,11 @@ pub fn download_batch_row(ui: &mut Ui, batch: &crate::downloads::DownloadBatchPr
     }
     let hit_rect = Rect::from_min_max(rect.min, pos2((ring_rect.left() - 2.0).max(rect.left()), rect.bottom()));
     let response = ui.interact(hit_rect, base.id.with("batch-row"), Sense::click());
+    let h = theme::anim_bool(ui.ctx(), cancel_resp.id.with("row-hover"), base.contains_pointer(), 0.18);
     if compact {
-        ui.painter().rect_filled(rect, theme::thumb_radius(), theme::glass(if base.contains_pointer() { 0.12 } else { 0.07 }));
-    } else if response.hovered() {
-        ui.painter().rect_filled(rect, 8.0, theme::glass(0.06));
+        ui.painter().rect_filled(rect, theme::thumb_radius(), theme::glass(0.07 + 0.05 * h));
+    } else if h > 0.0 {
+        ui.painter().rect_filled(rect, 8.0, theme::glass(0.06 * h));
     }
 
     let cover_size = height - 14.0;
@@ -1896,7 +1941,7 @@ pub fn download_batch_row(ui: &mut Ui, batch: &crate::downloads::DownloadBatchPr
 
     let chev_x = ring_rect.left() - 10.0;
     let chev_pos = pos2(chev_x, rect.center().y);
-    let chev_color = if response.hovered() { theme::text() } else { theme::text_dim() };
+    let chev_color = theme::lerp_color(theme::text_dim(), theme::text(), h);
     let k = theme::anim_bool(ui.ctx(), ("dl-batch-chev", batch.id), expanded, 0.22);
     if k < 0.99 {
         icon_at(ui, chev_pos, icon::CHEVRON_RIGHT, 11.0, chev_color.gamma_multiply(1.0 - k));
@@ -1933,7 +1978,7 @@ pub fn download_batch_row(ui: &mut Ui, batch: &crate::downloads::DownloadBatchPr
         .sum();
     let has_progress = batch.done > 0 || batch.items.iter().any(|item| item.fraction.is_some());
     let aggregate = ((batch.done as f32 + active_frac) / batch.total.max(1) as f32).clamp(0.0, 1.0);
-    paint_download_ring(ui, ring, has_progress.then_some(aggregate), cancel_resp.hovered());
+    paint_download_ring(ui, ring, has_progress.then_some(aggregate), &cancel_resp);
 
     let status = if mb.is_empty() { counts } else { format!("{counts} · {mb}") };
     let name = format!("{} · {status}", batch.title);
@@ -1943,19 +1988,42 @@ pub fn download_batch_row(ui: &mut Ui, batch: &crate::downloads::DownloadBatchPr
 
 pub(super) const FAVOURITE_STAR: Color32 = Color32::from_rgb(255, 204, 64);
 
-fn favourite_star(ui: &Ui, slot: Rect, id: egui::Id, track: &Track, liked: bool, acts: &mut Vec<Action>) {
+fn favourite_star(ui: &Ui, slot: Rect, id: egui::Id, track: &Track, liked: bool, visibility: f32, acts: &mut Vec<Action>) {
     let label = if liked { t!("remove_from_favourites") } else { t!("add_to_favourites") };
     let response = named(ui.interact(slot, id, Sense::click()), &label)
         .on_hover_cursor(egui::CursorIcon::PointingHand)
         .on_hover_text(&label);
-    let (icon, color) = if liked {
-        (super::glyphs::STAR_FILLED, FAVOURITE_STAR)
-    } else {
-        (super::glyphs::STAR, theme::text_dim())
-    };
-    super::glyphs::draw(ui, slot.center(), 14.0, icon, color);
+    let pop = theme::anim_bool(ui.ctx(), ("liked", &track.id), liked, 0.3);
+    let ink = theme::lerp_color(theme::text_dim(), theme::text(), hover(&response));
+    let tint = theme::lerp_color(ink, FAVOURITE_STAR, pop);
+    let size = 14.0 * (1.0 + 0.25 * (pop * std::f32::consts::PI).sin());
+    super::glyphs::draw(ui, slot.center(), size, super::glyphs::STAR, theme::with_alpha(tint, visibility));
+    super::glyphs::draw(ui, slot.center(), size, super::glyphs::STAR_FILLED, theme::with_alpha(FAVOURITE_STAR, pop * visibility));
     if response.clicked() {
         acts.push(Action::Like(track.clone(), !liked));
+    }
+}
+
+/// The playing indicator can still be fading out after the song changed. Only
+/// the actual current song owns the pause target during that transition.
+fn playing_slot(ui: &Ui, id: egui::Id, slot: Rect, o: &RowOpts, opacity: f32, hover: f32, acts: &mut Vec<Action>) {
+    if o.current {
+        let hit = named(ui.interact(slot, id.with("pause"), Sense::click()), "Pause or play this song")
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        if hit.clicked() {
+            acts.push(Action::TogglePlay);
+        }
+    }
+    let (inset, radius, bars, icon) = if o.number.is_some() {
+        (4.0, 5.5, o.accent, theme::text())
+    } else {
+        (10.0, 7.0, Color32::WHITE, Color32::WHITE)
+    };
+    if hover < 1.0 {
+        equalizer(ui, slot.shrink(inset), o.time, o.playing, theme::with_alpha(bars, opacity * (1.0 - hover)));
+    }
+    if hover > 0.0 {
+        play_pause_transition(ui, id, slot.center(), radius, theme::with_alpha(icon, opacity * hover), o.playing);
     }
 }
 
@@ -1990,70 +2058,70 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
     }
     let resp = resp.on_hover_cursor(cursor);
-    let h = if base.contains_pointer() { 1.0 } else { 0.0 };
-    let highlighted = o.current || o.selected == Some(true);
-    if !highlighted {
+    let motion = base.id.with(&t.id);
+    let over = base.contains_pointer() && o.selected.is_none() && !o.is_dragged;
+    let h = crate::glass::spring_bool(ui.ctx(), motion.with("hover"), over, crate::glass::Tuning::SNAP);
+    let current_a = theme::anim_bool(ui.ctx(), motion.with("current"), o.current, 0.2);
+    let selected = theme::anim_bool(ui.ctx(), motion.with("selected"), o.selected == Some(true), 0.18);
+    let pressed = theme::anim_bool(ui.ctx(), motion.with("press"), resp.is_pointer_button_down_on(), 0.14);
+    let lift = theme::anim_bool(ui.ctx(), motion.with("lift"), o.is_dragged, 0.18);
+    let highlight = current_a.max(selected);
+    if highlight < 1.0 {
         let divider = if o.plain_text {
             theme::with_alpha(theme::mix_color(Color32::WHITE, Color32::BLACK), 0.10)
         } else {
             theme::glass(0.08)
         };
         let line_right = if o.drag_handle { rect.right() - 12.0 } else { rect.right() - 18.0 };
-        ui.painter().hline((rect.left() + 10.0)..=line_right, rect.bottom() - 0.5, egui::Stroke::new(1.0, divider));
+        ui.painter().hline((rect.left() + 10.0)..=line_right, rect.bottom() - 0.5, egui::Stroke::new(1.0, theme::with_alpha(divider, 1.0 - highlight)));
     }
     // The highlight eases between rows as playback moves on: the row that just lost
     // the song fades out while the next one fades in, instead of the two cutting over.
-    let current_a = theme::anim_bool(ui.ctx(), base.id.with("current"), o.current, 0.16);
-    if current_a > 0.001 {
-        ui.painter().rect_filled(rect, 8.0, theme::glass(0.07 * current_a));
+    let tint = 0.07 * current_a + 0.05 * h + 0.04 * pressed;
+    if tint > 0.001 {
+        ui.painter().rect_filled(rect, 8.0, theme::glass(tint));
     }
-    if o.is_dragged {
+    if lift > 0.0 {
         ui.painter().rect(
             rect,
             8.0,
-            theme::glass(0.10),
-            egui::Stroke::new(1.0, theme::with_alpha(o.accent, 0.45)),
+            theme::glass(0.10 * lift),
+            egui::Stroke::new(1.0, theme::with_alpha(o.accent, 0.45 * lift)),
             egui::StrokeKind::Inside,
         );
     }
     // While selecting, the cover only shows the song (clicks pick) and picked rows are tinted.
-    let h = if o.selected.is_some() { 0.0 } else { h };
-    if o.selected == Some(true) {
-        ui.painter().rect_filled(rect, 8.0, theme::with_alpha(o.accent, 0.14));
+    if selected > 0.0 {
+        ui.painter().rect_filled(rect, 8.0, theme::with_alpha(o.accent, 0.14 * selected));
     }
     if o.pick {
-        let p = if resp.hovered() { 1.0 } else { 0.0 };
+        let p = hover(&resp);
         if p > 0.0 {
             ui.painter().rect_stroke(rect, 8.0, egui::Stroke::new(1.5, theme::with_alpha(o.accent, p)), egui::StrokeKind::Inside);
         }
     }
     let mut x = rect.left() + 10.0;
     let cy = rect.center().y;
-    if let Some(on) = o.selected {
-        checkbox(ui, pos2(x + 9.0, cy), on);
+    if o.selected.is_some() {
+        checkbox(ui, pos2(x + 9.0, cy), selected);
         x += 30.0;
     }
     if let Some(n) = o.number {
         let slot = Rect::from_center_size(pos2(x + 12.0, cy), vec2(24.0, 24.0));
-        if o.current {
-            // The bars sit where the number was; pointing at the row turns them into a
-            // pause button, so the playing song can be stopped without restarting it.
-            let hit = named(ui.interact(slot, base.id.with("pause"), Sense::click()), "Pause or play this song")
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if hit.clicked() {
-                acts.push(Action::TogglePlay);
-            }
-            if base.contains_pointer() {
-                play_pause_glyph(ui, slot.center(), 5.5, theme::text(), o.playing);
+        if current_a > 0.0 || o.current {
+            playing_slot(ui, motion, slot, o, current_a, h, acts);
+        }
+        let number = (1.0 - h) * (1.0 - current_a);
+        if number > 0.0 {
+            ui.painter().text(slot.center(), Align2::CENTER_CENTER, n.to_string(), theme::regular(14.0), theme::with_alpha(theme::text_dim(), number));
+        }
+        if !o.current && o.selected.is_none() && (over || h > 0.0) {
+            let visibility = h * (1.0 - current_a);
+            if o.pick {
+                play_triangle(ui, slot.center(), 6.0, theme::with_alpha(theme::text(), visibility));
             } else {
-                equalizer(ui, slot.shrink(4.0), o.time, o.playing, o.accent);
+                favourite_star(ui, slot, motion.with("favourite"), t, o.liked, visibility, acts);
             }
-        } else if h > 0.5 && o.selected.is_none() && !o.pick {
-            favourite_star(ui, slot, base.id.with("favourite"), t, o.liked, acts);
-        } else if h > 0.5 {
-            play_triangle(ui, slot.center(), 6.0, theme::text());
-        } else {
-            ui.painter().text(slot.center(), Align2::CENTER_CENTER, n.to_string(), theme::regular(14.0), theme::text_dim());
         }
         x += 36.0;
     } else {
@@ -2066,19 +2134,9 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
                 acts.push(Action::Play(vec![t.clone()], 0));
             }
         }
-        if o.current {
-            ui.painter().rect_filled(img, tr, theme::shade(0.45));
-            // Hovering the cover of the playing song offers pause, not a restart.
-            let hit = named(ui.interact(img, base.id.with("pause"), Sense::click()), "Pause or play this song")
-                .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if hit.clicked() {
-                acts.push(Action::TogglePlay);
-            }
-            if base.contains_pointer() {
-                play_pause_glyph(ui, img.center(), 7.0, Color32::WHITE, o.playing);
-            } else {
-                equalizer(ui, img.shrink(10.0), o.time, o.playing, Color32::WHITE);
-            }
+        if current_a > 0.0 || o.current {
+            ui.painter().rect_filled(img, tr, theme::shade(0.45 * current_a));
+            playing_slot(ui, motion, img, o, current_a, h, acts);
         }
         x += 54.0;
     }
@@ -2101,6 +2159,7 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
 
     let plain_ink = theme::mix_ink(Color32::WHITE, Color32::BLACK);
     let dim_col = if o.plain_text { plain_ink } else { theme::text_dim() };
+    let handle_color = theme::lerp_color(dim_col, theme::text(), h.max(lift));
 
     if album_row && wide {
         let title_col = if o.plain_text { plain_ink } else { theme::text() };
@@ -2116,7 +2175,6 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
         }
         if o.drag_handle {
             let handle_x = rect.right() - 16.0;
-            let handle_color = if o.plain_text { plain_ink } else if h > 0.0 || o.is_dragged { theme::text() } else { theme::text_dim() };
             let stroke = egui::Stroke::new(1.5, handle_color);
             for dy in [-2.0, 2.0] {
                 ui.painter().line_segment([pos2(handle_x - 6.0, cy + dy), pos2(handle_x + 6.0, cy + dy)], stroke);
@@ -2181,7 +2239,6 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
     }
     if o.drag_handle {
         let handle_x = rect.right() - 16.0;
-        let handle_color = if o.plain_text { plain_ink } else if h > 0.0 || o.is_dragged { theme::text() } else { theme::text_dim() };
         let stroke = egui::Stroke::new(1.5, handle_color);
         for dy in [-2.0, 2.0] {
             ui.painter().line_segment([pos2(handle_x - 6.0, cy + dy), pos2(handle_x + 6.0, cy + dy)], stroke);
@@ -2196,13 +2253,14 @@ pub(super) fn track_row_with_feedback(ui: &mut Ui, t: &Track, o: &RowOpts, feedb
 }
 
 /// An 18 px tick box centred on `c`, white like a primary pill when ticked.
-fn checkbox(ui: &Ui, c: Pos2, on: bool) {
+fn checkbox(ui: &Ui, c: Pos2, on: f32) {
     let r = Rect::from_center_size(c, Vec2::splat(18.0));
-    if on {
-        ui.painter().rect_filled(r, 5.0, theme::text());
-        icon_at(ui, c, icon::CHECK, 13.0, theme::on_text());
-    } else {
-        ui.painter().rect_stroke(r, 5.0, egui::Stroke::new(1.5, theme::text_dim()), egui::StrokeKind::Inside);
+    if on > 0.0 {
+        ui.painter().rect_filled(r, 5.0, theme::with_alpha(theme::text(), on));
+        icon_at(ui, c, icon::CHECK, 13.0, theme::with_alpha(theme::on_text(), on));
+    }
+    if on < 1.0 {
+        ui.painter().rect_stroke(r, 5.0, egui::Stroke::new(1.5, theme::with_alpha(theme::text_dim(), 1.0 - on)), egui::StrokeKind::Inside);
     }
 }
 
@@ -2924,6 +2982,67 @@ mod tests {
         assert_eq!(frame(544), small);
         hires_ready.store(true, Ordering::Relaxed);
         assert_eq!(frame(544), hires);
+    }
+
+    #[test]
+    fn numbered_row_fades_in_the_star_and_pops_on_like() {
+        let ctx = egui::Context::default();
+        let track = Track {
+            id: "motion".into(), title: "Song".into(), artists: Vec::new(), album: None,
+            duration: None, thumbs: Vec::new(), track_nr: None, plays: None,
+            music_video: false, explicit: false,
+        };
+        let frame = |over: bool, liked: bool| {
+            let opts = RowOpts { number: Some(1), liked, ..Default::default() };
+            let pos = if over { pos2(22.0, 28.0) } else { pos2(22.0, 150.0) };
+            let mut output = ctx.run_ui(egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(600.0, 200.0))),
+                events: vec![egui::Event::PointerMoved(pos)],
+                ..Default::default()
+            }, |ui| {
+                track_row(ui, &track, &opts, &mut Vec::new());
+            });
+            output.textures_delta.clear();
+            let number = collect_texts(&output.shapes).iter().any(|s| s == "1");
+            let width = output.shapes.iter().filter_map(|s| match &s.shape {
+                egui::Shape::Mesh(mesh) => Some(mesh.calc_bounds().width()),
+                _ => None,
+            }).fold(0.0, f32::max);
+            (number, width)
+        };
+        assert_eq!(frame(false, false), (true, 0.0));
+        let (number, star) = frame(true, false);
+        assert!(number && star > 0.0, "both marks should be visible during the crossfade");
+        for _ in 0..30 {
+            frame(true, false);
+        }
+        let (number, rest) = frame(true, false);
+        assert!(!number);
+        assert!(frame(true, true).1 > rest);
+        for _ in 0..30 {
+            frame(true, true);
+        }
+        assert_eq!(frame(true, true).1, rest);
+        assert!(frame(false, true).1 > 0.0);
+    }
+
+    #[test]
+    fn download_ring_eases_towards_new_progress() {
+        let ctx = egui::Context::default();
+        let frame = |progress| {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                let (rect, cancel) = ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                paint_download_ring(ui, rect.center(), Some(progress), &cancel);
+            });
+            out.textures_delta.clear();
+            collect_texts(&out.shapes)[0].parse::<u8>().unwrap()
+        };
+        assert_eq!(frame(0.25), 25);
+        assert!((26..75).contains(&frame(0.75)));
+        for _ in 0..30 {
+            frame(0.75);
+        }
+        assert_eq!(frame(0.75), 75);
     }
 
     #[test]
