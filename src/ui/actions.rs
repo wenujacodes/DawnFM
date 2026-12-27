@@ -426,9 +426,16 @@ impl App {
     }
 
     pub(super) fn download_batch_many(&mut self, title: Option<String>, tracks: Vec<Track>) {
-        let missing: Vec<Track> = tracks.into_iter().filter(|t| crate::downloads::path(&t.id).is_none()).collect();
+        let active_ids: std::collections::HashSet<String> = crate::downloads::active().into_iter().map(|d| d.track.id).collect();
+        let any_active = tracks
+            .iter()
+            .any(|t| crate::downloads::path(&t.id).is_none() && active_ids.contains(&t.id));
+        let missing: Vec<Track> = tracks
+            .into_iter()
+            .filter(|t| crate::downloads::path(&t.id).is_none() && !active_ids.contains(&t.id))
+            .collect();
         if missing.is_empty() {
-            self.toast("Already downloaded");
+            self.toast(if any_active { "Already downloading" } else { "Already downloaded" });
             return;
         }
         if missing.len() == 1 {
