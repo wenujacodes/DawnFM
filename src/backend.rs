@@ -351,7 +351,7 @@ pub struct Channels {
 }
 
 pub enum Resp {
-    Home(ytm::HomePage),
+    Home { account: String, params: Option<String>, page: ytm::HomePage },
     SpotifyHome { account: String, page: ytm::HomePage },
     SpotifyCredits { id: String, credits: Option<crate::spotify::client::TrackCredits> },
     YtmCredits { id: String, credits: Option<ytm::SongCredits> },
@@ -439,7 +439,7 @@ impl Resp {
     fn is_account_scoped(&self) -> bool {
         matches!(
             self,
-            Resp::Home(_)
+            Resp::Home { .. }
                 | Resp::SpotifyHome { .. }
                 | Resp::HomeMore(_)
                 | Resp::RecommendationFeedback { .. }
@@ -959,7 +959,11 @@ impl Backend {
         let (what, quiet) = (req.name(), req.quiet());
         let res: anyhow::Result<Option<Resp>> = async {
             let mut response = match req {
-                Req::Home(params) => Resp::Home(self.home(params.as_deref(), me).await?),
+                Req::Home(params) => Resp::Home {
+                    account: self.ytm_home_id(),
+                    page: self.home(params.as_deref(), me).await?,
+                    params,
+                },
                 Req::HomeMore(token) => Resp::HomeMore(ytm::home_more(api, &token, me).await?),
                 Req::MoreQuickPicks(seed) => {
                     let tracks = ytm::radio(api, &seed, me, 0).await?;
@@ -2615,6 +2619,10 @@ impl Backend {
 
     pub fn is_logged_in(&self) -> bool {
         self.api.account().is_some()
+    }
+
+    pub(crate) fn ytm_home_id(&self) -> String {
+        self.api.account().map_or_else(|| "guest".into(), |session| session.home_cache_id())
     }
 
     pub fn saved_spotify_user(&self) -> Option<String> {

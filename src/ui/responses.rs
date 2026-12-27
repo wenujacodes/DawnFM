@@ -256,16 +256,19 @@ impl App {
     }
 
     fn on_resp(&mut self, r: Resp, ctx: &egui::Context, now: f64) {
-        // A late feed must never seed another account's Home gradient.
+        // A late startup refresh must not replace a mood the user just picked,
+        // or seed another account's Home cache or gradient.
         match &r {
-            Resp::Home(_) | Resp::HomeMore(_) if self.spotify_mode => return,
+            Resp::Home { account, params, .. }
+                if self.spotify_mode || *params != self.home_params || *account != self.backend.ytm_home_id() => return,
+            Resp::HomeMore(_) if self.spotify_mode => return,
             Resp::SpotifyHome { account, .. } | Resp::SpotifyLibrary { account, .. }
                 if !self.spotify_mode || self.backend.spotify_account_id().as_ref() != Some(account) => return,
             _ => {}
         }
         if matches!(
             &r,
-            Resp::Home(_) | Resp::SpotifyHome { .. } | Resp::Explore(_) | Resp::Search(_) | Resp::SpotifySearch(_)
+            Resp::Home { .. } | Resp::SpotifyHome { .. } | Resp::Explore(_) | Resp::Search(_) | Resp::SpotifySearch(_)
                 | Resp::Collection { .. } | Resp::Artist(_) | Resp::Library(_) | Resp::History(_)
                 | Resp::Artists(_) | Resp::SpotifyArtists(_) | Resp::SpotifyLibrary { .. }
         ) {
@@ -274,7 +277,7 @@ impl App {
             self.load_failed = false;
         }
         match r {
-            Resp::Home(page) | Resp::SpotifyHome { page, .. } => self.on_home(page),
+            Resp::Home { account, page, .. } | Resp::SpotifyHome { account, page } => self.on_home(page, &account),
             Resp::HomeMore(page) => {
                 if let Some(h) = &mut self.home {
                     h.shelves.extend(page.shelves);
@@ -297,9 +300,8 @@ impl App {
                             !tracks.is_empty()
                         }
                     });
-                    let params = home.chips.iter().find(|chip| chip.selected).and_then(|chip| chip.params.clone());
                     if matches!(action, crate::ytm::RecommendationAction::HideArtist) {
-                        self.backend.request(Req::Home(params));
+                        self.backend.request(Req::Home(self.home_params.clone()));
                     }
                     self.toast(match action {
                         crate::ytm::RecommendationAction::NotInterested => "Recommendation removed",
@@ -828,7 +830,17 @@ impl App {
     }
 
     /// The home feed, replacing the one shown.
-    fn on_home(&mut self, page: HomePage) {
+    fn on_home(&mut self, page: HomePage, account: &str) {
+        self.home_loading = false;
+        if self.page == Page::Home {
+            self.loading = false;
+        }
+        // A successful HTTP response can still contain no recommendations.
+        if self.home_params.is_none() && !super::home_cache::has_content(&page.shelves)
+            && self.home.as_ref().is_some_and(|h| super::home_cache::has_content(&h.shelves))
+        {
+            return;
+        }
         let mut prefetch_urls = Vec::new();
         for shelf in page.shelves.iter().take(5) {
             match &shelf.kind {
@@ -862,16 +874,17 @@ impl App {
             }
         }
         let is_mood = chips.iter().any(|c| c.selected);
-        self.home = Some(HomeState {
+        let home = HomeState {
             chips,
             shelves: Self::reorder_home_shelves(page.shelves, is_mood || self.spotify_mode),
             continuation: page.continuation,
             feedback: page.feedback,
-            loading_more: None,
-            picks_loading: false,
-            picks_expanded: false,
-            trending: Default::default(),
-        });
+            ..Default::default()
+        };
+        if self.home_params.is_none() && !is_mood {
+            super::home_cache::save(&self.backend, self.spotify_mode, account, &home);
+        }
+        self.home = Some(home);
         let candidates = self.home_art_candidates();
         if self.spotify_mode && self.home_gradient {
             // Visible covers and the backdrop share the image loader's in-flight requests.
@@ -879,10 +892,6 @@ impl App {
         }
         crate::images::prefetch_thumbs(&self.backend, prefetch_urls);
         self.home_backdrop.refresh(candidates);
-        self.home_loading = false;
-        if self.page == Page::Home {
-            self.loading = false;
-        }
     }
 
     /// Liking or unliking many songs at once has finished: `failed` are the ones YouTube
@@ -1035,6 +1044,7 @@ impl App {
             self.refresh();
         }
         self.home = None;
+        self.home_params = None;
         self.reset_home_backdrop();
         self.home_loading = true;
         self.backend.request(Req::Home(None));

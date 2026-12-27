@@ -1610,6 +1610,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
     }
     let active_mood = app.home.as_ref().and_then(|h| h.chips.iter().find(|c| c.selected).map(|c| c.title.clone()));
     page_title(ui, active_mood.as_deref().unwrap_or_else(|| home_greeting()));
+    let mut switching_mood = false;
     if let Some(h) = &mut app.home
         && !h.chips.is_empty()
     {
@@ -1627,6 +1628,7 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
             }
         });
         if let Some((title, param, new_selected)) = clicked_chip {
+            switching_mood = true;
             for c in &mut h.chips {
                 c.selected = if new_selected { c.title == title } else { false };
             }
@@ -1634,8 +1636,11 @@ fn home(app: &mut App, ui: &mut Ui, now: f64) {
         }
         ui.add_space(8.0);
     }
-    // Leave the chips and previous shelves at full strength until a mood arrives.
-    reveal_content(ui, shelves, app.home_loading);
+    // Only a placeholder or an explicit mood switch starts a reveal. A background
+    // refresh of cached shelves shouldn't dim the whole feed when it finishes.
+    if switching_mood || !app.home_loading {
+        reveal_content(ui, shelves, switching_mood);
+    }
     let rows = Rows::new(app, now);
     let Some(h) = &mut app.home else { return };
     let feedback = (!app.spotify_mode && app.logged_in).then_some(&h.feedback);
@@ -4357,7 +4362,7 @@ fn settings_cache(app: &mut App, ui: &mut Ui) {
             });
         });
         divider(ui);
-        setting_row(ui, "Auto-delete cache", Some("Remove cached artwork, motion covers, and lyric translations after this age."), |ui| {
+        setting_row(ui, "Auto-delete cache", Some("Remove cached Home feeds, artwork, motion covers, and lyric translations after this age."), |ui| {
             if let Some(days) = settings_choice(ui, "Auto-delete cache", cache.days(), &super::disk_cache::RETENTION) {
                 cache.set_days(days);
             }

@@ -12,6 +12,7 @@ mod dialogs;
 mod disk_cache;
 mod glyphs;
 mod home_backdrop;
+mod home_cache;
 mod integrations;
 mod jam;
 mod karaoke;
@@ -233,6 +234,7 @@ impl Selection {
     }
 }
 
+#[derive(Default)]
 pub struct HomeState {
     pub chips: Vec<Chip>,
     pub shelves: Vec<Shelf>,
@@ -407,6 +409,8 @@ pub struct App {
     // page data
     home: Option<HomeState>,
     home_loading: bool,
+    /// The requested mood, even while older shelves are still visible.
+    home_params: Option<String>,
     explore: Option<Explore>,
     search: Option<SearchResults>,
     /// Albums and playlists opened lately, so going back to one shows it at once (and
@@ -713,11 +717,14 @@ pub(super) struct MixFrom {
 impl App {
     /// Creates a headless dummy App instance for integration testing without audio or network dependencies.
     pub fn mock_headless() -> Self {
+        Self::mock_headless_in(std::env::temp_dir().join(format!("dawnfm_mock_{}", std::process::id())))
+    }
+
+    fn mock_headless_in(tmp: std::path::PathBuf) -> Self {
         let (_tx, resp_rx) = crossbeam_channel::unbounded();
         let (_atx, audio_rx) = crossbeam_channel::unbounded();
         let (_mtx, media_rx) = crossbeam_channel::unbounded();
         let (btx, _brx) = crossbeam_channel::unbounded();
-        let tmp = std::env::temp_dir().join(format!("dawnfm_mock_{}", std::process::id()));
         let audio = AudioHandle::dummy();
         let backend = Backend::new(tmp, btx, audio.clone(), Arc::new(|| {})).expect("backend mock");
         let ch = Channels { resp_rx, audio_rx, media_rx };
@@ -884,6 +891,7 @@ impl App {
             suggest_due: None,
             home: None,
             home_loading: !spotify_mode || spotify_user.is_some(),
+            home_params: None,
             explore: None,
             search: None,
             lists: Lists::default(),
@@ -1077,6 +1085,7 @@ impl App {
             !matches!(&recent.target, Some(Target::Song(t)) if t.music_video && app.backend.known_song(t).is_none())
         });
         app.reset_home_backdrop();
+        app.restore_home();
         app.request_liked(false);
         // Dev hooks: YTM_SMOKE="query" searches and plays the first song ("id:<videoId>[,<videoId>…]"
         // plays that video); YTM_SEARCH
@@ -1236,12 +1245,29 @@ impl App {
     /// Reload the current page's data in place: no page transition, the page stays as
     /// it is until the new data arrives.
     fn refresh(&mut self) {
+        // An automatic retry while browsing saved shelves isn't a new visit.
+        // Keep both the vertical position and each shelf's horizontal offset.
+        if self.page == Page::Home && self.home.is_some() {
+            if let Some(req) = self.home_request() {
+                self.load_failed = false;
+                self.backend.request(req);
+            }
+            return;
+        }
         if self.spotify_mode && matches!(self.page, Page::Library(LibTab::Playlists | LibTab::Albums)) && self.spotify_user.is_some() {
             self.backend.request(Req::SpotifyLibrary);
         }
         let changed = self.page_changed;
         self.page_loaded();
         self.page_changed = changed;
+    }
+
+    fn home_request(&mut self) -> Option<Req> {
+        if self.home_loading || (self.spotify_mode && self.spotify_user.is_none()) {
+            return None;
+        }
+        self.home_loading = true;
+        Some(if self.spotify_mode { Req::SpotifyHome } else { Req::Home(self.home_params.clone()) })
     }
 
     /// Start the page transition and (re)load the page's data. Every page refreshes on
@@ -1267,19 +1293,7 @@ impl App {
             self.lists.move_to_front(&id);
         }
         let req = match &self.page.clone() {
-            Page::Home if !self.home_loading => {
-                if self.spotify_mode {
-                    if self.spotify_user.is_some() {
-                        self.home_loading = true;
-                        Some(Req::SpotifyHome)
-                    } else {
-                        None
-                    }
-                } else {
-                    self.home_loading = true;
-                    Some(Req::Home(None))
-                }
-            }
+            Page::Home => self.home_request(),
             Page::New => {
                 if self.spotify_mode {
                     self.spotify_user.is_some().then_some(Req::SpotifyExplore)
@@ -1511,6 +1525,7 @@ impl App {
         self.live_search_due = None;
         self.home = None;
         self.home_loading = false;
+        self.home_params = None;
         self.reset_home_backdrop();
         self.explore = None;
         let loads_library = matches!(self.page, Page::Library(LibTab::Playlists | LibTab::Albums | LibTab::History));

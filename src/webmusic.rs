@@ -79,6 +79,23 @@ impl Session {
         self.page_id.as_deref()
     }
 
+    /// Separate Home snapshots by sign-in, Google account slot and brand channel.
+    /// Ignore routine rotations of short-lived cookies like SIDCC. Only the
+    /// digest leaves the session; no cookie is stored in the feed cache.
+    pub(crate) fn home_cache_id(&self) -> String {
+        let sid = ["SAPISID", "__Secure-1PAPISID", "__Secure-3PAPISID"]
+            .into_iter()
+            .find_map(|name| self.get(name).filter(|s| !s.is_empty()))
+            .unwrap_or(&self.cookie);
+        let hash = sha2::Sha256::new()
+            .chain_update(self.session_index.to_le_bytes())
+            .chain_update(sid)
+            .chain_update([0])
+            .chain_update(self.channel().unwrap_or_default())
+            .finalize();
+        format!("{hash:x}")
+    }
+
     /// The same sign-in acting as another of its channels (`None`: the account's own).
     pub fn on_channel(&self, page_id: Option<String>) -> Self {
         Self { page_id, ..self.clone() }
