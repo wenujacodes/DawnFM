@@ -23,6 +23,29 @@ pub(super) fn active_ink(resp: &Response, off: Color32, on: Color32, active: boo
     theme::lerp_color(off, on, k)
 }
 
+/// Crossfade adjacent counts. Seeking, jumping several values or opening a
+/// fresh view should always display the actual value immediately.
+pub(super) fn counter(ui: &Ui, id: egui::Id, value: usize, animate: bool, mut paint: impl FnMut(usize, f32)) {
+    let now = ui.input(|i| i.time);
+    let (old, last, changed) = ui.data(|d| d.get_temp::<(usize, usize, f64)>(id)).unwrap_or((value, value, now));
+    let (old, changed) = if !animate || theme::reduced_motion() {
+        (value, now)
+    } else if value != last {
+        (if last.abs_diff(value) == 1 { last } else { value }, now)
+    } else {
+        (old, changed)
+    };
+    ui.data_mut(|d| d.insert_temp(id, (old, value, changed)));
+    let k = if old == value { 1.0 } else { theme::ease_out(((now - changed) / 0.14) as f32) };
+    if k < 1.0 {
+        paint(old, 1.0 - k);
+        ui.ctx().request_repaint();
+    }
+    if k > 0.0 {
+        paint(value, k);
+    }
+}
+
 /// Single-line text truncated with an ellipsis to `width`. Right-to-left text is put in
 /// display order (`bidi`), and cut at its end (the left) when it doesn't fit.
 pub fn galley(ui: &Ui, text: &str, font: egui::FontId, color: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
@@ -1965,14 +1988,14 @@ pub fn download_batch_row(ui: &mut Ui, batch: &crate::downloads::DownloadBatchPr
         String::new()
     };
     let counts = format!("{}/{} downloaded", batch.done, batch.total);
-    let subtitle = if mb.is_empty() {
-        counts.clone()
-    } else if compact {
-        format!("{}/{} · {mb}", batch.done, batch.total)
-    } else {
-        format!("{counts} · {mb}")
-    };
-    text_at(ui, pos2(x, rect.center().y + 1.0), &subtitle, theme::regular(11.5), theme::text_dim(), width);
+    counter(ui, cancel_id.with("done"), batch.done, ui.is_rect_visible(rect), |done, alpha| {
+        let subtitle = match (mb.is_empty(), compact) {
+            (true, _) => format!("{done}/{} downloaded", batch.total),
+            (false, true) => format!("{done}/{} · {mb}", batch.total),
+            (false, false) => format!("{done}/{} downloaded · {mb}", batch.total),
+        };
+        text_at(ui, pos2(x, rect.center().y + 1.0), &subtitle, theme::regular(11.5), theme::with_alpha(theme::text_dim(), alpha), width);
+    });
 
     let active_frac: f32 = batch
         .items
@@ -3028,6 +3051,28 @@ mod tests {
         }
         assert_eq!(frame(true, true).1, rest);
         assert!(frame(false, true).1 > 0.0);
+    }
+
+    #[test]
+    fn counters_blend_ticks_but_follow_seeks_immediately() {
+        let ctx = egui::Context::default();
+        let frame = |value, animate| {
+            let mut labels = Vec::new();
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                labels.clear();
+                counter(ui, ui.scope_id().with("count"), value, animate, |n, a| labels.push((n, a)));
+            });
+            out.textures_delta.clear();
+            labels
+        };
+        assert_eq!(frame(8, true), [(8, 1.0)]);
+        frame(9, true);
+        let blend = frame(9, true);
+        assert_eq!(blend.len(), 2);
+        assert_eq!((blend[0].0, blend[1].0), (8, 9));
+        assert_eq!(blend[0].1 + blend[1].1, 1.0);
+        assert_eq!(frame(45, true), [(45, 1.0)]);
+        assert_eq!(frame(44, false), [(44, 1.0)]);
     }
 
     #[test]

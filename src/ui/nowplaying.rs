@@ -876,17 +876,18 @@ fn sleeve(app: &mut App, ui: &mut Ui, x0: f32, w: f32, info_y: f32, track: &crat
     }
     let at = |p: egui::Pos2| (((p.x - x0) / w.max(1.0)).clamp(0.0, 1.0) * total).max(0.0);
     let tc = if bg_light { Color32::from_black_alpha(225) } else { Color32::from_white_alpha(225) };
-    let time_font = theme::semibold(11.0);
-    let pos_str = super::fmt_time(pos as u32);
-    let g = widgets::galley(ui, &pos_str, time_font.clone(), tc, 80.0);
-    shadow(&mut app.lyric_view, g.clone(), pos2(x0, hit.bottom() + 3.0), 4.5, 46);
-    ui.painter().galley(pos2(x0, hit.bottom() + 2.0), g, tc);
-
-    let left = super::fmt_time((total - pos).max(0.0) as u32);
-    let left_str = format!("-{left}");
-    let g = widgets::galley(ui, &left_str, time_font, tc, 80.0);
-    shadow(&mut app.lyric_view, g.clone(), pos2(x0 + w - g.size().x, hit.bottom() + 3.0), 4.5, 46);
-    ui.painter().galley(pos2(x0 + w - g.size().x, hit.bottom() + 2.0), g, tc);
+    let tick = playing && app.seek_drag.is_none() && !sresp.dragged() && ui.is_rect_visible(hit);
+    for (remaining, seconds) in [(false, pos), (true, (total - pos).max(0.0))] {
+        let key = sresp.id.with((&track.id, remaining));
+        widgets::counter(ui, key, seconds as usize, tick, |seconds, alpha| {
+            let time = super::fmt_time(seconds as u32);
+            let label = if remaining { format!("-{time}") } else { time };
+            let g = widgets::galley(ui, &label, theme::semibold(11.0), tc, 80.0);
+            let x = if remaining { x0 + w - g.size().x } else { x0 };
+            shadow(&mut app.lyric_view, g.clone(), pos2(x, hit.bottom() + 3.0), 4.5, (46.0 * alpha) as u8);
+            ui.painter().galley_with_override_text_color(pos2(x, hit.bottom() + 2.0), g, theme::with_alpha(tc, alpha));
+        });
+    }
     // The quality mark sits between the two times, as the reference draws it.
     let badge_w = audio_badge_width(ui, app, false);
     if badge_w > 0.0 {
