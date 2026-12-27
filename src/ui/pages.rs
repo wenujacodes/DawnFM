@@ -66,7 +66,7 @@ pub fn page(app: &mut App, ui: &mut Ui, now: f64) {
         }
         ui.ctx().data_mut(|d| d.insert_temp(was_settings_id, is_settings));
     }
-    let t = theme::ease_out(((now - app.page_changed) / 0.32) as f32);
+    let t = if theme::reduced_motion() { 1.0 } else { theme::ease_out(((now - app.page_changed) / 0.32) as f32) };
     if t < 1.0 {
         // The fade-in finishes even when nothing else is drawing frames.
         super::animate(ui.ctx());

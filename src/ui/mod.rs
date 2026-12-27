@@ -2269,6 +2269,7 @@ impl eframe::App for App {
         }
         self.lyrics_view_visible = lyrics_visible;
         let now = ctx.input(|i| i.time);
+        theme::update_motion_preference(ctx, now);
 
         // Mouse visibility in full-screen player: hides after 3.5 seconds of inactivity.
         let pos = ctx.input(|i| i.pointer.latest_pos());
@@ -2426,7 +2427,7 @@ impl eframe::App for App {
         if let Some((_, t)) = &mut self.toast {
             if *t < 0.0 {
                 *t = now;
-            } else if now - *t > 4.5 {
+            } else if now - *t >= shell::TOAST_LIFETIME {
                 self.toast = None;
             }
         }
@@ -2487,7 +2488,7 @@ impl eframe::App for App {
         let slide = ctx.animate_bool_with_time(
             egui::Id::unique("np-open"),
             opening,
-            if opening { 0.18 } else { 0.32 },
+            theme::motion_duration(if opening { 0.18 } else { 0.32 }),
         );
         // Ease both ends so lowering the lyrics settles as gently as raising them.
         let np = slide * slide * (3.0 - 2.0 * slide);
@@ -3100,7 +3101,7 @@ fn smooth_wheel(app: &mut App, ctx: &egui::Context, raw: &mut egui::RawInput) {
         return;
     }
     let dt = raw.predicted_dt.clamp(0.001, 0.05);
-    let step = app.wheel_pending * (1.0 - (-dt / GLIDE).exp());
+    let step = if theme::reduced_motion() { app.wheel_pending } else { app.wheel_pending * (1.0 - (-dt / GLIDE).exp()) };
     app.wheel_pending -= step;
     // egui treats Point deltas of 8 px or more as raw notches and runs its own
     // smoothing pass on them. Split each glide step under that threshold so the

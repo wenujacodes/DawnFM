@@ -1346,7 +1346,7 @@ impl Spring {
     }
 
     pub fn step(&mut self, target: f32, tuning: Tuning, dt: f32) -> bool {
-        if !self.started {
+        if !self.started || crate::theme::reduced_motion() {
             *self = Self::new(target);
             return false;
         }
@@ -1446,7 +1446,7 @@ pub fn press(ui: &egui::Ui, resp: &egui::Response, rest: Rect, strength: f32) ->
     let id = resp.id.with("press-fx");
     let mut s = ctx.data(|d| d.get_temp::<PressState>(id)).unwrap_or_default();
     let dt = glass_dt(ctx);
-    let held = resp.is_pointer_button_down_on() && strength > 0.0;
+    let held = resp.is_pointer_button_down_on() && strength > 0.0 && !crate::theme::reduced_motion();
     let pointer = ctx.input(|i| i.pointer.interact_pos());
     if held {
         if s.origin.is_none() {

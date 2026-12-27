@@ -723,7 +723,7 @@ pub fn panel_radius() -> u8 {
 
 /// Strength of card hover zoom/lift.
 pub fn hover_k() -> f32 {
-    crate::preset::active().app.hover.clamp(0.0, 2.5)
+    if reduced_motion() { 0.0 } else { crate::preset::active().app.hover.clamp(0.0, 2.5) }
 }
 
 pub fn shade(a: f32) -> Color32 {
@@ -745,6 +745,45 @@ pub fn lerp_color(a: Color32, b: Color32, t: f32) -> Color32 {
 
 // ------------------------------------------------------------------ motion
 
+static REDUCED_MOTION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub(crate) fn reduced_motion() -> bool {
+    REDUCED_MOTION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Sample on the UI thread, at most once per second, without waking an idle app.
+pub(crate) fn update_motion_preference(ctx: &egui::Context, now: f64) {
+    let key = egui::Id::unique("motion-preference-check");
+    if ctx.data(|d| d.get_temp::<f64>(key)).is_some_and(|last| now - last < 1.0) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(key, now));
+    #[cfg(target_os = "macos")]
+    let reduced = unsafe {
+        use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+        let workspace: Retained<AnyObject> = msg_send![objc2::class!(NSWorkspace), sharedWorkspace];
+        let reduced: bool = msg_send![&*workspace, accessibilityDisplayShouldReduceMotion];
+        reduced
+    };
+    #[cfg(windows)]
+    let reduced = {
+        use windows::Win32::UI::WindowsAndMessaging::{SPI_GETCLIENTAREAANIMATION, SystemParametersInfoW};
+        let mut enabled = windows::core::BOOL(1);
+        // SPI_GETCLIENTAREAANIMATION writes a single BOOL to pvParam.
+        let result = unsafe {
+            SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(std::ptr::from_mut(&mut enabled).cast()), Default::default())
+        };
+        result.is_ok() && !enabled.as_bool()
+    };
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let reduced = false;
+    REDUCED_MOTION.store(reduced, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub(crate) fn motion_duration(seconds: f32) -> f32 {
+    if reduced_motion() { 0.0 } else { seconds }
+}
+
 pub fn ease_out(t: f32) -> f32 {
     let t = t.clamp(0.0, 1.0);
     1.0 - (1.0 - t).powi(3)
@@ -761,11 +800,11 @@ pub const SPEED: f32 = 0.65;
 
 /// Animate toward `target` (eased), keyed by `id`. Requests repaints while moving.
 pub fn anim(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, target: f32, secs: f32) -> f32 {
-    ctx.animate_value_with_time(egui::Id::unique(id), target, secs * SPEED)
+    ctx.animate_value_with_time(egui::Id::unique(id), target, motion_duration(secs * SPEED))
 }
 
 pub fn anim_bool(ctx: &egui::Context, id: impl std::hash::Hash + std::fmt::Debug, on: bool, secs: f32) -> f32 {
-    ease_out(ctx.animate_bool_with_time(egui::Id::unique(id), on, secs * SPEED))
+    ease_out(ctx.animate_bool_with_time(egui::Id::unique(id), on, motion_duration(secs * SPEED)))
 }
 
 // ------------------------------------------------------------------ type

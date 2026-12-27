@@ -624,6 +624,10 @@ fn show_glass_popup(ctx: &egui::Context, popup: egui::Popup<'_>, add_contents: i
             },
         );
     });
+    if theme::reduced_motion() {
+        ctx.data_mut(|d| d.remove::<PopupMotion>(motion_key));
+        return;
+    }
     let Some(shown) = shown else {
         replay_popup_close(ctx, motion_key);
         return;
@@ -2305,7 +2309,7 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
     }
     let mut area = egui::ScrollArea::horizontal().id_salt(sid).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden);
     if let Some(t) = target {
-        let v = ui.ctx().animate_value_with_time(anim_id, t, 0.35 * theme::SPEED);
+        let v = ui.ctx().animate_value_with_time(anim_id, t, theme::motion_duration(0.35 * theme::SPEED));
         area = area.horizontal_scroll_offset(v);
         if (v - t).abs() < 0.5 {
             ui.ctx().data_mut(|d| d.remove::<f32>(target_id));
@@ -2335,7 +2339,7 @@ pub fn h_scroll<R>(ui: &mut Ui, id: &str, nudge: i32, count: usize, item_width: 
 /// matching modern pulsing skeleton animations (e.g. Tailwind `animate-pulse` / shadcn).
 pub fn skeleton_color_at(time: f64, offset: f64) -> Color32 {
     let phase = ((time - offset) * (std::f64::consts::TAU / 1.8)).cos() as f32;
-    let pulse = 0.5 - 0.5 * phase;
+    let pulse = if theme::reduced_motion() { 0.5 } else { 0.5 - 0.5 * phase };
     let gray = theme::mix_f32(42.0 + 8.0 * pulse, 232.0 + 8.0 * pulse) as u8;
     Color32::from_gray(gray)
 }

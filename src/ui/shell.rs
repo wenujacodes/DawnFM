@@ -1589,22 +1589,37 @@ pub fn zoom_badge(ctx: &egui::Context, now: f64) {
     ctx.request_repaint();
 }
 
-pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {    let Some((msg, shown)) = &app.toast else { return };
+pub(super) const TOAST_LIFETIME: f64 = 4.5;
+const TOAST_ENTER: f32 = 0.22;
+const TOAST_EXIT: f32 = 0.24;
+
+// Derive both edges from this message's timestamp. A newly allocated spring
+// would start at full opacity, and a replaced toast could inherit the old exit.
+fn toast_visibility(age: f32) -> f32 {
+    theme::ease_out(age / TOAST_ENTER) * theme::ease_in_out((TOAST_LIFETIME as f32 - age) / TOAST_EXIT)
+}
+
+pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {
+    let Some((msg, shown)) = &app.toast else { return };
     if *shown < 0.0 {
         return;
     }
     let age = (now - shown) as f32;
-    let t = crate::glass::spring_bool(ctx, egui::Id::unique(("toast-spring", ctx.viewport_id())), age < 4.1, crate::glass::Tuning::BOUNCY).clamp(0.0, 1.0);
+    let t = if theme::reduced_motion() { 1.0 } else { toast_visibility(age) };
     let screen = ctx.content_rect();
+    let bottom = if screen.height() < 200.0 { screen.center().y + 22.0 } else { screen.bottom() - 104.0 };
     egui::Area::new(egui::Id::unique("toast"))
         .order(egui::Order::Tooltip)
+        .interactable(false)
+        .fade_in(false)
         .pivot(Align2::CENTER_BOTTOM)
         // Above the player bar; in the mini player, over the strip's middle.
-        .fixed_pos(Pos2::new(screen.center().x, if screen.height() < 200.0 { screen.center().y + 22.0 } else { screen.bottom() - 104.0 } + 14.0 * (1.0 - t)))
+        .fixed_pos(Pos2::new(screen.center().x, bottom + 14.0 * (1.0 - t)))
         .show(ctx, |ui| {
             ui.set_opacity(t);
             let font = theme::regular(14.0);
-            let g = ui.fonts_mut(|f| f.layout(msg.clone(), font, theme::text(), 520.0));
+            let width = (screen.width() - 56.0).clamp(1.0, 520.0);
+            let g = ui.fonts_mut(|f| f.layout(msg.clone(), font, theme::text(), width));
             let size = g.size() + vec2(36.0, 20.0);
             let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
             let tint = theme::with_alpha(theme::menu_fill(), 0.28);
@@ -1613,9 +1628,22 @@ pub fn toast(app: &mut App, ctx: &egui::Context, now: f64) {    let Some((msg, s
             ui.painter().galley(rect.min + vec2(18.0, 10.0), g, theme::text());
         });
     // Frames only while it fades in or out; in between it just waits.
-    if (0.25..4.1).contains(&age) {
-        ctx.request_repaint_after(std::time::Duration::from_secs_f32(4.1 - age));
+    let exit_at = TOAST_LIFETIME as f32 - theme::motion_duration(TOAST_EXIT);
+    if (theme::motion_duration(TOAST_ENTER)..exit_at).contains(&age) {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f32(exit_at - age));
     } else {
         ctx.request_repaint();
     }
+}
+
+#[cfg(test)]
+#[test]
+fn toast_eases_in_holds_and_fades_out_before_removal() {
+    assert_eq!(toast_visibility(0.0), 0.0);
+    assert!((0.0..1.0).contains(&toast_visibility(0.08)));
+    assert_eq!(toast_visibility(0.3), 1.0);
+    assert_eq!(toast_visibility(4.0), 1.0);
+    let end = TOAST_LIFETIME as f32;
+    assert!((toast_visibility(end - TOAST_EXIT / 2.0) - 0.5).abs() < 0.001);
+    assert_eq!(toast_visibility(end), 0.0);
 }

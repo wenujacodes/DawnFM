@@ -67,7 +67,7 @@ pub fn overlay(app: &mut App, ctx: &egui::Context, now: f64, screen: Rect, t: f3
             ui.allocate_rect(rect, Sense::click_and_drag());
             let fullscreen = app.fullscreen || ui.input(|i| i.viewport().fullscreen.unwrap_or(false));
             // Linear progress for the panel: each part eases its own slice.
-            let shown = ctx.animate_bool_with_time(egui::Id::unique("np-panel"), app.np_tab != NpTab::Art, 0.72 * theme::SPEED);
+            let shown = ctx.animate_bool_with_time(egui::Id::unique("np-panel"), app.np_tab != NpTab::Art, theme::motion_duration(0.72 * theme::SPEED));
             let sliding = shown > 0.0 && shown < 1.0;
             let prev_tab = ctx.data(|d| d.get_temp::<NpTab>(egui::Id::unique("np-prev-tab")));
             let snap_art = entering || (fullscreen && (sliding || prev_tab != Some(app.np_tab)));
@@ -338,7 +338,7 @@ fn body(app: &mut App, ui: &mut Ui, now: f64, is_fullscreen: bool, shown: f32) {
         // Switching between Lyrics and Up next: the old one fades out over the first 55%,
         // the new one fades in and rises into place from a third of the way.
         for (tab, key) in [(NpTab::Lyrics, "np-tab-lyrics"), (NpTab::UpNext, "np-tab-upnext")] {
-            let w = ui.ctx().animate_bool_with_time(egui::Id::unique(key), panel_tab == tab, 0.45 * theme::SPEED);
+            let w = ui.ctx().animate_bool_with_time(egui::Id::unique(key), panel_tab == tab, theme::motion_duration(0.45 * theme::SPEED));
             if w > 0.0 && w < 1.0 {
                 super::animate(ui.ctx());
             }
