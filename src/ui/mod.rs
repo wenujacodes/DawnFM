@@ -575,9 +575,9 @@ pub struct App {
     search_focused: bool,
     /// Give the search box its focus back (removing a past search takes it away).
     search_refocus: bool,
-    /// A past search was removed during the current press: the rows below slide up
-    /// under the held pointer, and must not go too.
-    forget_held: bool,
+    /// Keep the suggestion row alive from pointer press through release, even
+    /// when pressing a chip takes focus away from the text editor.
+    suggestion_pressed: bool,
     /// The past search being removed (its token) and when: it folds away first.
     forgetting: Option<(String, f64)>,
     /// Mouse-wheel distance still to be scrolled (smooth scrolling).
@@ -1041,7 +1041,7 @@ impl App {
             first_launch: get("egui").is_none(),
             search_focused: false,
             search_refocus: false,
-            forget_held: false,
+            suggestion_pressed: false,
             forgetting: None,
             wheel_pending: egui::Vec2::ZERO,
             wheel_mods: egui::Modifiers::NONE,
@@ -1284,6 +1284,7 @@ impl App {
         };
         self.search_text = self.search_synced.clone();
         self.suggestions = Default::default();
+        self.suggestion_pressed = false;
         self.suggest_sel = None;
         // Choosing a transfer match lasts while searching; any other page ends it.
         if !matches!(self.page, Page::Search(_)) {

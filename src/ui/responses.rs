@@ -139,7 +139,8 @@ impl App {
                 self.backend.request(Req::Suggest { query: q, round: self.suggest_round });
             }
         }
-        if self.live_search_due.is_some_and(|d| now >= d) {
+        // Don't change the page or replace the pressed chip before mouse-up.
+        if !self.suggestion_pressed && self.live_search_due.is_some_and(|d| now >= d) {
             self.live_search_due = None;
             if matches!(self.page, Page::Search(_)) {
                 let q = self.search_text.trim().to_owned();
@@ -346,7 +347,7 @@ impl App {
                     if self.suggest_cache.len() > 32 {
                         self.suggest_cache.pop_front();
                     }
-                    if self.search_text.trim() == query {
+                    if !self.suggestion_pressed && self.search_text.trim() == query {
                         self.suggestions = (query, terms);
                         self.suggest_sel = None;
                     }

@@ -1775,6 +1775,8 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
     // Centered pill search bar at the top of the page.
     let w = ui.available_width();
     let bar_w = (w * 0.56).clamp(300.0, 520.0).min(w);
+    let was_focused = app.search_focused;
+    let was_pressed = std::mem::take(&mut app.suggestion_pressed);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
@@ -1784,7 +1786,8 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
 
     // Typeahead suggestion chips directly beneath the bar while focused and typing.
     let typed = app.search_text.trim().to_owned();
-    let show_chips = !app.spotify_mode && !typed.is_empty() && (app.search_focused || app.forget_held) && app.suggestions.0 == typed && !app.suggestions.1.is_empty();
+    let show_chips = !app.spotify_mode && !typed.is_empty() && (app.search_focused || was_focused || was_pressed)
+        && app.suggestions.0 == typed && !app.suggestions.1.is_empty();
     if show_chips {
         ui.add_space(8.0);
         let terms: Vec<_> = app.suggestions.1.iter().take(6).cloned().collect();
@@ -1800,6 +1803,7 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
                 let chip_w = icon_w + g.size().x + forget_w + 20.0;
                 let (rect, resp) = ui.allocate_exact_size(vec2(chip_w, 28.0), Sense::click());
                 let resp = named(resp, &s.text).on_hover_cursor(egui::CursorIcon::PointingHand);
+                app.suggestion_pressed |= resp.is_pointer_button_down_on();
                 let h = widgets::hover(&resp);
                 let fill = widgets::active_ink(&resp, theme::glass(0.08 + 0.07 * h), theme::with_alpha(app.accent_color(), 0.28), selected);
                 ui.painter().rect_filled(rect, 14.0, fill);
@@ -1810,8 +1814,8 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
                     let xr = Rect::from_center_size(pos2(rect.right() - 12.0, rect.center().y), Vec2::splat(18.0));
                     let xresp = named(ui.interact(xr, resp.id.with("forget"), Sense::click()), "Remove").on_hover_cursor(egui::CursorIcon::PointingHand);
                     widgets::icon_at(ui, xr.center(), icon::X, 10.5, theme::lerp_color(theme::text_faint(), theme::text(), widgets::hover(&xresp)));
-                    if xresp.clicked() && !app.forget_held {
-                        app.forget_held = true;
+                    app.suggestion_pressed |= xresp.is_pointer_button_down_on();
+                    if xresp.clicked() {
                         forgot_token = Some(tok);
                     }
                 }
@@ -1823,12 +1827,15 @@ fn search(app: &mut App, ui: &mut Ui, q: &str, now: f64) {
         if let Some(tok) = forgot_token {
             app.backend.request(crate::backend::Req::ForgetSearch(tok.clone()));
             app.suggestions.1.retain(|s| s.forget.as_deref() != Some(tok.as_str()));
-        }
-        if let Some(term) = clicked_term {
+            app.suggest_cache.clear();
+            app.suggest_round += 1;
+            app.search_refocus = true;
+        } else if let Some(term) = clicked_term {
             app.search_text = term.clone();
             app.suggestions = Default::default();
             app.suggest_sel = None;
             app.search_focused = false;
+            app.suggest_due = None;
             app.live_search_due = None;
             app.actions.push(Action::Go(Page::Search(term)));
         }
@@ -5551,6 +5558,56 @@ mod tests {
         let history = vec![row(vec![("A", Some("id-a")), ("Unlinked", None)]), row(vec![("B", Some("id-b")), ("A", Some("id-a"))])];
         let names: Vec<_> = super::played_artists(&history).into_iter().map(|a| a.name).collect();
         assert_eq!(names, ["A", "B"]);
+    }
+
+    #[test]
+    fn pressing_and_releasing_a_suggestion_searches_the_selected_term() {
+        use crate::ui::{Action, App, Page};
+        use egui::{Context, Event, PointerButton, RawInput, Shape};
+
+        let mut app = App::mock_headless();
+        let query = "the weeknd";
+        let term = "the weeknd songs";
+        app.page = Page::Search(query.into());
+        app.search_refocus = true;
+        let ctx = Context::default();
+        let frame = |app: &mut App, events| {
+            let mut out = ctx.run_ui(RawInput { events, ..Default::default() }, |ui| {
+                ui.set_width(900.0);
+                super::search(app, ui, query, 1.0);
+            });
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|s| match &s.shape {
+                Shape::Text(t) if t.galley.text() == term => Some(t.pos + t.galley.size() * 0.5),
+                _ => None,
+            })
+        };
+        frame(&mut app, vec![]);
+        app.suggestions = (query.into(), vec![crate::ytm::Suggestion { text: term.into(), forget: None }]);
+        let pos = frame(&mut app, vec![]).expect("visible suggestion");
+        let button = |pressed| Event::PointerButton {
+            pos, button: PointerButton::Primary, pressed, modifiers: Default::default(),
+        };
+        frame(&mut app, vec![Event::PointerMoved(pos), button(true)]);
+        // A cached suggestion may be refreshed while the pointer is down.
+        let (tx, rx) = crossbeam_channel::unbounded();
+        app.ch.resp_rx = rx;
+        tx.send(crate::backend::Resp::Suggest {
+            query: query.into(), round: app.suggest_round,
+            terms: vec![crate::ytm::Suggestion { text: "another term".into(), forget: None }],
+        }).unwrap();
+        app.live_search_due = Some(0.5);
+        app.pump(&ctx, 1.0);
+        frame(&mut app, vec![]);
+        frame(&mut app, vec![button(false)]);
+        assert_eq!(app.search_text, term);
+        assert!(app.suggestions.1.is_empty());
+        assert!(app.live_search_due.is_none() && app.suggest_due.is_none());
+        assert!(matches!(app.actions.as_slice(), [Action::Go(Page::Search(q))] if q == term));
+        let action = app.actions.pop().unwrap();
+        app.apply(action);
+        assert_eq!(app.page, Page::Search(term.into()));
+        assert!(app.loading);
     }
 
     #[test]
